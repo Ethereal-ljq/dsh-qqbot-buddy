@@ -1,6 +1,6 @@
 # 系统设置（全局设置）方案
 
-> 状态：已拍板 + P0/P1/P2 已实现（2026-11-22）｜基线 1.0.1-alpha.6（f8d5edc）｜页面：控制台「系统 → 系统设置」
+> 状态：P0/P1/P2 已实现；基础设施阶段进行中（日志级别已完成）｜2026-11-22｜基线 1.0.1-alpha.6（f8d5edc）｜页面：控制台「系统 → 系统设置」
 
 ---
 
@@ -82,7 +82,7 @@ web/src/router.ts
 
 | Tab | 内容 | 主要数据源 |
 | --- | --- | --- |
-| 运行与工作区 | 工作区根、新 bot 落点预览、自动启动、人数上限、调试、时区 | `/api/system` + `/api/system/settings` |
+| 运行与工作区 | 工作区根、新 bot 落点预览、自动启动、人数上限、调试/日志级别、时区 | `/api/system` + `/api/system/settings` |
 | 对话链路 | 单条字符上限、历史条数、单轮超时、队列上限、会话闲置回收 | 同上 |
 | 访问控制 | 私聊/群模式与白名单、被拦 openid、open 模式警示 | 同上 + onBlock 环形缓冲（P1） |
 | 默认配置 | 新建机器人/配置档的继承基线（P1） | `/api/system/defaults` |
@@ -113,7 +113,8 @@ web/src/router.ts
 | 新机器人落点 | （只读预览） | text | `<root>/bots/<botId>` | — | 实时随工作区根变化 |
 | 插件加载后自动启动 | `autoStart` | switch | `true` | **重启 dsh** | 关闭后所有 bot 停在 idle，需手动启动 |
 | 机器人数上限 | `maxBots` | number | `16` | 即时（创建时校验） | 1–64；到上限时创建返回 409 并提示。store 侧做成**可选注入**（`createConfigStore({ maxBots: () => ... })`，不传不限制），避免影响脚本与现有单测 |
-| 调试日志 | `debug` | switch | `false` | 即时 | 同时挂/摘 `globalThis.__QQBOT_V2_DEBUG__` |
+| 调试日志 | `debug` | switch | `false` | 即时 | 同时挂/摘 `globalThis.__QQBOT_V2_DEBUG__`；等价于 level=debug |
+| 日志级别 | `log.level` | enum（debug/info/warn/error） | `info` | 即时 | 过滤插件自身日志；保留期由宿主 / journald 决定 |
 | 时区 | `timezone` | text（IANA） | `''` = 进程本地时区 | 即时 | 用 `Intl.DateTimeFormat` 校验；`lib/reports/timezone.js` 统一换算日报日期边界、小时分布、transcript HH:MM 与 `daily.time` 调度点 |
 
 ### 4.2 对话链路（`section: system.conversation`，P0）
@@ -453,6 +454,7 @@ PUT /api/system/settings
 | 备份 | `test/maintenance-backup.test.js`（新） | VACUUM INTO、keep 清理、autoDaily 启动补备份 |
 | 会话回收 | `test/host-idle.test.js`（新） | 超时回收、忙会话跳过、0=不回收 |
 | 时区 | `test/timezone.test.js`（新） | Asia/Shanghai 边界、UTC、DST 23 小时日、非法时区 |
+| 日志级别 | `test/logger.test.js`（新） | 级别过滤、child 继承、debug 覆盖、非法级别忽略 |
 | 回归 | `test/config.test.js`、`test/console-api.test.js` | 现有 90 项设置与分层行为不回归 |
 
 注意：现有集成测试通过 `getRuntime()` 拿 runtime，且 `apply()` 必须返回 `undefined`（cordis effect 契约），新增启动逻辑不要破坏这条。
@@ -525,7 +527,9 @@ PUT /api/system/settings
 4. 可选：启动时若发现 `<dataDir>/MIGRATION-README.txt`，日志提示"当前数据目录来自迁移"。
 5. 风险：大库复制耗时（显示进度/体积）；WAL 用 `VACUUM INTO` 规避；跨盘用复制而非 rename。工作量约 1 人日。
 
-### 13.3 日志级别（最简单）
+### 13.3 日志级别（已实现）
+
+**实现**：`lib/logger.js` 的共享 state 增加 `level`，`emit` 按 debug < info < warn < error 过滤；`setLevel()/getLevel()` 热更且 child 跟随；`debug` 开关保留并等价于 level=debug；新增 `log.level` 系统项（默认 info，apply hot）与 `DEPLOY_KEYS`。
 
 现状：`lib/logger.js` 只有 `debug` 布尔；没有级别概念；日志落宿主 logger（stdout/journald），插件控制不了保留期。
 

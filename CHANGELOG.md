@@ -65,6 +65,16 @@
   `timezone` 计算（留空 = 进程本地时区）。控制台「运行与工作区 → 时区」可直接改。
 - 测试：新增 `maintenance-backup` / `host-idle` / `timezone` 三组；全量 **839** 条通过，`web/dist` 已重建。
 
+### 基础设施 1/3：日志级别（2026-11-22）
+
+- `lib/logger.js` 的共享 state 增加 `level`（debug/info/warn/error，默认 info），`emit` 前过滤；
+  `child()` 共用同一 state，根 logger 调 `setLevel()` 后子 logger 立即跟随。
+- 保留 `debug` 布尔开关并兼容旧行为：`debug=true` 等价于 level=debug。
+- 新增系统项 `log.level`（默认 info，apply hot），启动时与保存后都热更；
+  `DEPLOY_KEYS` 增加 `log.level`，可用「恢复」回落到启动配置。
+- 日志保留期仍由宿主 / journald 决定，插件只控制级别。
+- 测试：新增 `logger.test.js`；全量通过。
+
 ## 1.0.1-alpha.6（2026-11-22，仅本地 commit，未发布）
 
 ### 群日报配置与可观测性（预算 / 失败提示 / 每次运行日志）

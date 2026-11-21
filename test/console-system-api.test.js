@@ -43,7 +43,7 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
 
     // 2) 设置项 + 来源 + 生效方式
     const settings = await (await fetch(base + '/api/system/settings', { headers })).json();
-    assert.equal(settings.items.length, 19);
+    assert.equal(settings.items.length, 20);
     assert.equal(settings.sources.workspaceRoot, 'startup');
     assert.equal(settings.items.find((item) => item.key === 'access.c2cMode').apply, 'bot-restart');
     assert.equal(settings.items.find((item) => item.key === 'debug').apply, 'hot');
@@ -150,6 +150,16 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
     assert.ok(rt.config.getSettings('').access.groupAllow.includes('group-openid-1'));
     const info3 = await (await fetch(base + '/api/system', { headers })).json();
     assert.equal(info3.accessDenied.length, 0, '加白后应从最近拦截列表移除');
+
+    // 8.65) 日志级别：保存后热更 logger
+    const logSave = await fetch(base + '/api/system/settings', {
+      method: 'PUT', headers, body: JSON.stringify({ values: { 'log.level': 'warn' } }),
+    });
+    assert.equal(logSave.status, 200);
+    assert.equal(rt.logger.getLevel(), 'warn');
+    await fetch(base + '/api/system/settings', {
+      method: 'PUT', headers, body: JSON.stringify({ values: { 'log.level': 'info' } }),
+    });
 
     // 8.7) 控制台会话有效期：保存后热更 auth
     const ttlSave = await fetch(base + '/api/system/settings', {
