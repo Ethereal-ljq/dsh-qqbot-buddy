@@ -1,6 +1,6 @@
 # 系统设置（全局设置）方案
 
-> 状态：P0/P1/P2 已实现；基础设施阶段进行中（日志级别已完成）｜2026-11-22｜基线 1.0.1-alpha.6（f8d5edc）｜页面：控制台「系统 → 系统设置」
+> 状态：P0/P1/P2 已实现；基础设施阶段进行中（日志级别、dataDir 迁移已完成）｜2026-11-22｜基线 1.0.1-alpha.6（f8d5edc）｜页面：控制台「系统 → 系统设置」
 
 ---
 
@@ -189,6 +189,7 @@ web/src/router.ts
 | 备份数据库 | 动作（已实现） | — | 即时 | `VACUUM INTO <dataDir>/backups/buddy-<ts>.db`（参数绑定，不拼字符串）；页面列出最近 20 份、可复制路径；不含 bot 工作区文件 |
 | VACUUM | 动作（已实现） | — | 即时 | 执行期间控制台 DB 写入可能短暂阻塞，按钮二次确认 |
 | 导出配置快照 | 动作（已实现） | — | 即时 | settings(global/defaults) + bots(无 appSecret) + profiles + bindings 的 JSON，前端直接下载 |
+| 迁移数据目录 | 动作（已实现） | — | 重启 dsh | 复制 DB/模板/备份/音频到新目录并校验；返回 patch，改完重启，旧目录保留 |
 
 ### 4.7 关于与诊断（`section: system.about`，只读，P0）
 
@@ -346,6 +347,7 @@ PUT /api/system/settings
 | POST | `/api/system/vacuum` | VACUUM（已实现） |
 | POST | `/api/system/export` | 导出配置快照（脱敏，已实现） |
 | POST | `/api/system/import` | 导入配置快照（只导入 settings，已实现） |
+| POST | `/api/system/migrate-data-dir` | 引导式 dataDir 迁移（dryRun/执行，已实现） |
 | POST | `/api/actions/system-clean-media` | 立即清理媒体 |
 | POST | `/api/actions/system-clean-audit` | 立即清理审计 |
 | POST | `/api/actions/access-allow` | 被拦 openid 一键加白（已实现） |
@@ -455,6 +457,7 @@ PUT /api/system/settings
 | 会话回收 | `test/host-idle.test.js`（新） | 超时回收、忙会话跳过、0=不回收 |
 | 时区 | `test/timezone.test.js`（新） | Asia/Shanghai 边界、UTC、DST 23 小时日、非法时区 |
 | 日志级别 | `test/logger.test.js`（新） | 级别过滤、child 继承、debug 覆盖、非法级别忽略 |
+| dataDir 迁移 | `test/data-dir-migration.test.js`（新） | dryRun、DB/模板/token 复制、integrity 校验、非空/内部目标拒绝 |
 | 回归 | `test/config.test.js`、`test/console-api.test.js` | 现有 90 项设置与分层行为不回归 |
 
 注意：现有集成测试通过 `getRuntime()` 拿 runtime，且 `apply()` 必须返回 `undefined`（cordis effect 契约），新增启动逻辑不要破坏这条。
@@ -509,11 +512,13 @@ PUT /api/system/settings
 4. 前端：host/port 变成可编辑项；保存时提示"控制台将切换到新地址"，成功后给一个 `http://...` 链接（当前页在旧端口，旧实例停掉后需要点链接）。
 5. 风险：SSE 会断（前端自动重连到新地址）；`0.0.0.0` 在链接里显示为 127.0.0.1；非回环监听要红字警告。工作量约 1–1.5 人日。
 
-### 13.2 dataDir 迁移（不能在线切，做"引导式迁移"）
+### 13.2 dataDir 迁移（已实现：引导式复制 + 校验 + patch）
 
 现状：`dataDir` 在 `apply()` 最开头决定 DB 位置，DB/configStore/auth/TTS/日报模板等全部捕获它；运行期换目录等于重装整个插件，不做在线切换。
 
 方案（复制 + 校验 + 给 patch + 重启，旧目录保留可回滚）：
+
+**实现**：`POST /api/system/migrate-data-dir { target, dryRun }`；页面在「数据与维护 → 迁移数据目录…」。校验目标为空/可写/不在旧目录内 → `VACUUM INTO` 到 `<target>/buddy.db` → 复制目录与 token → 只读打开目标库 `PRAGMA integrity_check` + 行数对比 → 写 `MIGRATION-README.txt` → 返回 patch 片段。旧目录不动。
 
 1. 数据目录内容清单（都要搬）：`buddy.db`（+ WAL）、`console-token.txt`、`backups/`、`templates/`、`reports/`、`tts-media/`。
 2. 向导步骤：

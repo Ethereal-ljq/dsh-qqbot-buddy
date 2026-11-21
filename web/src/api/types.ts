@@ -222,6 +222,22 @@ export interface SystemDefaultsPayload {
 
 export interface BackupInfo { name: string; path: string; bytes: number; mtime: number }
 
+export interface DataDirMigrationResult {
+  ok: boolean;
+  dryRun: boolean;
+  source: string;
+  target: string;
+  dbBytes: number;
+  dirs: Array<{ name: string; exists: boolean; bytes: number }>;
+  tokenFile: string;
+  tokenExists: boolean;
+  copied?: string[];
+  verification?: { ok: boolean; integrity?: string; tables?: Record<string, number | null>; bytes?: number; error?: string };
+  patch: string;
+  readme?: string;
+  error?: string;
+}
+
 export interface ImportSnapshotResult {
   ok: boolean;
   globalCount: number;

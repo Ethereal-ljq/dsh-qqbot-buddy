@@ -15,7 +15,7 @@ import type { ReactNode } from 'react';
 
 import { api, toApiError } from '../api/client';
 import type {
-  DirListing, SchemaItem, SystemBotDir, SystemInfo, SystemSettingsPayload,
+  DataDirMigrationResult, DirListing, SchemaItem, SystemBotDir, SystemInfo, SystemSettingsPayload,
 } from '../api/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CopyButton } from '../components/CopyButton';
@@ -128,6 +128,11 @@ export function SystemPage() {
   const [migrateBusy, setMigrateBusy] = useState('');
   const [migrateError, setMigrateError] = useState('');
   const [pendingImport, setPendingImport] = useState<Record<string, unknown> | null>(null);
+  const [dataDirOpen, setDataDirOpen] = useState(false);
+  const [dataDirTarget, setDataDirTarget] = useState('');
+  const [dataDirPlan, setDataDirPlan] = useState<DataDirMigrationResult | null>(null);
+  const [dataDirBusy, setDataDirBusy] = useState('');
+  const [dataDirError, setDataDirError] = useState('');
 
   const payload: SystemSettingsPayload | null = settings.data;
   const systemInfo: SystemInfo | null = info.data;
@@ -385,6 +390,53 @@ export function SystemPage() {
       });
     } catch (err) {
       notify('error', '读取失败', toApiError(err).message);
+    }
+  };
+
+  const openDataDir = () => {
+    setDataDirTarget((systemInfo?.paths.dataDir || '') + '-new');
+    setDataDirPlan(null);
+    setDataDirError('');
+    setDataDirOpen(true);
+  };
+
+  const previewDataDir = async () => {
+    const target = dataDirTarget.trim();
+    if (target === '') { setDataDirError('请填写目标目录'); return; }
+    setDataDirBusy('preview');
+    setDataDirError('');
+    setDataDirPlan(null);
+    try {
+      const result = await api.migrateDataDir(target, true);
+      setDataDirPlan(result);
+      if (!result.ok) setDataDirError(result.error || '目标不可用');
+    } catch (err) {
+      setDataDirError(toApiError(err).message);
+    } finally {
+      setDataDirBusy('');
+    }
+  };
+
+  const runDataDir = async () => {
+    const target = dataDirTarget.trim();
+    if (target === '') return;
+    setDataDirBusy('run');
+    setDataDirError('');
+    try {
+      const result = await api.migrateDataDir(target, false);
+      setDataDirPlan(result);
+      if (!result.ok) {
+        setDataDirError(result.error || '迁移校验失败');
+        notify('error', '数据目录迁移失败', result.error || '目标库校验未通过');
+        return;
+      }
+      notify('ok', '数据目录已复制', '改 cordis.patch.yml 的 dataDir 后重启 dsh；旧目录保留');
+    } catch (err) {
+      const error = toApiError(err);
+      setDataDirError(error.message);
+      notify('error', '数据目录迁移失败', error.message);
+    } finally {
+      setDataDirBusy('');
     }
   };
 
@@ -851,6 +903,9 @@ export function SystemPage() {
                       onChange={(event) => void pickImportFile(event)}
                     />
                   </label>
+                  <button type="button" className="btn btn-sm btn-ghost" onClick={openDataDir} disabled={busy !== ''}>
+                    迁移数据目录…
+                  </button>
                 </div>
               </Panel>
 
@@ -934,6 +989,74 @@ export function SystemPage() {
         <div className="note note-error" role="alert">
           <span className="note-title">操作失败</span>
           <span className="note-text">{actionError}</span>
+        </div>
+      ) : null}
+
+      {dataDirOpen ? (
+        <div className="overlay center" onMouseDown={(event) => { if (event.target === event.currentTarget && dataDirBusy === '') setDataDirOpen(false); }}>
+          <div className="modal sys-migrate-modal" role="dialog" aria-modal="true" aria-label="迁移数据目录">
+            <h2 className="modal-title">迁移数据目录</h2>
+            <p className="modal-desc">
+              dataDir 是启动项，不能在运行中切换。向导会把数据库（<code className="inline-code">VACUUM INTO</code>）和
+              templates / reports / tts-media / backups / token 复制到新目录并校验；改 patch 重启后生效，旧目录保留。
+            </p>
+            <Field label="当前数据目录">
+              <div className="mono sys-migrate-new">{systemInfo?.paths.dataDir || '—'}</div>
+            </Field>
+            <Field label="目标目录（不存在或空目录）" htmlFor="data-dir-target" help="路径不要在旧 dataDir 里面；已有非空目录会被拒绝。">
+              <input
+                id="data-dir-target"
+                className="input mono"
+                value={dataDirTarget}
+                placeholder="/path/to/new-data"
+                onChange={(event) => { setDataDirTarget(event.target.value); setDataDirPlan(null); setDataDirError(''); }}
+              />
+            </Field>
+            <div className="row-actions sys-migrate-actions">
+              <button type="button" className="btn btn-sm" onClick={() => void previewDataDir()} disabled={dataDirBusy !== ''}>
+                {dataDirBusy === 'preview' ? '校验中…' : '校验目标'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={!dataDirPlan || !dataDirPlan.ok || dataDirBusy !== '' || !dataDirPlan.dryRun}
+                onClick={() => setConfirm({
+                  title: '开始复制数据目录？',
+                  message: '会在目标目录写入 buddy.db 与模板/备份/音频；不停止机器人，也不删除旧目录。复制完成后需要改 patch 并重启 dsh 才生效。',
+                  tone: 'primary',
+                  run: runDataDir,
+                })}
+              >
+                {dataDirBusy === 'run' ? '复制中…' : '开始迁移'}
+              </button>
+            </div>
+            {dataDirError ? <p className="field-error">{dataDirError}</p> : null}
+            {dataDirPlan ? (
+              <div className="sys-datadir-plan">
+                <p>
+                  数据库 {fmtBytes(dataDirPlan.dbBytes)}；token {dataDirPlan.tokenExists ? '将复制' : '不存在'}；
+                  目录：{dataDirPlan.dirs.filter((item) => item.exists).map((item) => item.name + '(' + fmtBytes(item.bytes) + ')').join('、') || '无'}
+                </p>
+                {dataDirPlan.verification ? (
+                  <p>
+                    校验：{dataDirPlan.verification.integrity || (dataDirPlan.verification.ok ? 'ok' : '失败')}
+                    {dataDirPlan.verification.tables ? '；bots=' + (dataDirPlan.verification.tables.bots ?? '—') + ' settings=' + (dataDirPlan.verification.tables.settings ?? '—') : ''}
+                  </p>
+                ) : null}
+                {dataDirPlan.copied && dataDirPlan.copied.length > 0 ? <p>已复制：{dataDirPlan.copied.join('、')}</p> : null}
+                <div className="sys-patch">
+                  <CopyButton text={dataDirPlan.patch} display="复制 patch" />
+                  <pre className="mono">{dataDirPlan.patch}</pre>
+                </div>
+                {!dataDirPlan.dryRun && dataDirPlan.ok ? (
+                  <p className="field-help">把上面片段合并进 profile 的 cordis.patch.yml，重启 dsh；旧目录仍在，可回滚。</p>
+                ) : null}
+              </div>
+            ) : null}
+            <div className="modal-actions">
+              <button type="button" className="btn btn-ghost" onClick={() => setDataDirOpen(false)} disabled={dataDirBusy !== ''}>关闭</button>
+            </div>
+          </div>
         </div>
       ) : null}
 

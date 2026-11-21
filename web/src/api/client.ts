@@ -12,7 +12,7 @@ import type {
   AuditEntry, Binding, Bot, BotInput, Health, IngestResult, KbDoc, KbHit, LlmCatalog, Member, MemberInput,
   Memory, MemoryHit, MemorySaveResult, ModelSlotsPayload, Persona, PersonaInput, Profile, PromptPreview,
   PromptPreviewInput, SchemaPayload, SessionInfo, SettingsPayload, SkillPolicy, SkillsPayload, StateSnapshot,
-  SystemInfo, SystemSettingsPayload, DirListing, SystemDefaultsPayload, ApplyDefaultsResult, BackupInfo, ImportSnapshotResult,
+  SystemInfo, SystemSettingsPayload, DirListing, SystemDefaultsPayload, ApplyDefaultsResult, BackupInfo, ImportSnapshotResult, DataDirMigrationResult,
   Sticker, StickerInput, StickerQuota, ToolPolicy, ToolSessionsPayload, ToolsPayload, TtsAudioList, TtsKindsPayload, TtsProvider,
   TtsProviderInput, TtsProviderList, TtsPrepareResult, TtsTestResult,
   ReportTemplateInstallInput, ReportTemplateInstallResult, ReportTemplateMood, ReportTemplatePreview,
@@ -553,6 +553,9 @@ export const api = {
   },
   async importSnapshot(snapshot: Record<string, unknown>): Promise<ImportSnapshotResult> {
     return request('/system/import', { method: 'POST', body: { snapshot } });
+  },
+  async migrateDataDir(target: string, dryRun: boolean): Promise<DataDirMigrationResult> {
+    return request('/system/migrate-data-dir', { method: 'POST', body: { target, dryRun } });
   },
 
   // 动作（start/stop/restart/reconnect/ingest-url/extract）

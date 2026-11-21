@@ -75,6 +75,15 @@
 - 日志保留期仍由宿主 / journald 决定，插件只控制级别。
 - 测试：新增 `logger.test.js`；全量通过。
 
+### 基础设施 2/3：dataDir 迁移向导（2026-11-22）
+
+- 新增 `POST /api/system/migrate-data-dir { target, dryRun }`：校验目标为空/可写/不在旧 dataDir 内 →
+  `VACUUM INTO <target>/buddy.db` → 复制 `templates/ reports/ tts-media/ backups/` 与 token →
+  只读打开目标库跑 `PRAGMA integrity_check` + 行数对比 → 写 `MIGRATION-README.txt` → 返回 patch 片段。
+- 页面：「数据与维护 → 迁移数据目录…」，先校验再复制，结果里直接复制 patch；旧目录保留，
+  改 `cordis.patch.yml` 的 `dataDir` 并重启 dsh 后生效（dataDir 是启动项，不做在线切换）。
+- 测试：新增 `data-dir-migration.test.js`；全量 842 条通过，`web/dist` 重建。
+
 ## 1.0.1-alpha.6（2026-11-22，仅本地 commit，未发布）
 
 ### 群日报配置与可观测性（预算 / 失败提示 / 每次运行日志）
