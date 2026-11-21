@@ -420,7 +420,7 @@ function WidgetInput({ item, widget, id, value, onChange, disabled, optionsRevis
 }
 
 export function SchemaForm({
-  payload, values, dirty, onChange, scopes, showScope = true, disabled = false, sectionId, optionsRevision,
+  payload, values, dirty, onChange, scopes, showScope = true, disabled = false, sectionId, optionsRevision, onRestore,
 }: {
   payload: SchemaPayload;
   values: Record<string, unknown>;
@@ -429,6 +429,8 @@ export function SchemaForm({
   scopes?: Array<'global' | 'bot' | 'profile'>;
   showScope?: boolean;
   disabled?: boolean;
+  /** 系统设置页：把控制台覆盖值恢复为启动配置。 */
+  onRestore?: (key: string) => void;
   /** 只渲染指定分节（配置档页的 section 子 tab）；不传则渲染全部分节。 */
   sectionId?: string;
   /** 递增触发 optionsFrom 候选重新拉取（配合 invalidateSchemaOptions 使用）。 */
@@ -468,14 +470,35 @@ export function SchemaForm({
 
   const renderField = (item: SchemaItem) => {
     const widget = resolveWidget(item);
-    const value = Object.prototype.hasOwnProperty.call(dirty, item.key)
-      ? dirty[item.key]
-      : getPath(values, item.key, item.default);
+    const isDirty = Object.prototype.hasOwnProperty.call(dirty, item.key);
+    const value = isDirty ? dirty[item.key] : getPath(values, item.key, item.default);
     const wide = widget === 'textarea' || widget === 'json' || widget === 'tags';
     return (
       <Field
         key={item.key}
-        label={item.label || item.key}
+        label={(
+          <span className="field-label-text">
+            <span>{item.label || item.key}</span>
+            {item.source ? (
+              <span className={'meta-badge source-' + item.source}>
+                {item.source === 'console' ? '控制台' : '启动配置'}
+              </span>
+            ) : null}
+            {item.apply ? (
+              <span className={'meta-badge apply-' + item.apply}>
+                {item.apply === 'hot' ? '即时' : item.apply === 'bot-restart' ? '重启机器人' : '重启 dsh'}
+              </span>
+            ) : null}
+            {onRestore && item.source === 'console' && !isDirty ? (
+              <button
+                type="button"
+                className="meta-restore"
+                title="恢复为启动配置（删除控制台覆盖值）"
+                onClick={(event) => { event.preventDefault(); event.stopPropagation(); onRestore(item.key); }}
+              >恢复</button>
+            ) : null}
+          </span>
+        )}
         htmlFor={'schema-' + item.key}
         help={item.help}
         scope={showScope ? item.scope : undefined}

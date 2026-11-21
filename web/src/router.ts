@@ -28,6 +28,7 @@ export const ROUTES: RouteDef[] = [
   { path: '/members', label: '群友库', group: '数据' },
   { path: '/personas', label: '人格卡', group: '数据' },
   { path: '/stickers', label: '表情包', group: '数据' },
+  { path: '/system', label: '系统设置', group: '系统' },
   { path: '/audit', label: '审计日志', group: '系统' },
 ];
 

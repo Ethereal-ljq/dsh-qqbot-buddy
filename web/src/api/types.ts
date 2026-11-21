@@ -122,6 +122,10 @@ export interface SchemaItem {
   key: string;
   section?: string;
   scope?: 'global' | 'bot' | 'profile';
+  /** 生效方式（系统设置页）：hot / bot-restart / dsh-restart。 */
+  apply?: string | null;
+  /** 来源（系统设置页）：console = 控制台写过；startup = 启动配置。 */
+  source?: string | null;
   type?: string;
   label?: string;
   help?: string;
@@ -146,6 +150,109 @@ export interface SchemaPayload {
 export interface SettingsPayload {
   botId: string;
   values: Record<string, unknown>;
+}
+
+// ── 系统设置（GET /api/system）────────────────────────────────
+
+export interface SystemBotDir {
+  id: string;
+  name: string;
+  enabled: boolean;
+  cwd: string;
+  exists: boolean;
+  underWorkspace: boolean;
+  bytes: number | null;
+}
+
+export interface SystemInfo {
+  version: string;
+  node: string;
+  platform: string;
+  arch: string;
+  pid: number;
+  startedAt: number;
+  uptimeMs: number;
+  paths: { dataDir: string; dbPath: string; workspaceRoot: string; tokenFile: string; webDist: string };
+  db: { bytes: number; walBytes: number; totalBytes: number; tables: Record<string, number | null> };
+  console: { enabled: boolean; host: string; port: number; url: string; nonLoopback: boolean; tokenFile: string; tokenFileExists: boolean };
+  workspace: { root: string; dshCwd: string; outsideDsh: boolean; botPattern: string; suggestedFrom: string };
+  deploy: {
+    autoStart: boolean; debug: boolean; maxBots: number; textChunkLimit: number;
+    historyLimit: number; processingTimeoutMs: number; maxQueue: number;
+    mediaTtlHours: number; auditRetainDays: number;
+  };
+  access: {
+    c2cMode: string; groupMode: string; c2cAllow: string[]; groupAllow: string[];
+    c2cCount: number; groupCount: number; open: boolean; emptyAllowlist: boolean;
+  };
+  /** 最近被访问控制拦截的 openid（内存缓冲，重启清空）。 */
+  accessDenied: Array<{ openid: string; botId: string; kind: 'c2c' | 'group'; reason: string; at: number; count: number }>;
+  bots: SystemBotDir[];
+  auditRecent: Array<{ at: number; kind: string; botId?: string | null; detail?: string }>;
+  env: { qqbotBaseUrl: string };
+}
+
+export interface SystemSettingsPayload {
+  sections: SchemaSection[];
+  items: SchemaItem[];
+  values: Record<string, unknown>;
+  sources: Record<string, string>;
+  warnings?: string[];
+  applied?: string[];
+  reset?: string[];
+  restartRequired?: string[];
+  workspaceChanged?: boolean;
+  workspaceRoot?: string;
+  restarted?: { ok: boolean; results: Array<{ botId: string; ok: boolean; error?: string }> } | null;
+}
+
+export interface DefaultsChange { key: string; from: unknown; to: unknown }
+
+export interface SystemDefaultsPayload {
+  groups: SchemaGroup[];
+  sections: SchemaSection[];
+  items: SchemaItem[];
+  values: Record<string, unknown>;
+  /** 模板里显式覆盖的键数量（0 = 全用内置默认）。 */
+  leaves: number;
+  overridden: string[];
+  warnings?: string[];
+  note?: string;
+}
+
+export interface BackupInfo { name: string; path: string; bytes: number; mtime: number }
+
+export interface ImportSnapshotResult {
+  ok: boolean;
+  globalCount: number;
+  defaultsCount: number;
+  skipped: number;
+  warnings: string[];
+  workspaceChanged: boolean;
+  workspaceRoot?: string;
+}
+
+export interface ApplyDefaultsResult {
+  dryRun: boolean;
+  templateLeaves: number;
+  totalChanges: number;
+  results: Array<{
+    botId: string;
+    botName: string;
+    profileId: string;
+    profileName: string;
+    changes: DefaultsChange[];
+  }>;
+}
+
+export interface DirEntry { name: string; path: string }
+
+export interface DirListing {
+  path: string;
+  parent: string | null;
+  root: { id: string; label: string; path: string };
+  roots: Array<{ id: string; label: string; path: string }>;
+  entries: DirEntry[];
 }
 
 export type ToolTier = 'active' | 'passive';

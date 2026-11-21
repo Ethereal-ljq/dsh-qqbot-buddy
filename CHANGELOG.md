@@ -2,6 +2,69 @@
 
 本项目遵循语义化版本；当前处于 `1.0.0` 的预发布阶段。发布先落 `next`，验收通过后提升 `latest`。
 
+## 未发布（基于 1.0.1-alpha.6）
+
+### 控制台「系统 → 系统设置」（整机级设置）
+
+- 新增页面 `/system`（左侧「系统」组），6 个分区：运行与工作区 / 对话链路 / 访问控制 / 控制台与安全 /
+  数据与维护 / 关于与诊断。新增 14 个 `scope:'global'` 设置项，全部由 `core/config/schema.js` 驱动。
+- 新增 `core/config/deploy.js`：**控制台（DB 全局层）> cordis 部署配置**，按叶子键覆盖；
+  非法覆盖值逐项丢弃并回落到启动配置；来源只有 `控制台 / 启动配置` 两档，页面逐字段标注。
+- **工作区根可在控制台改**（`workspaceRoot`）：保存后即时生效，只影响后续新建机器人
+  （已有 bot 的绝对 cwd 不变）；页面提供目录选择器、新 bot 落点预览与「现有机器人工作目录」表。
+- **访问控制可在控制台改**（`access.c2cMode/groupMode/c2cAllow/groupAllow`）：切到 `open`
+  需要输入 `OPEN` 二次确认并写审计；保存时可选自动重启受影响的机器人（transport 启动时快照）。
+- 对话链路四项（`textChunkLimit` / `historyLimit` / `processingTimeoutMs` / `maxQueue`）
+  进入系统设置，保存后按标注重启机器人生效。
+- **修复**：`maxBots` 真正校验（到上限创建返回 409 `max_bots`）；`media.ttlHours` 接进
+  `startMediaCleanup`（0 = 永不清理）；新增 `audit.retainDays` 与每日审计清理维护任务。
+- 控制台与安全：查看 token、重置 token（`auth.resetToken`）、吊销全部会话；均写审计。
+- 通用 `/api/settings` 拒绝系统级 key（返回 `use_system_settings`），确保系统设置只能走带路径校验、
+  `open` 二次确认与热更的 `/api/system/settings`。
+- 数据与维护：DB 体积 / 主表行数、立即清理媒体、立即清理审计。
+- 关于与诊断：版本 / 路径 / 运行时长 / 最近审计，一键复制脱敏诊断信息。
+- 修正 README / USER-GUIDE 里「被拦消息可在消息流水查看」的错误描述：`accessPolicy` 在
+  `flowRecorder` 之前 `ctx.stop()`，被拦消息不会进流水。
+- 测试：新增 `deploy-merge` / `system-settings-store` / `console-system-api` 三组共 10 条；
+  全量 828 条通过；`web/dist` 已重建。
+
+### P1：默认配置模板 / 迁移向导 / 可运维
+
+- **默认配置模板**（`settings(bot_id='', key='defaults')`）：只作为新建机器人/新配置档的种子，
+  不参与实时继承；控制台「系统设置 → 默认配置」用配置档那套 5 组 tab 编辑，支持
+  「应用到现有配置档」（默认 dryRun，先返回逐配置档 changes 预览）与「重置为内置默认」。
+- **工作区迁移向导**：`POST /api/actions/migrate-workspace` 支持 `repoint`（只改 DB）与
+  `move`（停 bot → 移目录 → 改 `bots.cwd` / `sessions.cwd` → 重启原来在运行的），
+  默认 dryRun；单台失败会把已移动目录移回。控制台「运行与工作区」弹窗预览后执行。
+- **被拦 openid 一键加白**：新增 `lib/qq/access-log.js` 内存环形缓冲（`onBlock` 写入、按
+  openid+bot+kind 聚合），`/api/system` 暴露为 `accessDenied`；「加入白名单」走
+  `/api/actions/access-allow`，写全局层并自动重启运行中的机器人，写审计。
+- **控制台会话有效期**：新增 `console.sessionTtlHours`（1–720，默认 168），保存后热更 auth，
+  只影响之后创建的会话。
+- **数据维护**：`/api/system/backup`（`VACUUM INTO` 到 `<dataDir>/backups/`）、
+  `/api/system/vacuum`、`/api/system/export`（脱敏配置快照）、`/api/system/backups`（最近备份列表）。
+- 修正 README/USER-GUIDE 里「被拦消息可在消息流水查看」的错误描述。
+- 测试：新增 `deploy-merge` / `system-settings-store` / `console-system-api` /
+  `system-defaults` / `workspace-migration` / `access-log` 共 15 条；全量通过，`web/dist` 已重建。
+
+### P2：恢复覆盖值 / 配置导入 / 自动备份 / 会话回收
+
+- **单字段恢复**：控制台覆盖值旁新增「恢复」按钮，走 `POST /api/system/settings/reset`
+  （删除全局层对应叶子并热更；需要重启机器人的项会提示）。
+- **从机器人复制默认配置**：`POST /api/system/defaults/from-profile` 只取该配置档里
+  "偏离内置默认"的键作为模板；默认配置页新增「从机器人复制…」。
+- **配置快照导入**：`POST /api/system/import`，只导入 `settings.global` 与 `settings.defaults`，
+  不碰 bots/profiles；数据页新增「导入配置…」（前端解析、≤5MB、确认后提交）。
+- **自动每日备份**：新增 `backup.autoDaily`（默认关）与 `backup.keep`（默认 7）；
+  维护任务发现当天没有备份就在启动/每小时检查时补一份，并按保留份数清理。
+- **会话闲置回收**：`sessionIdleTimeout` 真正接线——`BotRuntime.disposeIdleSessions()` 每 10 分钟
+  扫描一次，只回收不忙且超时的 peer；内存 agent 释放、DB sessions 行保留，下次照常 resume。
+  超时值每次从 `runtime.cfg` 现读，保存即热更。
+- **报表时区**：新增 `lib/reports/timezone.js`，用 `Intl` 做无依赖换算；日报的日期边界
+  （`dayBounds`）、"今天/昨天"、小时分布、transcript 的 HH:MM、`daily.time` 的调度点都按
+  `timezone` 计算（留空 = 进程本地时区）。控制台「运行与工作区 → 时区」可直接改。
+- 测试：新增 `maintenance-backup` / `host-idle` / `timezone` 三组；全量 **839** 条通过，`web/dist` 已重建。
+
 ## 1.0.1-alpha.6（2026-11-22，仅本地 commit，未发布）
 
 ### 群日报配置与可观测性（预算 / 失败提示 / 每次运行日志）

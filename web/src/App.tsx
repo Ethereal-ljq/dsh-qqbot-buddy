@@ -19,6 +19,7 @@ import { PersonasPage } from './pages/PersonasPage';
 import { ProfilesPage } from './pages/ProfilesPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { StickersPage } from './pages/StickersPage';
+import { SystemPage } from './pages/SystemPage';
 import { ToolsPage } from './pages/ToolsPage';
 import { navigate, routeOf, useRoutePath } from './router';
 import { AppProvider, useApp } from './state/AppContext';
@@ -71,6 +72,7 @@ function renderRoute(path: string) {
     case '/members': return <MembersPage />;
     case '/personas': return <PersonasPage />;
     case '/stickers': return <StickersPage />;
+    case '/system': return <SystemPage />;
     case '/audit': return <AuditPage />;
     default: return <NotFound path={path} />;
   }

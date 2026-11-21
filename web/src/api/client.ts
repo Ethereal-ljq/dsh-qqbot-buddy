@@ -12,6 +12,7 @@ import type {
   AuditEntry, Binding, Bot, BotInput, Health, IngestResult, KbDoc, KbHit, LlmCatalog, Member, MemberInput,
   Memory, MemoryHit, MemorySaveResult, ModelSlotsPayload, Persona, PersonaInput, Profile, PromptPreview,
   PromptPreviewInput, SchemaPayload, SessionInfo, SettingsPayload, SkillPolicy, SkillsPayload, StateSnapshot,
+  SystemInfo, SystemSettingsPayload, DirListing, SystemDefaultsPayload, ApplyDefaultsResult, BackupInfo, ImportSnapshotResult,
   Sticker, StickerInput, StickerQuota, ToolPolicy, ToolSessionsPayload, ToolsPayload, TtsAudioList, TtsKindsPayload, TtsProvider,
   TtsProviderInput, TtsProviderList, TtsPrepareResult, TtsTestResult,
   ReportTemplateInstallInput, ReportTemplateInstallResult, ReportTemplateMood, ReportTemplatePreview,
@@ -496,6 +497,62 @@ export const api = {
   async listAudit(limit = 100, signal?: AbortSignal): Promise<AuditEntry[]> {
     const raw = await request<unknown>('/audit', { query: { limit }, signal });
     return (Array.isArray(raw) ? raw : []).map(normAudit);
+  },
+
+  // 系统设置（系统 → 系统设置）
+  async systemInfo(signal?: AbortSignal): Promise<SystemInfo> {
+    return request('/system', { signal });
+  },
+  async systemSettings(signal?: AbortSignal): Promise<SystemSettingsPayload> {
+    return request('/system/settings', { signal });
+  },
+  async saveSystemSettings(
+    values: Record<string, unknown>,
+    options: { confirm?: string; restartBots?: boolean } = {},
+  ): Promise<SystemSettingsPayload> {
+    return request('/system/settings', {
+      method: 'PUT',
+      body: { values, confirm: options.confirm, restartBots: options.restartBots === true },
+    });
+  },
+  async resetSystemSettings(keys: string[], options: { restartBots?: boolean } = {}): Promise<SystemSettingsPayload> {
+    return request('/system/settings/reset', { method: 'POST', body: { keys, restartBots: options.restartBots === true } });
+  },
+  async systemDirs(path?: string, signal?: AbortSignal): Promise<DirListing> {
+    return request('/system/fs/dirs', { query: path ? { path } : undefined, signal });
+  },
+  async systemToken(): Promise<{ token: string; tokenFile: string }> {
+    return request('/system/token');
+  },
+  async systemDefaults(signal?: AbortSignal): Promise<SystemDefaultsPayload> {
+    return request('/system/defaults', { signal });
+  },
+  async saveSystemDefaults(values: Record<string, unknown>): Promise<SystemDefaultsPayload> {
+    return request('/system/defaults', { method: 'PUT', body: { values } });
+  },
+  async resetSystemDefaults(): Promise<SystemDefaultsPayload> {
+    return request('/system/defaults/reset', { method: 'POST', body: {} });
+  },
+  async copyDefaultsFromProfile(input: { botId: string; profileId?: string }): Promise<SystemDefaultsPayload> {
+    return request('/system/defaults/from-profile', { method: 'POST', body: input });
+  },
+  async applySystemDefaults(options: { dryRun: boolean; botId?: string }): Promise<ApplyDefaultsResult> {
+    return request('/system/defaults/apply', { method: 'POST', body: options });
+  },
+  async listBackups(signal?: AbortSignal): Promise<{ dir: string; items: BackupInfo[] }> {
+    return request('/system/backups', { signal });
+  },
+  async createBackup(): Promise<{ ok: boolean; file: string; bytes: number; items: BackupInfo[] }> {
+    return request('/system/backup', { method: 'POST', body: {} });
+  },
+  async vacuumDb(): Promise<{ ok: boolean; before: { totalBytes?: number } | null; after: { totalBytes?: number } | null }> {
+    return request('/system/vacuum', { method: 'POST', body: {} });
+  },
+  async exportSnapshot(): Promise<Record<string, unknown>> {
+    return request('/system/export', { method: 'POST', body: {} });
+  },
+  async importSnapshot(snapshot: Record<string, unknown>): Promise<ImportSnapshotResult> {
+    return request('/system/import', { method: 'POST', body: { snapshot } });
   },
 
   // 动作（start/stop/restart/reconnect/ingest-url/extract）
