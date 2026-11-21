@@ -133,6 +133,7 @@ export function SystemPage() {
   const [dataDirPlan, setDataDirPlan] = useState<DataDirMigrationResult | null>(null);
   const [dataDirBusy, setDataDirBusy] = useState('');
   const [dataDirError, setDataDirError] = useState('');
+  const [consoleMovedTo, setConsoleMovedTo] = useState('');
 
   const payload: SystemSettingsPayload | null = settings.data;
   const systemInfo: SystemInfo | null = info.data;
@@ -227,10 +228,17 @@ export function SystemPage() {
       const restartedCount = result.restarted
         ? result.restarted.results.filter((item) => item.ok).length
         : 0;
+      if (result.consoleRestarted && result.consoleUrl) {
+        setConsoleMovedTo(result.consoleUrl);
+      }
       notify(
         'ok',
         '已保存 ' + (result.applied?.length ?? 0) + ' 项系统设置',
-        result.workspaceChanged ? '新工作区：' + (result.workspaceRoot || '') : (restartedCount > 0 ? '已重启 ' + restartedCount + ' 个机器人' : undefined),
+        result.consoleRestarted
+          ? '控制台已切换到 ' + (result.consoleUrl || '')
+          : result.workspaceChanged
+            ? '新工作区：' + (result.workspaceRoot || '')
+            : (restartedCount > 0 ? '已重启 ' + restartedCount + ' 个机器人' : undefined),
       );
       if (Array.isArray(result.warnings) && result.warnings.length > 0) {
         notify('info', '有 ' + result.warnings.length + ' 条提示', result.warnings[0]);
@@ -764,6 +772,15 @@ export function SystemPage() {
 
           {tab === 'console' ? (
             <div className="sys-stack">
+              {consoleMovedTo ? (
+                <div className="note note-ok">
+                  <span className="note-title">控制台已切换</span>
+                  <span className="note-text">
+                    新地址：<a href={consoleMovedTo} target="_blank" rel="noreferrer">{consoleMovedTo}</a>
+                    （当前页面在旧端口，稍后会断开，点链接或刷新新地址）
+                  </span>
+                </div>
+              ) : null}
               <Panel title={SECTION_TITLE['system.console']?.title || '控制台与安全'} desc="登录会话的有效期；只影响之后创建的会话。">
                 <SchemaForm
                   payload={{ sections: payload.sections, items: itemsBySection.get('system.console') ?? [] }}
@@ -777,7 +794,7 @@ export function SystemPage() {
                   disabled={saving}
                 />
               </Panel>
-              <Panel title="控制台" desc="监听地址与端口属于启动项（cordis.patch.yml 的 console.*），这里只读展示。">
+              <Panel title="控制台状态" desc="当前实际监听地址与 token 文件；host/port 已在上方改为可在线切换。">
                 <dl className="kv">
                   <Kv label="状态">{systemInfo?.console.enabled ? <Badge tone="ok">已启用</Badge> : <Badge tone="idle">未启用</Badge>}</Kv>
                   <Kv label="地址"><span className="mono">{systemInfo?.console.url || ((systemInfo?.console.host || '') + ':' + (systemInfo?.console.port ?? ''))}</span></Kv>
@@ -823,8 +840,12 @@ export function SystemPage() {
               ) : null}
 
               <div className="note note-pending">
-                <span className="note-title">改监听地址/端口</span>
-                <span className="note-text">编辑 profile 的 cordis.patch.yml 里 <code className="inline-code">console.host</code> / <code className="inline-code">console.port</code>，重启 dsh 生效。</span>
+                <span className="note-title">在线切换怎么工作</span>
+                <span className="note-text">
+                  保存时先在新端口起一个实例，成功后才停旧实例；失败会回滚设置并保留旧控制台。
+                  切换后旧页面会断开，点提示里的新地址即可（cookie 按主机不按端口，通常不用重登）。
+                  只改 host 不改端口会被拒绝（旧实例占着同一端口），请同时改端口。
+                </span>
               </div>
             </div>
           ) : null}

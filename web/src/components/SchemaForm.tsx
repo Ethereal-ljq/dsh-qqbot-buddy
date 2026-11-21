@@ -486,7 +486,7 @@ export function SchemaForm({
             ) : null}
             {item.apply ? (
               <span className={'meta-badge apply-' + item.apply}>
-                {item.apply === 'hot' ? '即时' : item.apply === 'bot-restart' ? '重启机器人' : '重启 dsh'}
+                {item.apply === 'hot' ? '即时' : item.apply === 'bot-restart' ? '重启机器人' : item.apply === 'console-restart' ? '切换控制台' : '重启 dsh'}
               </span>
             ) : null}
             {onRestore && item.source === 'console' && !isDirty ? (

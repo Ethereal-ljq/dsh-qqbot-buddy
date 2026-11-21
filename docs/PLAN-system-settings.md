@@ -1,6 +1,6 @@
 # 系统设置（全局设置）方案
 
-> 状态：P0/P1/P2 已实现；基础设施阶段进行中（日志级别、dataDir 迁移已完成）｜2026-11-22｜基线 1.0.1-alpha.6（f8d5edc）｜页面：控制台「系统 → 系统设置」
+> 状态：P0/P1/P2 已实现；基础设施三项（日志级别、dataDir 迁移、控制台在线切换）已完成；仅剩 per-peer 工作区｜2026-11-22｜基线 1.0.1-alpha.6（f8d5edc）｜页面：控制台「系统 → 系统设置」
 
 ---
 
@@ -12,7 +12,7 @@
 4. 生效分三档并显式标注：**即时 / 重启机器人 / 重启 dsh**；保存时告诉用户"会重启 N 个机器人"，而不是让用户自己猜。
 5. 最值钱的三项：工作区根（`workspaceRoot`）、访问白名单（`access.*`）、媒体与审计清理（`media.ttlHours`、`audit.retainDays`）。
 6. 顺带修 3 个"声明了但没接线"的配置：`maxBots`（创建时未校验）、`sessionIdleTimeout`（无任何引用）、`media.ttlHours`（`startMediaCleanup` 已有 ttl 参数，只是没传）。
-7. 数据目录 `dataDir` 与 `console.enabled` 属于"启动前就必须知道"的引导项，**只读展示**，不进可编辑表单（详见 §5.4）。
+7. 数据目录 `dataDir` 与 `console.enabled` 属于"启动前就必须知道"的引导项，**只读展示**，不进可编辑表单（详见 §5.4）；`console.host/port` 已改为可在线切换。
 8. **P0 已落地**：14 个系统项 + 6 个 tab + 工作区热更 + 访问控制（含 open 二次确认）+ 媒体/审计清理 + token 重置/会话吊销 + 维护任务；`maxBots` 与 `media.ttlHours` 已接线。
 9. **P1 已落地**：默认配置模板（播种 + 差异预览后应用到现有档）、工作区迁移向导（`repoint` / `move` + dryRun + 回滚）、被拦 openid 环形缓冲与一键加白、控制台会话有效期热更、SQLite 备份 / VACUUM / 导出配置快照。
 10. **P2 已落地**：单字段「恢复为启动配置」、从现有机器人复制配置为默认、配置快照导入、每日自动备份 + 保留份数、会话闲置回收（`sessionIdleTimeout` 真正接线）、`timezone` 贯穿日报日期边界/小时分布/调度判断。计划内设置项全部实现；剩余只有控制台 host/port 在线重启、dataDir 迁移、日志级别、per-peer 工作区等基础设施项。
@@ -86,7 +86,7 @@ web/src/router.ts
 | 对话链路 | 单条字符上限、历史条数、单轮超时、队列上限、会话闲置回收 | 同上 |
 | 访问控制 | 私聊/群模式与白名单、被拦 openid、open 模式警示 | 同上 + onBlock 环形缓冲（P1） |
 | 默认配置 | 新建机器人/配置档的继承基线（P1） | `/api/system/defaults` |
-| 控制台与安全 | 监听地址/端口（只读）、token 重置、会话有效期、吊销会话 | `/api/system` + actions |
+| 控制台与安全 | 监听地址/端口（在线切换）、token 重置、会话有效期、吊销会话 | `/api/system` + actions |
 | 数据与维护 | 媒体 TTL、审计保留、DB 体积、备份、VACUUM、立即清理 | `/api/system` + actions |
 | 关于与诊断 | 版本矩阵、路径、宿主/连接状态、复制诊断信息 | `/api/system` |
 
@@ -164,12 +164,12 @@ web/src/router.ts
 - 页面：`web/src/components/DefaultsEditor.tsx`，复用配置档的 5 组 tab + `SchemaForm`；
   顶部显示"当前覆盖 N 个键"，动作有「应用到现有配置档…」「重置为内置默认」。
 
-### 4.5 控制台与安全（`section: system.console`，P0 只读 + 动作，P1 会话项）
+### 4.5 控制台与安全（`section: system.console`，host/port 可在线切换）
 
 | 项 | 类型 | 默认 | 生效 | 说明 |
 | --- | --- | --- | --- | --- |
 | 控制台启用 | 只读 | `true` | 重启 dsh | 来自 `console.enabled`，不允许在控制台里关自己 |
-| 监听地址/端口 | 只读 | `127.0.0.1:6198` | 重启 dsh | 展示当前实际地址；非回环地址给红色警示；附"如何在 patch 里改"的可复制片段 |
+| 监听地址/端口 | `console.host` / `console.port` | `127.0.0.1:6198` | 在线切换 | 保存时先起新实例、成功才停旧实例；失败回滚。只改 host 需同时改端口；非回环地址红色警示 |
 | 登录 token | 动作 | — | 即时 | 显示 token 文件路径；`复制` 走已登录 API；`重置` 调 `auth.resetToken()`（已存在），重置后当前会话立即失效、需用新 token 重新登录 |
 | 会话有效期 | `console.sessionTtlHours` | `168` | 即时（新会话） | 1–720；auth 提供 `setSessionTtlMs()`，保存后热更，已有会话按旧有效期到期 |
 | 吊销全部会话 | 动作 | — | 即时 | `auth.destroyAllSessions()`（已存在），二次确认 |
@@ -234,7 +234,7 @@ web/src/router.ts
 
 DB 就在 `dataDir` 里，读设置前必须先知道 `dataDir`；`console.enabled` 决定控制台起不起来，放进可编辑表单等于给自己留一个"关掉后无法再打开"的开关。两者保持 `cordis.patch.yml` 唯一来源，页面只展示 + 提供可复制的 patch 片段。
 
-`console.host/port` 也属于引导项：这一期只读展示；P2 再评估"保存后在线重启监听"（先探测新端口可绑定，再 stop/start，失败回滚）。
+`console.host/port` 已实现"保存后在线重启监听"：先探测新端口可绑定，再起新实例、交换、延迟停旧实例，失败回滚本次保存（见 §13.1）。`console.enabled` 仍只认启动配置。
 
 ---
 
@@ -458,6 +458,7 @@ PUT /api/system/settings
 | 时区 | `test/timezone.test.js`（新） | Asia/Shanghai 边界、UTC、DST 23 小时日、非法时区 |
 | 日志级别 | `test/logger.test.js`（新） | 级别过滤、child 继承、debug 覆盖、非法级别忽略 |
 | dataDir 迁移 | `test/data-dir-migration.test.js`（新） | dryRun、DB/模板/token 复制、integrity 校验、非空/内部目标拒绝 |
+| 控制台切换 | `test/console-restart.test.js`（新） | 新端口、旧 cookie 可用、非法端口、只改 host 拒绝与回滚 |
 | 回归 | `test/config.test.js`、`test/console-api.test.js` | 现有 90 项设置与分层行为不回归 |
 
 注意：现有集成测试通过 `getRuntime()` 拿 runtime，且 `apply()` 必须返回 `undefined`（cordis effect 契约），新增启动逻辑不要破坏这条。
@@ -494,9 +495,11 @@ PUT /api/system/settings
 
 > 上一轮结尾列了 4 项（控制台 host/port、dataDir、日志级别、per-peer 工作区）。如果只做三项，建议按本节顺序取前三项；per-peer 是产品能力，不是基础设施，可单独立项。
 
-### 13.1 控制台 host/port 在线重启（风险最高）
+### 13.1 控制台 host/port 在线重启（已实现）
 
 现状：`createConsoleServer()` 启动时绑定 host/port；`stop()` 之后同一实例不能重启（`stopping` 保护），必须新建实例。`console.host`/`console.port` 目前只来自 `cordis.patch.yml`。
+
+**实现**：`console.host`/`console.port` 系统项 + `DEPLOY_KEYS`；启动时优先用合并后的 `runtime.cfg.console`，失败回退 YAML；保存时先探测端口 → 写库 → `runtime.restartConsole()` 起新实例 → 成功后交换并延迟停旧实例；失败回滚本次保存。只改 host 不改端口会拒绝（旧实例占着同一端口）。
 
 方案（双实例热切，失败不动旧实例）：
 

@@ -84,6 +84,16 @@
   改 `cordis.patch.yml` 的 `dataDir` 并重启 dsh 后生效（dataDir 是启动项，不做在线切换）。
 - 测试：新增 `data-dir-migration.test.js`；全量 842 条通过，`web/dist` 重建。
 
+### 基础设施 3/3：控制台 host/port 在线切换（2026-11-22）
+
+- `console.host`/`console.port` 变成系统项（apply `console-restart`），并加入 `DEPLOY_KEYS`；
+  启动时优先用合并后的 `runtime.cfg.console`，失败回退到 YAML 的启动配置。
+- 保存时：探测新端口 → 写库/热更 → `runtime.restartConsole()` 起新实例 → 成功后交换并延迟停旧实例；
+  任一步失败回滚本次保存，旧控制台保持运行。
+- 只改 host 不改端口会拒绝并提示（旧实例占着同一端口）；新实例复用同一 auth/token 文件，cookie 按主机不按端口。
+- 前端保存后展示"控制台已切换"与新地址链接。
+- 测试：新增 `console-restart.test.js`；全量 843 条通过，`web/dist` 重建。
+
 ## 1.0.1-alpha.6（2026-11-22，仅本地 commit，未发布）
 
 ### 群日报配置与可观测性（预算 / 失败提示 / 每次运行日志）
