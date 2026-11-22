@@ -1,6 +1,6 @@
 # 系统设置（全局设置）方案
 
-> 状态：P0/P1/P2 已实现；基础设施三项（日志级别、dataDir 迁移、控制台在线切换）已完成；仅剩 per-peer 工作区｜2026-11-22｜基线 1.0.1-alpha.6（f8d5edc）｜页面：控制台「系统 → 系统设置」
+> 状态：计划内全部实现（P0/P1/P2 + 日志级别 / dataDir 迁移 / 控制台在线切换 / per-peer 工作区）｜2026-11-22｜基线 1.0.1-alpha.6（f8d5edc）｜页面：控制台「系统 → 系统设置」
 
 ---
 
@@ -15,7 +15,8 @@
 7. 数据目录 `dataDir` 与 `console.enabled` 属于"启动前就必须知道"的引导项，**只读展示**，不进可编辑表单（详见 §5.4）；`console.host/port` 已改为可在线切换。
 8. **P0 已落地**：14 个系统项 + 6 个 tab + 工作区热更 + 访问控制（含 open 二次确认）+ 媒体/审计清理 + token 重置/会话吊销 + 维护任务；`maxBots` 与 `media.ttlHours` 已接线。
 9. **P1 已落地**：默认配置模板（播种 + 差异预览后应用到现有档）、工作区迁移向导（`repoint` / `move` + dryRun + 回滚）、被拦 openid 环形缓冲与一键加白、控制台会话有效期热更、SQLite 备份 / VACUUM / 导出配置快照。
-10. **P2 已落地**：单字段「恢复为启动配置」、从现有机器人复制配置为默认、配置快照导入、每日自动备份 + 保留份数、会话闲置回收（`sessionIdleTimeout` 真正接线）、`timezone` 贯穿日报日期边界/小时分布/调度判断。计划内设置项全部实现；剩余只有控制台 host/port 在线重启、dataDir 迁移、日志级别、per-peer 工作区等基础设施项。
+10. **P2 已落地**：单字段「恢复为启动配置」、从现有机器人复制配置为默认、配置快照导入、每日自动备份 + 保留份数、会话闲置回收（`sessionIdleTimeout` 真正接线）、`timezone` 贯穿日报日期边界/小时分布/调度判断。
+11. **基础设施补齐**：日志级别、dataDir 迁移向导、控制台 host/port 在线切换、per-peer 独立工作区（hash 目录 + 重启迁移 + 旧目录保留作备份）。计划内条目全部实现。
 
 ---
 
@@ -82,7 +83,7 @@ web/src/router.ts
 
 | Tab | 内容 | 主要数据源 |
 | --- | --- | --- |
-| 运行与工作区 | 工作区根、新 bot 落点预览、自动启动、人数上限、调试/日志级别、时区 | `/api/system` + `/api/system/settings` |
+| 运行与工作区 | 工作区根、每会话独立工作区、新 bot 落点预览、自动启动、人数上限、调试/日志级别、时区 | `/api/system` + `/api/system/settings` |
 | 对话链路 | 单条字符上限、历史条数、单轮超时、队列上限、会话闲置回收 | 同上 |
 | 访问控制 | 私聊/群模式与白名单、被拦 openid、open 模式警示 | 同上 + onBlock 环形缓冲（P1） |
 | 默认配置 | 新建机器人/配置档的继承基线（P1） | `/api/system/defaults` |
@@ -113,6 +114,7 @@ web/src/router.ts
 | 新机器人落点 | （只读预览） | text | `<root>/bots/<botId>` | — | 实时随工作区根变化 |
 | 插件加载后自动启动 | `autoStart` | switch | `true` | **重启 dsh** | 关闭后所有 bot 停在 idle，需手动启动 |
 | 机器人数上限 | `maxBots` | number | `16` | 即时（创建时校验） | 1–64；到上限时创建返回 409 并提示。store 侧做成**可选注入**（`createConfigStore({ maxBots: () => ... })`，不传不限制），避免影响脚本与现有单测 |
+| 每会话独立工作区 | `workspace.perPeer` | switch | `false` | 重启机器人 | 开启后每个 peer 用 `<bot cwd>/peers/<type>-<hash>`；重启后 resume 迁移，旧目录保留作备份 |
 | 调试日志 | `debug` | switch | `false` | 即时 | 同时挂/摘 `globalThis.__QQBOT_V2_DEBUG__`；等价于 level=debug |
 | 日志级别 | `log.level` | enum（debug/info/warn/error） | `info` | 即时 | 过滤插件自身日志；保留期由宿主 / journald 决定 |
 | 时区 | `timezone` | text（IANA） | `''` = 进程本地时区 | 即时 | 用 `Intl.DateTimeFormat` 校验；`lib/reports/timezone.js` 统一换算日报日期边界、小时分布、transcript HH:MM 与 `daily.time` 调度点 |
@@ -423,22 +425,19 @@ PUT /api/system/settings
 
 验收（已跑）：默认档改成 `mention` 后新建 bot 默认档为 mention；迁移 dryRun 与执行结果一致、move 后文件随目录走、repoint 只改 DB；被拦列表点一下加白后写库并重启该 bot；备份文件生成在 `<dataDir>/backups/`，VACUUM 与导出快照可用。
 
-### P2（部分已实现）
-
-已实现：
+### P2（已实现）
 
 - 单字段「恢复为启动配置」（`POST /api/system/settings/reset`，页面每项一个「恢复」按钮）；
 - 从现有机器人复制配置为默认（`POST /api/system/defaults/from-profile`，只取偏离内置默认的键）；
 - 配置快照导入（`POST /api/system/import`，只导入 settings，不碰 bots/profiles）；
 - 自动每日备份 + 保留份数（`backup.autoDaily` / `backup.keep`）；
-- `sessionIdleTimeout` 会话闲置回收（10 分钟扫描、忙会话跳过、DB 会话保留）。
+- `sessionIdleTimeout` 会话闲置回收（10 分钟扫描、忙会话跳过、DB 会话保留）；
+- 控制台 host/port 在线切换（探测 + 双实例 + 失败回滚）；
+- `dataDir` 迁移向导（复制 + 校验 + patch + 重启）；
+- 日志级别（`log.level`）；
+- `workspace.perPeer` 每会话独立工作区（hash 目录、重启迁移、旧目录保留作备份）。
 
-剩余：
-
-- 控制台 host/port 在线重启（先探测端口，失败回滚）；
-- `dataDir` 迁移向导（停机、复制、校验、回滚）；
-- 日志级别（`log.level`）与保留；
-- 可选 `perPeerWorkspace`（每个 peer 独立子目录）。
+后续可考虑：per-peer 目录的保留期清理、日志保留策略联动、配置导入覆盖 bots/profiles。
 
 ---
 
@@ -459,6 +458,7 @@ PUT /api/system/settings
 | 日志级别 | `test/logger.test.js`（新） | 级别过滤、child 继承、debug 覆盖、非法级别忽略 |
 | dataDir 迁移 | `test/data-dir-migration.test.js`（新） | dryRun、DB/模板/token 复制、integrity 校验、非空/内部目标拒绝 |
 | 控制台切换 | `test/console-restart.test.js`（新） | 新端口、旧 cookie 可用、非法端口、只改 host 拒绝与回滚 |
+| per-peer | `test/host-per-peer.test.js`（新） | hash 路径、关闭回退、persist 写真实 cwd、workingDirectory.set |
 | 回归 | `test/config.test.js`、`test/console-api.test.js` | 现有 90 项设置与分层行为不回归 |
 
 注意：现有集成测试通过 `getRuntime()` 拿 runtime，且 `apply()` 必须返回 `undefined`（cordis effect 契约），新增启动逻辑不要破坏这条。
@@ -549,11 +549,13 @@ PUT /api/system/settings
 4. UI 自动由 schema 渲染成 radio/select；帮助文案写明"保留期由宿主/journald 决定，插件只控制级别"。
 5. 风险：宿主 logger 自己可能也有级别，双层过滤只会更严不会更松；`error` 级别下 `warn` 也会被静默，保存前提示。工作量约 0.5 人日。
 
-### 13.4 per-peer 独立工作区（产品能力，不是基础设施）
+### 13.4 per-peer 独立工作区（已实现）
 
 现状：一个 bot 一个 `cwd`，所有群/私聊共用一个 agent 工作目录；`sessions` 表已有 `cwd` 列但一直写的是 bot cwd。
 
 方案（按 peer 分子目录，默认关）：
+
+**实现**：`workspace.perPeer` 系统项 + `DEPLOY_KEYS`；`BotRuntime.resolveSessionCwd(peer, settings)` 按 `<bot cwd>/peers/<type>-<sha1(peer) 前 12 位>` 计算；`createSession` 建目录、写 `meta.cwd`、`applyWorkingDirectory(agent, cwd)`、`record.cwd`；`persistSession`/`reset` 写真实 cwd。开启后重启机器人，resume 时由 `workingDirectory.set` 迁移；旧目录保留作备份。
 
 1. 新增系统项 `workspace.perPeer`（boolean，默认 false，`section: system.runtime`，`apply: bot-restart`），加进 `DEPLOY_KEYS`。
 2. `BotRuntime.resolveSessionCwd(peer)`：开启时返回 `<bot cwd>/peers/<label>-<hash>`（label = group/c2c，hash = peer 的 sha1 前 12 位），关闭时返回 `bot cwd`；目录 `mkdir -p`。
@@ -573,4 +575,6 @@ PUT /api/system/settings
 | 2 | dataDir 迁移向导 | 1 人日 | 低 | 备份/校验工具（已有） |
 | 3 | 控制台 host/port 在线重启 | 1–1.5 人日 | 中高 | 需要新 `restartConsole` 生命周期 |
 | 4 | per-peer 工作区 | 1–1.5 人日 | 中（行为变化） | 需要新的 cwd 解析与 session 迁移语义 |
+
+> 1–4 均已实现并各自提交（见 CHANGELOG）。
 

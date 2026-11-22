@@ -43,7 +43,7 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
 
     // 2) 设置项 + 来源 + 生效方式
     const settings = await (await fetch(base + '/api/system/settings', { headers })).json();
-    assert.equal(settings.items.length, 22);
+    assert.equal(settings.items.length, 23);
     assert.equal(settings.sources.workspaceRoot, 'startup');
     assert.equal(settings.items.find((item) => item.key === 'access.c2cMode').apply, 'bot-restart');
     assert.equal(settings.items.find((item) => item.key === 'debug').apply, 'hot');

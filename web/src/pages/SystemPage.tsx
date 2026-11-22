@@ -644,6 +644,15 @@ export function SystemPage() {
                   onRestore={restoreSetting}
                   disabled={saving}
                 />
+                {flatValues['workspace.perPeer'] === true ? (
+                  <div className="note note-pending">
+                    <span className="note-title">每会话独立工作区已开启</span>
+                    <span className="note-text">
+                      每个群/私聊写入 <code className="inline-code">{'<bot cwd>/peers/<type>-<hash>'}</code>；
+                      保存后勾选重启机器人完成迁移。关闭并重启可切回 bot 根，旧 peer 目录保留可作备份。
+                    </span>
+                  </div>
+                ) : null}
               </Panel>
 
               <Panel

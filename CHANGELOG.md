@@ -94,6 +94,16 @@
 - 前端保存后展示"控制台已切换"与新地址链接。
 - 测试：新增 `console-restart.test.js`；全量 843 条通过，`web/dist` 重建。
 
+### 基础设施 4/4：per-peer 独立工作区（2026-11-22）
+
+- 新增 `workspace.perPeer`（默认关，apply bot-restart）并加入 `DEPLOY_KEYS`。
+- `BotRuntime.resolveSessionCwd(peer)`：开启时返回 `<bot cwd>/peers/<group|c2c>-<sha1(peer) 前 12 位>`；
+  `createSession` 建目录、写 `meta.cwd`、`applyWorkingDirectory(agent, cwd)`、`record.cwd`；
+  `persistSession` / `reset` 写真实 cwd（`sessions.cwd` 不再永远是 bot 根）。
+- 开启后重启机器人，resume 时按新 cwd 迁移；关闭并重启可切回 bot 根。旧 peer 目录保留，
+  可作备份（不自动清理）。persona.md / media / stickers 等 bot 级资源不受影响。
+- 系统设置页新增开关与开启后的提示；测试：`host-per-peer.test.js`，全量 844 条通过，`web/dist` 重建。
+
 ## 1.0.1-alpha.6（2026-11-22，仅本地 commit，未发布）
 
 ### 群日报配置与可观测性（预算 / 失败提示 / 每次运行日志）
