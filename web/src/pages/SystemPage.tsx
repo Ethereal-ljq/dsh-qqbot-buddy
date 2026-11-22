@@ -162,6 +162,23 @@ export function SystemPage() {
     setDirty((prev) => ({ ...prev, [key]: value }));
   };
 
+  const resetGrouping = async () => {
+    setBusy('reset-grouping');
+    setActionError('');
+    try {
+      const result = await api.action('reset-sessions-grouping', {});
+      const count = Number(result.reset) || 0;
+      notify('ok', '已重置 ' + count + ' 个会话', '新会话会按当前「DSH Web 会话分组」创建');
+      reloadAll();
+    } catch (err) {
+      const error = toApiError(err);
+      setActionError('重置会话失败：' + error.message);
+      notify('error', '重置会话失败', error.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
   const restoreSetting = async (key: string) => {
     setBusy('restore-' + key);
     setActionError('');
@@ -651,6 +668,24 @@ export function SystemPage() {
                       每个群/私聊写入 <code className="inline-code">{'<bot cwd>/peers/<type>-<hash>'}</code>；
                       保存后勾选重启机器人完成迁移。关闭并重启可切回 bot 根，旧 peer 目录保留可作备份。
                     </span>
+                  </div>
+                ) : null}
+                {flatValues['web.grouping'] && flatValues['web.grouping'] !== 'off' ? (
+                  <div className="note note-pending">
+                    <span className="note-title">DSH Web 分组已开启</span>
+                    <span className="note-text">
+                      只对之后新建的会话生效；老会话保持原来的分组。需要迁移老会话时点右侧按钮（会换成新会话，旧日志保留但上下文重置）。
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busy !== ''}
+                      onClick={() => setConfirm({
+                        title: '重置全部 QQ 会话并迁移分组？',
+                        message: '会给每个 peer 创建新会话（epoch+1）：旧日志保留，但当前对话上下文重置，需要重新聊。只在确实要迁移老会话时用。',
+                        run: resetGrouping,
+                      })}
+                    >重置会话并迁移分组…</button>
                   </div>
                 ) : null}
               </Panel>

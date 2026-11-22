@@ -1,6 +1,6 @@
 # 系统设置（全局设置）方案
 
-> 状态：计划内全部实现（P0/P1/P2 + 日志级别 / dataDir 迁移 / 控制台在线切换 / per-peer 工作区）｜2026-11-22｜基线 1.0.1-alpha.6（f8d5edc）｜页面：控制台「系统 → 系统设置」
+> 状态：计划内全部实现（P0/P1/P2 + 日志级别 / dataDir 迁移 / 控制台在线切换 / per-peer 工作区 / DSH Web 会话分组）｜2026-11-22｜基线 1.0.1-alpha.6（f8d5edc）｜页面：控制台「系统 → 系统设置」
 
 ---
 
@@ -17,6 +17,7 @@
 9. **P1 已落地**：默认配置模板（播种 + 差异预览后应用到现有档）、工作区迁移向导（`repoint` / `move` + dryRun + 回滚）、被拦 openid 环形缓冲与一键加白、控制台会话有效期热更、SQLite 备份 / VACUUM / 导出配置快照。
 10. **P2 已落地**：单字段「恢复为启动配置」、从现有机器人复制配置为默认、配置快照导入、每日自动备份 + 保留份数、会话闲置回收（`sessionIdleTimeout` 真正接线）、`timezone` 贯穿日报日期边界/小时分布/调度判断。
 11. **基础设施补齐**：日志级别、dataDir 迁移向导、控制台 host/port 在线切换、per-peer 独立工作区（hash 目录 + 重启迁移 + 旧目录保留作备份）。计划内条目全部实现。
+12. **DSH Web 会话分组**：`web.grouping=off|bot|peer|all`，用会话头 cwd 做分组锚点、`workingDirectory` 保留实际文件目录；只对新会话生效，老会话用可选「重置会话并迁移分组」。
 
 ---
 
@@ -115,6 +116,7 @@ web/src/router.ts
 | 插件加载后自动启动 | `autoStart` | switch | `true` | **重启 dsh** | 关闭后所有 bot 停在 idle，需手动启动 |
 | 机器人数上限 | `maxBots` | number | `16` | 即时（创建时校验） | 1–64；到上限时创建返回 409 并提示。store 侧做成**可选注入**（`createConfigStore({ maxBots: () => ... })`，不传不限制），避免影响脚本与现有单测 |
 | 每会话独立工作区 | `workspace.perPeer` | switch | `false` | 重启机器人 | 开启后每个 peer 用 `<bot cwd>/peers/<type>-<hash>`；重启后 resume 迁移，旧目录保留作备份 |
+| DSH Web 会话分组 | `web.grouping` | enum（off/bot/peer/all） | `off` | 重启机器人（新会话） | 只用会话头 cwd 做侧栏锚点，实际文件仍按 perPeer；老会话需「重置会话并迁移分组」 |
 | 调试日志 | `debug` | switch | `false` | 即时 | 同时挂/摘 `globalThis.__QQBOT_V2_DEBUG__`；等价于 level=debug |
 | 日志级别 | `log.level` | enum（debug/info/warn/error） | `info` | 即时 | 过滤插件自身日志；保留期由宿主 / journald 决定 |
 | 时区 | `timezone` | text（IANA） | `''` = 进程本地时区 | 即时 | 用 `Intl.DateTimeFormat` 校验；`lib/reports/timezone.js` 统一换算日报日期边界、小时分布、transcript HH:MM 与 `daily.time` 调度点 |
@@ -459,6 +461,7 @@ PUT /api/system/settings
 | dataDir 迁移 | `test/data-dir-migration.test.js`（新） | dryRun、DB/模板/token 复制、integrity 校验、非空/内部目标拒绝 |
 | 控制台切换 | `test/console-restart.test.js`（新） | 新端口、旧 cookie 可用、非法端口、只改 host 拒绝与回滚 |
 | per-peer | `test/host-per-peer.test.js`（新） | hash 路径、关闭回退、persist 写真实 cwd、workingDirectory.set |
+| DSH 分组 | `test/host-workspace-grouping.test.js`（新） | bot/peer/all 锚点、与 perPeer 解耦、create+attach |
 | 回归 | `test/config.test.js`、`test/console-api.test.js` | 现有 90 项设置与分层行为不回归 |
 
 注意：现有集成测试通过 `getRuntime()` 拿 runtime，且 `apply()` 必须返回 `undefined`（cordis effect 契约），新增启动逻辑不要破坏这条。
@@ -578,3 +581,46 @@ PUT /api/system/settings
 
 > 1–4 均已实现并各自提交（见 CHANGELOG）。
 
+---
+
+## 14. DSH Web 会话分组（web.grouping）
+
+### 14.1 问题
+
+DSH Web 侧栏按 **Workspace 记录 + 显式 sessionIds 成员** 分组；`attachSession` 要求会话头里的 **原始 cwd 与 Workspace.path 精确相等**。会话头 cwd 建后不可改（`working-directory/change` 只改 effective cwd）。插件此前从不创建/attach Workspace，所以 QQ 会话都在「未分组」。
+
+### 14.2 方案：会话头锚点与 workingDirectory 拆分
+
+- `projectCwd`（写进 `agents.create({ meta.cwd })`）只用于 DSH 侧栏分组；
+- `effectiveCwd`（`workingDirectory.set`）仍是工具读写目录，由 `workspace.perPeer` 决定；
+- 新会话创建成功后：`workspaceRegistry.create(projectCwd, title)` + `workspace.attachSession(sessionId)`；
+- 只对 **fresh session** 执行；resume 的老会话会话头不可改，保持原分组/未分组。
+
+| `web.grouping` | projectCwd（分组锚点） | 侧栏标题 |
+| --- | --- | --- |
+| `off` | 不登记 | 未分组 |
+| `bot` | `<bot cwd>` | QQ · bot 名 |
+| `peer` | `<bot cwd>/peers/<type>-<hash>` | QQ · bot 名 · type-hash6 |
+| `all` | `<workspaceRoot>/qqbot-sessions` | QQ · 全部会话 |
+
+`workspace.perPeer` 与 `web.grouping` 相互独立：例如 `grouping=bot` + `perPeer=true` 时，侧栏按 bot 分组，但每个群的文件仍在各自 peers 目录。
+
+### 14.3 老会话
+
+- 老会话的会话头 cwd 不可改，不会自动迁移；
+- 可选动作 `reset-sessions-grouping`：逐 peer 调 `reset()`（epoch+1），新会话按当前分组创建；旧日志保留，但对话上下文重置；
+- 页面在 `web.grouping != off` 时显示「重置会话并迁移分组…」，二次确认，默认不执行。
+
+### 14.4 注意事项
+
+- **只对 3081 同进程 Web 即时生效**；3080 是另一个进程，有 Workspace 缓存，需要重启主 Web 才会重新加载（本方案不处理 3080）。
+- DSH 文件沙箱通常以会话头 cwd 为项目根：`grouping=bot/all` 会扩大沙箱根（可访问同 bot/共享锚点下的其它会话文件）；要求严格文件隔离时用 `grouping=peer`。
+- 关闭分组不会删除已创建的 Workspace/成员关系；老 Workspace 保留。
+
+### 14.5 实现落点
+
+- `lib/core/config/schema.js`：`web.grouping`（enum，默认 off）；
+- `lib/host/agent.js`：`peerDirOf` / `resolveProjectCwd` / `workspaceTitle` / `syncDshWorkspace`；`createSession` 拆分 projectCwd/effectiveCwd，fresh 会话 attach；
+- `lib/index.js`：`reset-sessions-grouping` 动作；
+- `web/src/pages/SystemPage.tsx`：分组提示与重置按钮；
+- 测试：`test/host-workspace-grouping.test.js`。

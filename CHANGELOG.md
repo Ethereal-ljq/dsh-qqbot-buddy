@@ -104,6 +104,17 @@
   可作备份（不自动清理）。persona.md / media / stickers 等 bot 级资源不受影响。
 - 系统设置页新增开关与开启后的提示；测试：`host-per-peer.test.js`，全量 844 条通过，`web/dist` 重建。
 
+### DSH Web 会话分组（web.grouping，2026-11-22）
+
+- 新增 `web.grouping`（off/bot/peer/all，默认 off）：用**会话头 cwd** 做 DSH Workspace 分组锚点，
+  `workingDirectory` 仍由 `workspace.perPeer` 控制实际文件目录——分组不改变工具读写位置。
+- 新会话创建后调 `workspaceRegistry.create(projectCwd, title)` + `attachSession(sessionId)`；
+  bot 模式标题 `QQ · <bot 名>`，peer 模式带 `type-hash6`，all 模式 `QQ · 全部会话`。
+- 老会话的会话头 cwd 不可改，保持原分组；新增可选 `reset-sessions-grouping` 动作与页面按钮，
+  逐 peer 换新 epoch（旧日志保留，上下文重置）。
+- 只对 3081（qqbot profile 自带 Web，同进程）即时生效；3080 跨进程不在本方案范围。
+- 测试：新增 `host-workspace-grouping.test.js`；全量通过，`web/dist` 重建。
+
 ## 1.0.1-alpha.6（2026-11-22，仅本地 commit，未发布）
 
 ### 群日报配置与可观测性（预算 / 失败提示 / 每次运行日志）
