@@ -162,6 +162,15 @@ export function SystemPage() {
     setDirty((prev) => ({ ...prev, [key]: value }));
   };
 
+  const syncGrouping = async () => {
+    const result = await runAction('sync-workspaces', '同步分组');
+    if (result) {
+      const attached = Number(result.attached) || 0;
+      notify('ok', '已同步现有会话', '新归组 ' + attached + ' 个会话');
+      reloadAll();
+    }
+  };
+
   const resetGrouping = async () => {
     setBusy('reset-grouping');
     setActionError('');
@@ -259,6 +268,9 @@ export function SystemPage() {
       );
       if (Array.isArray(result.warnings) && result.warnings.length > 0) {
         notify('info', '有 ' + result.warnings.length + ' 条提示', result.warnings[0]);
+      }
+      if (result.synced && Number(result.synced.attached) > 0) {
+        notify('ok', '已同步现有会话', '新归组 ' + Number(result.synced.attached) + ' 个会话');
       }
       if (result.restarted && result.restarted.ok === false) {
         notify('error', '部分机器人重启失败', result.restarted.results.filter((item) => !item.ok).map((item) => item.botId + '：' + (item.error || '')).join('；'));
@@ -678,14 +690,20 @@ export function SystemPage() {
                     </span>
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="btn btn-sm btn-primary"
+                      disabled={busy !== ''}
+                      onClick={() => void syncGrouping()}
+                    >同步现有会话到分组</button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
                       disabled={busy !== ''}
                       onClick={() => setConfirm({
-                        title: '重置全部 QQ 会话并迁移分组？',
-                        message: '会给每个 peer 创建新会话（epoch+1）：旧日志保留，但当前对话上下文重置，需要重新聊。只在确实要迁移老会话时用。',
+                        title: '重置全部 QQ 会话（换新会话）？',
+                        message: '会给每个 peer 创建新会话（epoch+1）：旧日志保留，但当前对话上下文重置。只有「按每个会话 / 全部一个分组」的旧会话需要这样迁移；「按机器人」直接用左侧「同步现有会话到分组」即可。',
                         run: resetGrouping,
                       })}
-                    >重置会话并迁移分组…</button>
+                    >重置会话（可选）…</button>
                   </div>
                 ) : null}
               </Panel>

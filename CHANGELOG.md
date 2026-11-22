@@ -115,6 +115,14 @@
 - 只对 3081（qqbot profile 自带 Web，同进程）即时生效；3080 跨进程不在本方案范围。
 - 测试：新增 `host-workspace-grouping.test.js`；全量通过，`web/dist` 重建。
 
+### 修复：分组迁移补充非破坏性同步（2026-11-22）
+
+- 原「重置会话并迁移分组」只换 epoch，不 attach 旧会话，页面看起来没变化。
+- 新增 `sync-workspaces` 动作与「同步现有会话到分组」按钮：用 `sessionPersistence.list()` 的
+  header cwd 匹配锚点，直接 `attachSession`，不改 cwd、不重置；bot 模式下老会话可全部进组。
+- 保存 `web.grouping` 后自动执行一次 sync；peer/all 模式仍保留可选的重置迁移。
+- 测试补充现有会话补登记；全量 845 条通过。
+
 ## 1.0.1-alpha.6（2026-11-22，仅本地 commit，未发布）
 
 ### 群日报配置与可观测性（预算 / 失败提示 / 每次运行日志）

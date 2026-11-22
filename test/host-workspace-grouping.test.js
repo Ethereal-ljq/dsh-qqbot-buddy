@@ -19,8 +19,19 @@ test('DSH Web 分组：bot/peer/all 锚点与实际 cwd 解耦，sync 会 create
       };
     },
   };
+  const persistedSessions = [
+    { header: { id: 'qqbot-old-1', cwd: '' } },
+    { header: { id: 'qqbot-old-2', cwd: '' } },
+    { header: { id: 'other-session', cwd: '' } },
+  ];
   const ctx = {
-    get: (name) => (name === 'workspaceRegistry' ? workspaceRegistry : undefined),
+    get: (name) => {
+      if (name === 'workspaceRegistry') return workspaceRegistry;
+      if (name === 'sessionPersistence') {
+        return { async list() { return persistedSessions; } };
+      }
+      return undefined;
+    },
     effect: () => () => {},
   };
   await apply(ctx, { dataDir: tmp, workspaceRoot: ws, autoStart: false, console: { enabled: false } });
@@ -62,6 +73,17 @@ test('DSH Web 分组：bot/peer/all 锚点与实际 cwd 解耦，sync 会 create
     settings = instance.settingsFor(peer);
     assert.equal(instance.resolveProjectCwd(peer, settings, peerCwd), path.join(ws, 'qqbot-sessions'));
     assert.equal(instance.workspaceTitle(peer, settings), 'QQ · 全部会话');
+
+    // 现有会话补登记：bot 模式下把 header.cwd === bot 根的 qqbot-* 会话全部 attach
+    rt.config.patchSettings('', { workspace: { perPeer: false }, web: { grouping: 'bot' } });
+    for (const item of persistedSessions) {
+      item.header.cwd = item.header.id.startsWith('qqbot-') ? instance.cwd : path.join(tmp, 'elsewhere');
+    }
+    const before = attached.length;
+    const synced = await instance.attachExistingSessions();
+    assert.equal(synced.mode, 'bot');
+    assert.equal(synced.attached, 2, '只 attach 两个 qqbot-* 且 cwd 匹配的会话');
+    assert.equal(attached.length - before, 2);
   } finally {
     try { await rt.host?.disposeAll?.(); } catch { /* ignore */ }
     try { rt.db.close(); } catch { /* ignore */ }

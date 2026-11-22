@@ -608,8 +608,9 @@ DSH Web 侧栏按 **Workspace 记录 + 显式 sessionIds 成员** 分组；`atta
 ### 14.3 老会话
 
 - 老会话的会话头 cwd 不可改，不会自动迁移；
-- 可选动作 `reset-sessions-grouping`：逐 peer 调 `reset()`（epoch+1），新会话按当前分组创建；旧日志保留，但对话上下文重置；
-- 页面在 `web.grouping != off` 时显示「重置会话并迁移分组…」，二次确认，默认不执行。
+- **非破坏性同步** `sync-workspaces`：按 `sessionPersistence.list()` 读每个会话的 header cwd，等于当前锚点的直接 `attachSession`；bot 模式下老会话（cwd=bot 根）可全部进组，无需重置；
+- 可选动作 `reset-sessions-grouping`：逐 peer 调 `reset()`（epoch+1），新会话按当前分组创建；旧日志保留，但对话上下文重置。只用于 peer/all 模式下 header 不匹配的老会话；
+- 页面在 `web.grouping != off` 时显示「同步现有会话到分组」与「重置会话（可选）」，重置二次确认。
 
 ### 14.4 注意事项
 

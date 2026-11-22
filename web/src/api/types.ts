@@ -206,6 +206,7 @@ export interface SystemSettingsPayload {
   restarted?: { ok: boolean; results: Array<{ botId: string; ok: boolean; error?: string }> } | null;
   consoleRestarted?: boolean;
   consoleUrl?: string | null;
+  synced?: { attached?: number; error?: string } | null;
 }
 
 export interface DefaultsChange { key: string; from: unknown; to: unknown }
