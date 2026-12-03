@@ -6,15 +6,38 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Context } from '@deepseek-ai/cordis';
+import { createScope } from '@deepseek-ai/dsh-scope';
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
+import { ToolsService, defineTool } from '@deepseek-ai/dsh-tools';
 
 import {
   mountPlan, mountFeatureTools, mountableToolNames,
 } from '../lib/host/tool-mounts.js';
 import { toolsGuideFor } from '../lib/host/prompt.js';
+import { applyToolPolicy } from '../lib/host/tools.js';
 import { createBotHost } from '../lib/host/agent.js';
 import { apply } from '../lib/index.js';
 import { openDb } from '../lib/core/db.js';
 import { createConfigStore } from '../lib/core/config/store.js';
+import { createToolFactory } from '../lib/tools/index.js';
+
+async function toolHost(services = {}) {
+  const root = new Context();
+  await root.plugin(SystemPrompt);
+  await root.plugin(ToolsService);
+  root.get('tools').setExecutor({
+    describe: (defs) => ({ schemas: defs.map((def) => ({ name: def.name })) }),
+    execute: async () => ({ results: [] }),
+  });
+  for (const [name, service] of Object.entries(services)) root.provide(name, service);
+  return root;
+}
+
+async function admittedTools(root, agent) {
+  const set = await root.get('tools').resolve({ agent, signal: new AbortController().signal });
+  try { return [...set.view(agent).keys()].sort(); } finally { set.dispose(); }
+}
 
 test('mountableToolNames：探测已安装的宿主能力插件（含 jobs 配套工具），过滤未安装包', () => {
   const all = mountableToolNames({
@@ -25,6 +48,10 @@ test('mountableToolNames：探测已安装的宿主能力插件（含 jobs 配�
   assert.ok(all.has('job_list'));
   assert.ok(all.has('job_output'));
   assert.ok(!all.has('bash'), '未安装的 bash 包不应出现');
+
+  const noJobsService = mountableToolNames({ resolve: () => 'file:///fake/tool', agentCtx: {} });
+  assert.ok(noJobsService.has('bash'));
+  assert.ok(!noJobsService.has('job_list'), '存在 jobs 插件但没有宿主服务时不应出现在索引');
 
   const throwing = mountableToolNames({
     resolve: () => { throw new Error('ERR_MODULE_NOT_FOUND'); },
@@ -76,6 +103,188 @@ test('半挂载防锁死：先激活 vision(read_image) 挂载 dsh-tool-fs 时�
   assert.deepEqual(restrictedCalls[0].config, {
     read: false, readImage: true, write: false, edit: false, applyPatch: false,
   });
+});
+
+test('真实 DSH：动态和 preset 继承的 fs 工具都随逐工具激活和策略变化', async () => {
+  const root = await toolHost({ fs: {}, workingDirectory: {}, attachments: {} });
+  const consumer = root.plugin({ inject: ['tools'], apply() {} });
+  const nativeFs = await import('@deepseek-ai/dsh-tool-fs');
+  for (const inheritPreset of [false, true]) {
+    const presetKey = {};
+    const preset = inheritPreset ? createScope(root, presetKey) : null;
+    const agent = {};
+    const scope = createScope(consumer.ctx, agent, preset ? { parent: presetKey } : {});
+    let settings = { tools: { mode: 'allow', allow: ['read_image', 'read', 'write', 'edit', 'apply_patch'] } };
+    const active = new Set(['read_image']);
+    const isActive = (name) => active.has(name);
+    const mounted = new Set();
+    const mount = () => mountFeatureTools({
+      agentCtx: scope.ctx, settings, isActive, mounted,
+      isAdmitted: (name) => settings.tools.allow.includes(name) && isActive(name),
+    });
+    let previous;
+    const restrict = () => { previous = applyToolPolicy(scope.ctx, agent, { settings, isActive, previous }); };
+    try {
+      if (preset) {
+        await preset.ctx.plugin(nativeFs, { applyPatch: true });
+      } else {
+        assert.deepEqual(await mount(), ['@deepseek-ai/dsh-tool-fs']);
+      }
+      restrict();
+      assert.deepEqual(await admittedTools(root, agent), ['read_image']);
+      // 仅激活 read_image 时，未准入的 write 散文段也不得泄漏进系统提示词
+      const assembled = await root.get('systemPrompt').assemble({ agent, scope: agent });
+      const writeSection = (assembled.sections || []).find((section) => section.name === 'tool:write');
+      assert.equal(writeSection ? writeSection.text : '', '', 'write 未准入时 tool:write 散文应为空');
+
+      for (const name of ['read', 'write', 'edit', 'apply_patch']) active.add(name);
+      if (!preset) assert.deepEqual(await mount(), []);
+      restrict();
+      assert.deepEqual(await admittedTools(root, agent), ['apply_patch', 'edit', 'read', 'read_image', 'write']);
+
+      // 反向验证：关闭 read_image 后，通过 ctx.inject(['attachments']) 注册的 read_image 也必须被隐藏
+      active.delete('read_image');
+      settings = { tools: { mode: 'allow', allow: ['read_image', 'read'] } };
+      restrict();
+      assert.deepEqual(await admittedTools(root, agent), ['read']);
+
+      active.add('read_image');
+      restrict();
+      assert.deepEqual(await admittedTools(root, agent), ['read', 'read_image']);
+    } finally {
+      await scope.dispose();
+      await preset?.dispose();
+    }
+  }
+});
+
+test('真实 DSH：jobs 可独立激活，shell 配套挂载仍遵守逐工具策略', async () => {
+  const root = await toolHost({
+    jobs: { attachController() {}, events: { subscribe() {} } },
+    shell: {}, shellEnv: {}, workingDirectory: {},
+  });
+  const cases = [
+    {
+      settings: { tools: { mode: 'allow', allow: ['job_list'], capabilities: { shell: false } } },
+      active: ['job_list'],
+      modules: ['@deepseek-ai/dsh-tool-jobs'],
+      admitted: ['job_list'],
+    },
+    {
+      settings: { tools: { mode: 'allow', allow: ['bash'], deny: ['job_kill'] } },
+      active: ['bash'],
+      modules: ['@deepseek-ai/dsh-tool-bash', '@deepseek-ai/dsh-tool-jobs'],
+      admitted: ['bash'],
+    },
+  ];
+  for (const { settings, active, modules, admitted } of cases) {
+    const agent = {};
+    const scope = createScope(root, agent);
+    try {
+      assert.deepEqual(await mountFeatureTools({ agentCtx: scope.ctx, settings, isActive: (name) => active.includes(name) }), modules);
+      assert.deepEqual(await admittedTools(root, agent), admitted);
+    } finally { await scope.dispose(); }
+  }
+});
+
+test('真实 DSH：qqbot_enable 核验下一步准入，拒绝已注册但 when 未放行的工具', async () => {
+  const root = await toolHost();
+  const consumer = root.plugin({ inject: ['tools'], apply() {} });
+  const signal = new AbortController().signal;
+  const modelSelection = { provider: 'test', model: 'test-model' };
+  const agent = { model: { current: () => modelSelection } };
+  const scope = createScope(consumer.ctx, agent);
+  const peer = 'group:test';
+  const settings = { tools: { mode: 'allow', allow: ['read', 'glob'] } };
+  const runtime = { sessions: new Map([[peer, { peer, agent }]]) };
+  const logger = { info() {}, warn() {} };
+  const definition = (name) => defineTool({
+    name, description: name, parameters: {}, execute: () => 'ok',
+    output: { schema: { type: 'string' }, render: () => [] },
+  });
+  let globReady = false;
+  try {
+    scope.ctx.tools.register(definition('read'));
+    scope.ctx.tools.register(definition('glob'), {
+      when(context) {
+        assert.equal(context.agent, agent);
+        assert.equal(context.signal, signal);
+        assert.equal(context.modelSelection, modelSelection);
+        return globReady;
+      },
+    });
+    await createToolFactory({ logger })({ agentCtx: scope.ctx, agent, runtime, settings, peer });
+    const enable = scope.ctx.tools.get('qqbot_enable', agent);
+    const rejected = await enable.execute({ tools: ['glob'] }, { agent, signal });
+    assert.equal(rejected.ok, false);
+    assert.match(rejected.message, /动态装载未生效：glob/);
+    globReady = true;
+    const accepted = await enable.execute({ tools: ['glob'] }, { agent, signal });
+    assert.equal(accepted.ok, true);
+    assert.match(accepted.message, /glob\(/);
+
+    // model.current() 返回空时，应能回退读取 session.requestHeader().config 完成 resolve 核验
+    const fallbackAgent = {
+      model: { current: () => undefined },
+      session: { requestHeader: () => ({ config: { provider: 'fallback', model: 'fallback-model' } }) },
+    };
+    const fallbackScope = createScope(consumer.ctx, fallbackAgent);
+    try {
+      fallbackScope.ctx.tools.register(definition('glob'), {
+        when(context) {
+          assert.deepEqual(context.modelSelection, { provider: 'fallback', model: 'fallback-model' });
+          return true;
+        },
+      });
+      const fallbackRuntime = { sessions: new Map([[peer, { peer, agent: fallbackAgent }]]) };
+      await createToolFactory({ logger })({ agentCtx: fallbackScope.ctx, agent: fallbackAgent, runtime: fallbackRuntime, settings, peer });
+      const fallbackEnable = fallbackScope.ctx.tools.get('qqbot_enable', fallbackAgent);
+      const res = await fallbackEnable.execute({ tools: ['glob'] }, { agent: fallbackAgent, signal });
+      assert.equal(res.ok, true, 'model.current() 为空时回退 requestHeader().config 仍应核验成功');
+    } finally { await fallbackScope.dispose(); }
+  } finally { await scope.dispose(); }
+});
+
+test('同一个 agent 的并发挂载共用启动结果，失败后清理并允许重试', async () => {
+  const fsModule = '@deepseek-ai/dsh-tool-fs';
+  let loads = 0;
+  let starts = 0;
+  let disposals = 0;
+  let fail = true;
+  const { promise, resolve } = Promise.withResolvers();
+  const mounted = new Set();
+  const options = {
+    settings: { tools: { mode: 'allow', allow: ['read'] } },
+    mounted,
+    importModule() { ++loads; return promise; },
+    agentCtx: {
+      plugin() {
+        ++starts;
+        return {
+          then(onFulfilled, onRejected) {
+            return (fail ? Promise.reject(new Error('startup failed')) : Promise.resolve()).then(onFulfilled, onRejected);
+          },
+          async dispose() { ++disposals; },
+        };
+      },
+    },
+  };
+  const first = mountFeatureTools(options);
+  const second = mountFeatureTools(options);
+  resolve({});
+  assert.deepEqual(await Promise.all([first, second]), [[], []]);
+  assert.equal(loads, 1);
+  assert.equal(starts, 1);
+  assert.equal(disposals, 1);
+  assert.ok(!mounted.has(fsModule));
+
+  fail = false;
+  assert.deepEqual(await Promise.all([mountFeatureTools(options), mountFeatureTools(options)]), [[fsModule], []]);
+  assert.equal(loads, 2);
+  assert.equal(starts, 2);
+  assert.ok(mounted.has(fsModule));
+  assert.deepEqual(await mountFeatureTools(options), []);
+  assert.equal(starts, 2);
 });
 
 test('toolsGuideFor：被动宿主插件挂载前不在 view.knownNames，合并 mountableNames 后仍能出现在【按需能力】索引', () => {

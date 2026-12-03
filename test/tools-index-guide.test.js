@@ -41,6 +41,15 @@ test('索引：本机没装该组工具时不承诺（knownNames 过滤）', () 
   assert.match(text, /文件读写（workspace）/);
   assert.match(text, /生图\/改图（imagegen）/);
   assert.doesNotMatch(text, /命令执行（shell）/, 'bash/jobs 不在已知清单里就不列');
+  assert.doesNotMatch(text, /apply_patch|edit_image/, '同组已安装的工具不能带出未安装的名字');
+});
+
+test('索引：后台任务按工具白名单展示，不依赖 shell 开关', () => {
+  const lines = buildToolIndexLines({
+    settings: { tools: { mode: 'allow', allow: ['job_list'], capabilities: { shell: false } } },
+    knownNames: new Set(['job_list', 'job_output', 'job_kill', 'bash']),
+  });
+  assert.deepEqual(lines, ['- 后台任务（jobs）：job_list']);
 });
 
 test('用法卡：装载后给出准确签名，未知工具跳过', () => {

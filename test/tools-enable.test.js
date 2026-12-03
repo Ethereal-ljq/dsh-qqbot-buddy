@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createEnableTool, ENABLE_TOOL_NAME } from '../lib/tools/enable.js';
-import { activationOf } from '../lib/tools/activation.js';
+import { activationOf, addActivation, isToolActive } from '../lib/tools/activation.js';
 
 function makeTool(overrides = {}) {
   const runtime = {};
@@ -133,7 +133,7 @@ test('qqbot_enable：点名未分组工具也必须过策略校验（deny / 白�
   assert.deepEqual(activationOf(notInAllow.runtime, 'group:1').tools, []);
 });
 
-test('qqbot_enable：落盘核验——动态挂载成功才报成功，挂载失败如实返回且回滚激活态', async () => {
+test('qqbot_enable：组可部分成功，只保留已核验的工具', async () => {
   const visible = new Set(['qqbot_enable']);
   const okRig = makeTool({
     knownTools: () => new Set(['qqbot_enable', 'read', 'write']),
@@ -147,7 +147,8 @@ test('qqbot_enable：落盘核验——动态挂载成功才报成功，挂载�
   assert.equal(okOut.ok, true);
   assert.deepEqual(okOut.groups, ['workspace']);
   assert.match(okOut.message, /read\(/);
-  assert.deepEqual(activationOf(okRig.runtime, 'group:1').groups, ['workspace']);
+  assert.match(okOut.message, /动态装载未生效.*glob/);
+  assert.deepEqual(activationOf(okRig.runtime, 'group:1'), { groups: [], tools: ['read', 'write'] });
 
   // 动态挂载失败：onActivated 执行后 visible 仍不包含该组任何工具 → 不得谎报成功
   const failRig = makeTool({
@@ -159,4 +160,39 @@ test('qqbot_enable：落盘核验——动态挂载成功才报成功，挂载�
   assert.equal(failOut.ok, false, '挂载未生效时必须返回 ok=false');
   assert.match(failOut.message, /动态装载未生效/);
   assert.deepEqual(activationOf(failRig.runtime, 'group:1').groups, [], '失败组必须从激活态移除');
+});
+
+test('qqbot_enable：点名 glob 时，同组 read 可用也不能报成功', async () => {
+  const rig = makeTool({
+    knownTools: () => new Set(['read', 'glob']),
+    visibleTools: async () => new Set(['read']),
+  });
+  const out = await rig.tool.execute({ tools: ['glob'] }, { agent: {} });
+  assert.equal(out.ok, false);
+  assert.match(out.message, /动态装载未生效：glob/);
+  assert.deepEqual(activationOf(rig.runtime, 'group:1'), { groups: [], tools: [] });
+});
+
+test('qqbot_enable：核验读失败可重试，并保留原有和同时新增的激活', async () => {
+  let refreshes = 0;
+  const settings = { tools: { capabilities: { workspace: true, imagegen: true } } };
+  const rig = makeTool({
+    getSettings: () => settings,
+    knownTools: () => new Set(['read', 'generate_image']),
+    onActivated: async () => {
+      if (++refreshes === 1) {
+        assert.equal(isToolActive({ runtime: rig.runtime, peer: 'group:1', name: 'read', settings }), true);
+        addActivation(rig.runtime, 'group:1', { tools: ['read_image'] });
+        throw new Error('temporary refresh failure');
+      }
+    },
+    visibleTools: async () => null,
+  });
+  addActivation(rig.runtime, 'group:1', { groups: ['imagegen'] });
+  const out = await rig.tool.execute({ capability: 'workspace' }, { agent: {} });
+  assert.equal(out.ok, false);
+  assert.equal(out.retryable, true);
+  assert.equal(refreshes, 2, '撤销暂时激活后应重放一次宿主限制');
+  assert.deepEqual(activationOf(rig.runtime, 'group:1'), { groups: ['imagegen'], tools: ['read_image'] });
+  assert.equal(isToolActive({ runtime: rig.runtime, peer: 'group:1', name: 'read', settings }), false);
 });
