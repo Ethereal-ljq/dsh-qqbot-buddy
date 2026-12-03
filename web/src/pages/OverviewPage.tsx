@@ -43,6 +43,7 @@ export function OverviewPage() {
     botErrors, getBotError, botId,
   } = useApp();
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const sysInfo = useApi((signal) => api.systemInfo(signal), []);
 
   // 工具档位 + live 提示词规模（概览卡）：只读，失败静默降级
   const toolSummary = useApi(
@@ -184,8 +185,30 @@ export function OverviewPage() {
     <div className="page">
       <PageHeader
         title="总览"
-        description="控制台与机器人运行状态、配置规模与最近事件。快照在 SSE 事件到达时自动刷新。"
+        description="控制台与机器人运行状态、配置规模与最近动态。快照在 SSE 事件到达时自动刷新。"
+        actions={(
+          <div className="row-actions">
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/logs')}>运行日志</button>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/audit')}>审计日志</button>
+          </div>
+        )}
       />
+
+      {sysInfo.data?.access.open ? (
+        <div className="note note-error">
+          <span className="note-title">访问策略为 open</span>
+          <span className="note-text">当前允许任意私聊或群聊驱动本机 Agent，建议切回白名单模式。</span>
+          <button type="button" className="btn btn-sm" onClick={() => navigate('/system?tab=security')}>去调整 →</button>
+        </div>
+      ) : null}
+
+      {sysInfo.data && sysInfo.data.accessDenied.length > 0 ? (
+        <div className="note note-warn">
+          <span className="note-title">有 {sysInfo.data.accessDenied.length} 个未放行的 openid 被拦截</span>
+          <span className="note-text">可以在「运行日志 → 访问拦截」核对身份并一键加入白名单。</span>
+          <button type="button" className="btn btn-sm" onClick={() => navigate('/logs?tab=denied')}>去处理 →</button>
+        </div>
+      ) : null}
 
       <div className="readouts">
         <div className="readout">
@@ -304,10 +327,12 @@ export function OverviewPage() {
           <section className="panel">
             <header className="panel-head">
               <div>
-                <h2 className="panel-title">最近事件</h2>
-                <p className="panel-desc">来自 /api/events，最多保留 80 条。</p>
+                <h2 className="panel-title">最近动态</h2>
+                <p className="panel-desc">来自 /api/events（共 {events.length} 条）。</p>
               </div>
-              <span className="panel-count mono">{events.length}</span>
+              <div className="panel-tools">
+                <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/logs')}>全部日志 →</button>
+              </div>
             </header>
             <div className="panel-body flush">
               {events.length === 0 ? (
@@ -316,17 +341,18 @@ export function OverviewPage() {
                 </div>
               ) : (
                 <ul className="event-list">
-                  {events.slice(0, 10).map((event) => (
-                    <li className="event-item" key={event.seq}>
-                      <span className="event-time mono">{fmtTimeSmart(event.at)}</span>
-                      <span className="event-kind">
-                        <span className="tag event-tag">{EVENT_LABEL[event.event] || event.event}</span>
-                      </span>
-                      <span className="event-text" title={summarizeEvent(event.data)}>
-                        {truncate(summarizeEvent(event.data) || '（无负载）', 90)}
-                      </span>
-                    </li>
-                  ))}
+                  {events.slice(0, 6).map((event) => {
+                    const summary = summarizeEvent(event.data);
+                    return (
+                      <li className="event-item" key={event.seq}>
+                        <span className="event-time mono">{fmtTimeSmart(event.at)}</span>
+                        <span className="event-kind">
+                          <span className="tag event-tag">{EVENT_LABEL[event.event] || event.event}</span>
+                        </span>
+                        <span className="event-text" title={summary}>{truncate(summary || '（无负载）', 90)}</span>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>

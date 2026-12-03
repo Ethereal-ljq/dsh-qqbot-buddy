@@ -205,6 +205,7 @@ query 长度 < 3 时 trigram 无法命中 → 回退 `LIKE` 并返回 `mode:'lik
 | GET | /api/auth/session | 当前登录态 |
 | GET | /api/state | 全局快照（bots/profiles/active/console 版本/运行状态） |
 | GET/POST/PATCH/DELETE | /api/bots[/:id] | bot 增删改查、启停 |
+| POST/GET/DELETE | /api/bots/:id/inbound-probe | 开启、读取或清除 QQ 入站事件采样 |
 | GET/POST/PATCH/DELETE | /api/profiles[/:id] | 配置档；`POST /api/profiles/:id/activate` |
 | GET/PUT/DELETE | /api/bindings[/:id] | 作用域绑定 |
 | GET/PUT | /api/settings | 按 schema 归一化；`?bot=` |
@@ -223,6 +224,26 @@ query 长度 < 3 时 trigram 无法命中 → 回退 `LIKE` 并返回 `mode:'lik
 | POST | /api/actions/:name | start/stop/restart/reconnect/ingest-url/extract |
 
 错误统一 `{error:{code,message}}`，2xx 返回裸数据；`X-Request-Id` 回显。
+
+### QQ 入站事件采样
+
+`POST /api/bots/:id/inbound-probe` 接收 `{"scope":"group","marker":"FW3081-A7K9"}`。
+私聊用 `"scope":"c2c"`。从控制台选取在线 Bot 的 ID，在五分钟内发送一条正文含该标记的测试消息。
+测试群聊引用时，把标记写在引用卡片后的 `@Bot` 提问里。
+
+使用同一控制台登录会话 `GET` 此路径。状态为 `idle`、`armed` 或 `captured`。
+`sample.upstream` 描述 QQ 事件体，`sample.sdk` 描述 SDK 消息，
+`sample.sanitized` 描述清洗后的正文，`sample.quote` 描述已解析引用。
+`sample.sameContentAsUpstream` 表示 SDK 正文是否和上游正文完全一致。
+正文只返回长度、条目编号和附件行计数。附件只返回数量和类型。字段为 `null` 表示缺少对应数据，
+数组的 `count` 为实际长度，`items` 按深度和总条数截断。
+
+每次只采样一条通过 Bot 访问策略的匹配事件。采样结果留在内存五分钟，可用 `DELETE` 提前清除。
+
+在「系统设置 → 运行与工作区」将日志级别切到 `debug`，即可在「总览 → QQ 入站日志」
+实时查看完整的脱敏 JSON，可暂停滚动或复制全部。控制台在内存中保留最近 50 条，
+刷新页面或事件流重连时会重新显示。重启服务后从新事件开始累积。切换日志级别即时生效，
+此模式无需调用采样接口或在 QQ 消息中加测试标记。
 
 ## 4. 从 v1 移植什么、重写什么
 

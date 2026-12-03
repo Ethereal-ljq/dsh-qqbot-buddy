@@ -14,6 +14,67 @@ import { ApiError, api, onUnauthorized, toApiError } from '../api/client';
 import type { Bot, Health, Profile, SessionInfo, SseEvent, SseStatus, StateSnapshot } from '../api/types';
 
 const BOT_STORAGE_KEY = 'qqbot.console.botId';
+const MAX_INBOUND_LOGS = 50;
+
+interface InboundLog {
+  botId: string;
+  message: string;
+  detail: string;
+}
+
+export interface InboundTrace {
+  id: string;
+  at: number;
+  botId: string;
+  eventType: string;
+  kind: string;
+  messageId: string;
+  messageType: number | null;
+  senderId: string;
+  senderName: string;
+  groupOpenid: string;
+  outcome: string;
+  outcomeReason: string;
+  raw: unknown;
+  rawContent: string;
+  sanitizedContent: string;
+  processedText: string;
+}
+
+function inboundTrace(data: unknown): InboundTrace | null {
+  if (!data || typeof data !== 'object') return null;
+  const row = data as Partial<InboundTrace>;
+  if (typeof row.id !== 'string' || row.id === '') return null;
+  return {
+    id: row.id,
+    at: typeof row.at === 'number' ? row.at : Date.now(),
+    botId: typeof row.botId === 'string' ? row.botId : '',
+    eventType: typeof row.eventType === 'string' ? row.eventType : '',
+    kind: typeof row.kind === 'string' ? row.kind : '',
+    messageId: typeof row.messageId === 'string' ? row.messageId : '',
+    messageType: typeof row.messageType === 'number' ? row.messageType : null,
+    senderId: typeof row.senderId === 'string' ? row.senderId : '',
+    senderName: typeof row.senderName === 'string' ? row.senderName : '',
+    groupOpenid: typeof row.groupOpenid === 'string' ? row.groupOpenid : '',
+    outcome: typeof row.outcome === 'string' ? row.outcome : 'unknown',
+    outcomeReason: typeof row.outcomeReason === 'string' ? row.outcomeReason : '',
+    raw: row.raw ?? null,
+    rawContent: typeof row.rawContent === 'string' ? row.rawContent : '',
+    sanitizedContent: typeof row.sanitizedContent === 'string' ? row.sanitizedContent : '',
+    processedText: typeof row.processedText === 'string' ? row.processedText : '',
+  };
+}
+
+function inboundLog(data: unknown): InboundLog | null {
+  if (!data || typeof data !== 'object') return null;
+  const row = data as Partial<InboundLog>;
+  if (typeof row.detail !== 'string') return null;
+  return {
+    botId: typeof row.botId === 'string' ? row.botId : '',
+    message: typeof row.message === 'string' ? row.message : 'QQ 入站诊断',
+    detail: row.detail,
+  };
+}
 
 export type AuthState = 'checking' | 'in' | 'out';
 export type ToastKind = 'ok' | 'error' | 'info';
@@ -42,6 +103,11 @@ interface AppContextValue {
   activeProfile: Profile | null;
   sse: SseStatus;
   events: SseEvent[];
+  clearEvents: () => void;
+  inboundLogs: InboundLog[];
+  clearInboundLogs: () => void;
+  inboundTraces: InboundTrace[];
+  clearInboundTraces: () => void;
   /** 最近一次 bot/status 事件里携带的启动错误（botId → error 文本）。 */
   botErrors: Record<string, string>;
   getBotError: (botId: string) => string | undefined;
@@ -69,6 +135,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [botId, setBotIdState] = useState<string>(readStoredBot);
   const [sse, setSse] = useState<SseStatus>('connecting');
   const [events, setEvents] = useState<SseEvent[]>([]);
+  const [inboundLogs, setInboundLogs] = useState<InboundLog[]>([]);
+  const [inboundTraces, setInboundTraces] = useState<InboundTrace[]>([]);
   const [botErrors, setBotErrors] = useState<Record<string, string>>({});
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -176,6 +244,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (auth !== 'in') {
       setSse('connecting');
+      setInboundLogs([]);
+      setInboundTraces([]);
       return;
     }
     let closed = false;
@@ -196,15 +266,42 @@ export function AppProvider({ children }: { children: ReactNode }) {
         try { data = JSON.parse(message.data); } catch { /* 纯文本事件保留原文 */ }
         setEvents((prev) => {
           const seq = (prev[0]?.seq ?? 0) + 1;
-          return [{ seq, event: eventName, at: Date.now(), data }, ...prev].slice(0, 80);
+          return [{ seq, event: eventName, at: Date.now(), data }, ...prev].slice(0, 200);
         });
         if (eventName === 'bot/status') applyBotStatus(data);
         if (eventName === 'bot/status' || eventName === 'job/progress') scheduleStateReload();
+        if (eventName === 'log' && (data as { kind?: unknown } | null)?.kind === 'qq.inbound') {
+          const log = inboundLog(data);
+          if (log) setInboundLogs((prev) => [...prev.slice(1 - MAX_INBOUND_LOGS), log]);
+        }
       };
       source.onmessage = handle('message');
       for (const name of ['hello', 'bot/status', 'log', 'job/progress']) {
         source.addEventListener(name, handle(name) as EventListener);
       }
+      source.addEventListener('qq/inbound-history', (event: MessageEvent<string>) => {
+        try {
+          const history: unknown = JSON.parse(event.data);
+          if (Array.isArray(history)) setInboundLogs(history.slice(-MAX_INBOUND_LOGS).map(inboundLog).filter((row) => row !== null));
+        } catch { /* 忽略无法解析的快照 */ }
+      });
+      source.addEventListener('qq/inbound', (event: MessageEvent<string>) => {
+        try {
+          const trace = inboundTrace(JSON.parse(event.data));
+          if (trace) {
+            setInboundTraces((prev) => [trace, ...prev.filter((item) => item.id !== trace.id)].slice(0, MAX_INBOUND_LOGS));
+          }
+        } catch { /* 忽略无法解析的追踪帧 */ }
+      });
+      source.addEventListener('qq/inbound-trace-history', (event: MessageEvent<string>) => {
+        try {
+          const history: unknown = JSON.parse(event.data);
+          if (Array.isArray(history)) {
+            const list = history.slice(-MAX_INBOUND_LOGS).map(inboundTrace).filter((row) => row !== null).reverse();
+            setInboundTraces(list);
+          }
+        } catch { /* 忽略无法解析的快照 */ }
+      });
       source.onerror = () => {
         source?.close();
         source = null;
@@ -277,13 +374,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ?? null;
   }, [state, botId, profiles]);
 
+  const clearEvents = useCallback(() => setEvents([]), []);
+  const clearInboundLogs = useCallback(() => setInboundLogs([]), []);
+  const clearInboundTraces = useCallback(() => setInboundTraces([]), []);
+
   const value = useMemo<AppContextValue>(() => ({
     auth, session, serverDown, health, state, stateError, loadingState, reloadState,
-    botId, setBotId, bots, bot, profiles, activeProfile, sse, events, botErrors, getBotError,
+    botId, setBotId, bots, bot, profiles, activeProfile, sse, events, clearEvents, inboundLogs, clearInboundLogs, inboundTraces, clearInboundTraces, botErrors, getBotError,
     toasts, notify, dismissToast, signIn, signOut,
   }), [
     auth, session, serverDown, health, state, stateError, loadingState, reloadState,
-    botId, setBotId, bots, bot, profiles, activeProfile, sse, events, botErrors, getBotError,
+    botId, setBotId, bots, bot, profiles, activeProfile, sse, events, clearEvents, inboundLogs, clearInboundLogs, inboundTraces, clearInboundTraces, botErrors, getBotError,
     toasts, notify, dismissToast, signIn, signOut,
   ]);
 

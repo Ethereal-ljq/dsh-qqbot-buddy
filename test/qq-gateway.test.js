@@ -9,7 +9,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { openDb } from '../lib/core/db.js';
+import { createFlowStore } from '../lib/core/messages/flow.js';
+import { createMessagesStore } from '../lib/core/messages/store.js';
 import { createQqTransportFactory } from '../lib/qq/gateway.js';
+import { createHarness } from './console-helpers.js';
 
 const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -163,21 +167,21 @@ function createRuntime({ appId = 'app-1', appSecret = 'secret-1', cfg = {} } = {
   };
 }
 
-function createBotRuntime({ settings = {}, delivered = [] } = {}) {
+function createBotRuntime({ id = 'bot-1', settings = {}, delivered = [] } = {}) {
   const sessions = new Map();
   const host = {
     ctx: {},
     sessionIndex: new Map(),
     findSession(sessionId) {
       for (const record of sessions.values()) {
-        if (String(record.sessionId) === String(sessionId)) return { botId: 'bot-1', peer: record.peer, runtime: botRuntime };
+        if (String(record.sessionId) === String(sessionId)) return { botId: id, peer: record.peer, runtime: botRuntime };
       }
       return null;
     },
   };
   const botRuntime = {
-    id: 'bot-1',
-    bot: { id: 'bot-1', name: '测试机器人', appId: 'app-1', enabled: true },
+    id,
+    bot: { id, name: '测试机器人', appId: 'app-1', enabled: true },
     cwd: '/tmp/qq-gateway-test-bot',
     host,
     sessions,
@@ -189,7 +193,7 @@ function createBotRuntime({ settings = {}, delivered = [] } = {}) {
       if (!record) {
         record = {
           peer,
-          sessionId: 'sid-' + peer,
+          sessionId: id + '|sid-' + peer,
           agent: { followup: async () => {}, whenIdle: async () => {} },
           handle: { dispose: async () => {} },
           state: {},
@@ -220,6 +224,125 @@ function createRig({
   const transport = factory(botRuntime);
   return { log, ctx, runtime, delivered, botRuntime, factory, transport, sdk };
 }
+
+test('入站诊断 API 经鉴权采样一条已放行的 QQ 消息，只返回字段结构', async (t) => {
+  const [official, protocol] = await Promise.all([
+    import('@tencent-connect/qqbot-nodejs'),
+    import('@tencent-connect/qqbot-nodejs/protocol'),
+  ]);
+  const sdk = createFakeSdk();
+  sdk.accessPolicy = official.accessPolicy;
+  sdk.contentSanitizer = official.contentSanitizer;
+  const { transport, delivered, runtime, log } = createRig({
+    sdk,
+    cfg: { access: { groupMode: 'allowlist', groupAllow: ['G1'] } },
+    settings: { reply: { enabled: false } },
+  });
+  const h = await createHarness({ deps: { getHost: () => ({ runtimeOf: () => ({ transport }) }) } });
+  t.after(() => h.close());
+  t.after(() => transport.stop());
+  runtime.events = h.events;
+  let logLevel = 'info';
+  log.getLevel = () => logLevel;
+  const dashboardLogs = [];
+  h.events.on('log', (entry) => dashboardLogs.push(entry));
+  const bot = h.config.createBot({ name: '诊断 Bot' });
+  const endpoint = '/api/bots/' + bot.id + '/inbound-probe';
+  const options = { body: { scope: 'group', marker: 'FW3081_TEST' } };
+
+  assert.equal((await h.request('GET', endpoint)).status, 401);
+  await h.loginOk();
+  const ownerCookie = h.cookie;
+  assert.equal((await h.request('POST', endpoint, { ...options, csrf: false })).status, 403);
+  assert.equal((await h.request('POST', endpoint, options)).data.error.code, 'bot_not_ready');
+  await transport.start();
+  transport.bot.appId = '1234';
+  assert.equal((await h.request('POST', endpoint, options)).data.status, 'armed');
+
+  const link = 'https://example.invalid/media?rkey=private-signature';
+  const image = { content_type: 'image/jpeg', filename: 'private.jpg', url: link };
+  const forwarded = '[群聊的聊天记录]\n=== 消息 1 ===\n[附件1] 类型:图片 URL:' + link + '\n=== 消息 2 ===';
+  const elements = [{ content: forwarded, msg_nodes: [{ message_type: 102, attachments: [image] }] }];
+  const dispatch = (content, groupOpenid = 'G1', messageType = 103) => {
+    const { msg } = protocol.dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+      id: 'private-id', group_openid: groupOpenid, author: { member_openid: 'private-openid' },
+      content, message_type: messageType, msg_elements: elements,
+    }, '1234');
+    return transport.bot.dispatchMessage({
+      message: msg,
+      state: { quote: { rawContent: forwarded, attachments: [{ contentType: 'image/jpeg', url: link }] } },
+      log: createFakeLogger(),
+    });
+  };
+
+  await dispatch('unrelated');
+  await dispatch('FW3081_TEST', 'blocked');
+  assert.equal((await h.request('GET', endpoint)).data.status, 'armed');
+  const content = '<@1234> FW3081_TEST private-text';
+  await dispatch(content);
+  const observed = await h.request('GET', endpoint);
+  assert.equal(observed.data.status, 'captured');
+  assert.equal(observed.headers.get('cache-control'), 'no-store');
+  assert.equal(observed.data.sample.eventType, 'GROUP_AT_MESSAGE_CREATE');
+  assert.equal(observed.data.sample.upstream.messageType, 103);
+  assert.equal(observed.data.sample.upstream.attachments, null);
+  const element = observed.data.sample.upstream.elements.items[0];
+  assert.deepEqual(element.content.topLevelNumbers, [1, 2]);
+  assert.equal(element.content.imageLines, 1);
+  assert.equal(element.nodes.items[0].attachments.kinds.image, 1);
+  assert.equal(observed.data.sample.sameContentAsUpstream, true);
+  assert.equal(observed.data.sample.sdk.content.length, content.length);
+  assert.equal(observed.data.sample.sanitized.length, 'FW3081_TEST private-text'.length);
+  assert.equal(observed.data.sample.quote.attachments.kinds.image, 1);
+  assert.doesNotMatch(observed.text, /FW3081_TEST|private-|private\.jpg|example\.invalid|rkey=/);
+  assert.deepEqual(delivered, []);
+  await dispatch('FW3081_TEST second sample');
+  assert.deepEqual((await h.request('GET', endpoint)).data, observed.data);
+
+  await h.loginOk();
+  assert.equal((await h.request('GET', endpoint)).data.status, 'idle');
+  assert.equal((await h.request('POST', endpoint, options)).data.error.code, 'probe_in_use');
+  await h.request('DELETE', endpoint);
+  const owner = { auth: false, headers: { cookie: ownerCookie, 'X-QQBot-CSRF': '1' } };
+  assert.equal((await h.request('GET', endpoint, owner)).data.status, 'captured');
+  assert.equal((await h.request('DELETE', endpoint, owner)).data.status, 'idle');
+  assert.equal((await h.request('GET', endpoint, owner)).data.status, 'idle');
+
+  assert.equal(dashboardLogs.length, 0, 'info 级别只允许按标记采样');
+  const stream = await fetch(h.baseUrl + '/api/events', {
+    headers: { cookie: ownerCookie },
+    signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(stream.status, 200);
+  const reader = stream.body.getReader();
+  t.after(() => reader.cancel().catch(() => {}));
+
+  logLevel = 'debug';
+  await dispatch('private-ordinary-message', 'G1', 0);
+  await dispatch('private-blocked-message', 'blocked');
+  assert.equal(dashboardLogs.length, 0);
+  transport.bot.options.logger.debug('[1234] Dispatch event: t=GROUP_AT_MESSAGE_CREATE payload=' + JSON.stringify({ content: forwarded }));
+  await dispatch('private-debug-sample');
+  assert.equal(dashboardLogs.length, 1);
+  assert.equal(dashboardLogs[0].level, 'debug');
+  assert.equal(dashboardLogs[0].kind, 'qq.inbound');
+  assert.equal(JSON.parse(dashboardLogs[0].detail).upstream.elements.items[0].content.topLevelCount, 2);
+  assert.doesNotMatch(JSON.stringify({ dashboardLogs, localLogs: log.byLevel('debug') }), /private-|example\.invalid|rkey=/);
+
+  const decoder = new TextDecoder();
+  const logFrame = /event: log\ndata: (.+)\nid: \d+\n\n/;
+  let frame = '';
+  while (!logFrame.test(frame)) {
+    const chunk = await reader.read();
+    assert.equal(chunk.done, false, 'SSE 应收到诊断日志');
+    frame += decoder.decode(chunk.value, { stream: true });
+  }
+  const data = frame.match(logFrame)[1];
+  assert.deepEqual(JSON.parse(data), dashboardLogs[0]);
+  logLevel = 'info';
+  await dispatch('private-after-toggle');
+  assert.equal(dashboardLogs.length, 1);
+});
 
 // ── 生命周期 ─────────────────────────────────────────────
 test('无凭据：start() 抛出可读错误（缺哪个字段 / 去哪填 / 影响范围）', async () => {
@@ -311,6 +434,61 @@ test('有凭据：start() 装配中间件链 / 事件处理 / 出站订阅，sto
   assert.equal(instance.stopped, true);
   assert.equal(ctx.listenerCount('session/event'), 0, 'stop() 应取消出站订阅');
   await transport.stop(); // 幂等
+});
+
+test('互动回调走当前 Bot 的访问策略、管理员门控和互动设置', async (t) => {
+  const settings = {
+    admin: { enabled: true, openids: ['M1'] },
+    interaction: { feedToAgent: false, resetOnClearSession: false },
+  };
+  const { transport, botRuntime, delivered } = createRig({
+    cfg: { access: { c2cMode: 'allowlist', c2cAllow: ['U1'], groupMode: 'allowlist', groupAllow: ['G1'] } },
+    settings,
+  });
+  const resets = [];
+  botRuntime.reset = async (peer) => { resets.push(peer); };
+  await transport.start();
+  t.after(() => transport.stop());
+  const instance = transport.bot;
+  const button = { id: 'button', type: 11, scene: 'c2c', user_openid: 'U1', data: { resolved: { button_data: '继续' } } };
+  const clear = { id: 'clear', type: 14, scene: 'group', group_openid: 'G1', group_member_openid: 'M1' };
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  instance.emitHandlers('interaction', { bot: instance }, button);
+  instance.emitHandlers('interaction', { bot: instance }, clear);
+  await flush();
+  assert.deepEqual(delivered, []);
+  assert.deepEqual(resets, []);
+
+  settings.interaction = { feedToAgent: true, resetOnClearSession: true };
+  instance.emitHandlers('interaction', { bot: instance }, { ...button, user_openid: 'U2' });
+  instance.emitHandlers('interaction', { bot: instance }, { ...clear, group_openid: 'G2' });
+  instance.emitHandlers('interaction', { bot: instance }, { ...clear, group_member_openid: 'M2' });
+  await flush();
+  assert.deepEqual(delivered, []);
+  assert.deepEqual(resets, []);
+
+  instance.emitHandlers('interaction', { bot: instance }, button);
+  instance.emitHandlers('interaction', { bot: instance }, clear);
+  await flush();
+  assert.deepEqual(delivered, [{ peer: 'c2c:U1', text: '[按钮] 继续' }]);
+  assert.deepEqual(resets, ['group:G1']);
+});
+
+test('Bot 启动等待 READY 时收到撤销信号，立即释放连接和出站监听', async () => {
+  const { transport, ctx } = createRig({ sdk: createFakeSdk({ startBehavior: 'silent' }) });
+  const controller = new AbortController();
+  const starting = transport.start({ signal: controller.signal });
+  // 捕获拒绝后再等待 SDK 启动，避免测试在取消时留下未处理拒绝。
+  const cancelled = assert.rejects(starting, /启动已撤销/);
+  await tick();
+  const instance = transport.bot;
+  assert.equal(ctx.listenerCount('session/event'), 1);
+  controller.abort(new Error('启动已撤销'));
+  await cancelled;
+  assert.equal(instance.stopped, true);
+  assert.equal(transport.bot, null);
+  assert.equal(ctx.listenerCount('session/event'), 0);
 });
 
 // ── 入站：中间件链 -> followup ────────────────────────────
@@ -409,6 +587,85 @@ test('群聊 @ 消息在非 adaptive 模式下也会投递，并带上发送者�
 });
 
 // ── 出站：session/event -> sender -> QQBot.send ───────────
+test('共享 session/event 只在会话所属 Bot 发送、写流水和提炼', async (t) => {
+  const ctx = createFakeCtx();
+  const runtime = createRuntime();
+  const saved = [];
+  const collected = [];
+  runtime.messages = { save(row) { saved.push(row); return { created: true }; } };
+  runtime.memoryCollector = { noteTurnEnd(record, extra) { collected.push({ record, extra }); } };
+  const factory = createQqTransportFactory({ ctx, runtime, sdk: createFakeSdk(), logger: createFakeLogger() });
+  const first = createBotRuntime({ id: 'bot-a' });
+  const second = createBotRuntime({ id: 'bot-b' });
+  const hosts = [first.host, second.host];
+  const sharedHost = { findSession: (id) => hosts[0].findSession(id) || hosts[1].findSession(id) };
+  first.host = sharedHost;
+  second.host = sharedHost;
+  const a = factory(first);
+  const b = factory(second);
+  t.after(() => Promise.all([a.stop(), b.stop()]));
+  await Promise.all([a.start(), b.start()]);
+  assert.equal(ctx.listenerCount('session/event'), 2);
+  const record = await first.getOrCreate('c2c:U1');
+  record.botId = first.id;
+  record.replyTarget = { scope: 'c2c', targetId: 'U1', msgId: 'msg-a' };
+  await second.getOrCreate(record.peer);
+
+  const events = [
+    { type: 'tool/call', data: { name: 'generate_image', callId: 'call-1' } },
+    { type: 'tool/result', data: { message: { toolCallId: 'call-1', content: [{ type: 'text', text: '没有生成图片' }] } } },
+    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '只发送给 Bot A' }] } } },
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ];
+  let ownedReads = 0;
+  let ordinaryReads = 0;
+  for (const { type, data } of events) {
+    ctx.emit('session/event', { id: record.sessionId }, { type, get data() { ownedReads += 1; return data; } });
+    ctx.emit('session/event', { id: 'ordinary-dsh' }, { type, get data() { ordinaryReads += 1; return data; } });
+  }
+  await tick();
+  const [readOnce] = collected;
+  assert.equal(a.bot.calls[0].markdown.content, '只发送给 Bot A');
+  assert.equal(a.bot.calls.length, 1);
+  assert.deepEqual(b.bot.calls, []);
+  assert.deepEqual(saved.map(({ botId, content }) => [botId, content]), [[first.id, '只发送给 Bot A']]);
+  assert.equal(collected.length, 1);
+  assert.equal(readOnce.record, record);
+  assert.equal(readOnce.extra.botId, first.id);
+  assert.equal(ordinaryReads, 0, '普通 DSH 事件应在访问工具和助手数据之前退出');
+  assert.ok(ownedReads > 0);
+});
+
+test('共享 SQLite 的两个传输层分别按自己的保留期清理消息和群流水', async (t) => {
+  const ctx = createFakeCtx();
+  const runtime = createRuntime();
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const now = Date.now();
+  const day = 24 * 60 * 60 * 1000;
+  const messages = createMessagesStore({ db, now: () => now });
+  const flow = createFlowStore({ db, now: () => now });
+  Object.assign(runtime, { messages, flow });
+  for (const botId of ['bot-a', 'bot-b']) {
+    for (const age of [1, 5, 12]) {
+      const row = { botId, peer: 'group:G1', messageId: 'm-' + age, content: '消息', createdAt: now - age * day };
+      messages.save(row);
+      flow.append(row);
+    }
+  }
+  const factory = createQqTransportFactory({ ctx, runtime, sdk: createFakeSdk(), logger: createFakeLogger() });
+  const a = factory(createBotRuntime({ id: 'bot-a', settings: { messages: { retainDays: 2, flowRetainDays: 8 } } }));
+  const b = factory(createBotRuntime({ id: 'bot-b', settings: { messages: { retainDays: 8, flowRetainDays: 2 } } }));
+  t.after(() => Promise.all([a.stop(), b.stop()]));
+  const counts = (botId) => [messages.stats({ botId }).count, flow.count({ botId })];
+  await a.start();
+  assert.deepEqual(counts('bot-a'), [1, 2]);
+  assert.deepEqual(counts('bot-b'), [3, 3]);
+  await b.start();
+  assert.deepEqual(counts('bot-a'), [1, 2]);
+  assert.deepEqual(counts('bot-b'), [2, 1]);
+});
+
 test('出站：turn/end 取最后一段 assistant 文本，经 sender 被动回复（带 msg_id）', async () => {
   const { transport, ctx, botRuntime } = createRig({
     settings: { reply: { enabled: true, splitBubbles: true, maxBubbles: 4 } },

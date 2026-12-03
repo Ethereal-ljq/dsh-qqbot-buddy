@@ -20,9 +20,18 @@ test('默认值：v2 空设置 -> 协议层完整形状（adaptive 模式）', (
   assert.equal(cfg.reply.bubbleSplit, 'auto');
   assert.equal(cfg.reply.maxBubbles, 4);
   assert.deepEqual(cfg.triggers.keywords, []);
-  assert.equal(cfg.admin.enabled, false);
+  assert.deepEqual(cfg.admin, { enabled: true, openids: [] });
   assert.equal(cfg.vision.inlineImages, true);
   assert.equal(cfg.vision.inlineMaxImages, 4);
+});
+
+test('互动配置透传，管理员配置只凭布尔 false 关闭门控', () => {
+  const interaction = { feedToAgent: false, resetOnClearSession: false };
+  const cfg = toProtocolSettings({ interaction, admin: { enabled: false } });
+  assert.deepEqual(cfg.interaction, interaction);
+  assert.equal(cfg.admin.enabled, false);
+  assert.deepEqual(toProtocolSettings({ admin: { enabled: 'false', openids: ['U1'] } }).admin, { enabled: true, openids: [] });
+  assert.equal(toProtocolSettings({ interaction: [] }).interaction, undefined);
 });
 
 test('reply.mode -> reply.groupMode：always/mention/probability/interval/adaptive', () => {
@@ -100,6 +109,7 @@ test('createSettingsView：settingsFor 抛错时回落默认值，不影响聊�
   const cfg = view.forPeer('group:G1');
   assert.equal(cfg.reply.groupMode, 'adaptive');
   assert.equal(cfg.reply.enabled, true);
+  assert.deepEqual(cfg.admin, { enabled: true, openids: [] });
 });
 
 // ── session-adapter ──────────────────────────────────────

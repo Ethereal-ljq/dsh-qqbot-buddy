@@ -4,6 +4,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { openDb } from '../lib/core/db.js';
+import { createMemoryStore } from '../lib/core/memory/store.js';
 import { createDataTools } from '../lib/tools/data-tools.js';
 
 const silentLogger = { info() {}, warn() {}, error() {}, debug() {} };
@@ -56,7 +58,7 @@ test('memory_*：按 botId/peer 读写 v2 memory store', async () => {
   const edited = await update.execute({ id: 7, content: '用户喜欢绿色了', kind: 'preference' }, {});
   assert.equal(edited.ok, true);
   assert.equal(edited.id, 7);
-  assert.deepEqual(updated[0], { id: 7, text: '用户喜欢绿色了', kind: 'preference' });
+  assert.deepEqual(updated[0], { id: 7, botId: 'bot-1', text: '用户喜欢绿色了', kind: 'preference' });
   await assert.rejects(() => update.execute({ id: 0, content: 'x' }, {}), /id 必须是正整数/);
   await assert.rejects(() => update.execute({ id: 7 }, {}), /至少要改一项/);
   await assert.rejects(() => update.execute({ id: 999, content: 'x' }, {}), /记忆不存在/);
@@ -65,6 +67,27 @@ test('memory_*：按 botId/peer 读写 v2 memory store', async () => {
   assert.equal((await list.execute({}, {})).results.length, 1);
   const read = byName(defs, 'memory_read');
   assert.equal((await read.execute({ id: 7 }, {})).found, true);
+});
+
+test('memory_update 和 memory_read 无法访问另一个 Bot 的记忆 ID', async (t) => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const memory = createMemoryStore({ db });
+  const insertBot = db.prepare('INSERT INTO bots(id, name, created_at, updated_at) VALUES(?,?,0,0)');
+  insertBot.run('bot-a', 'A');
+  insertBot.run('bot-b', 'B');
+  const other = memory.save({ botId: 'bot-b', text: '仅 Bot B 可读的私人记忆' });
+  const own = memory.save({ botId: 'bot-a', text: 'Bot A 自己的记忆' });
+  const tools = createDataTools({ memory, botId: 'bot-a', manager, logger: silentLogger });
+  const update = byName(tools, 'memory_update');
+  await assert.rejects(update.execute({ id: other.id, content: '试图改写' }), {
+    message: 'memory_update: 记忆不存在 id=' + other.id,
+  });
+  assert.deepEqual(await byName(tools, 'memory_read').execute({ id: other.id }), { found: false });
+  assert.deepEqual(memory.remove({ id: other.id, botId: 'bot-a' }), { removed: false, id: other.id });
+  assert.equal(memory.get({ id: other.id, botId: 'bot-b' }).text, other.text);
+  assert.equal((await update.execute({ id: own.id, content: '更新 Bot A 的记忆' })).ok, true);
+  assert.equal(memory.get({ id: own.id, botId: 'bot-a' }).text, '更新 Bot A 的记忆');
 });
 
 test('knowledge_*：knowledge_save 幂等入库 / knowledge_search / knowledge_read', async () => {

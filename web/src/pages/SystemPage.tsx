@@ -20,7 +20,6 @@ import type {
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CopyButton } from '../components/CopyButton';
 import { DataTable, type Column } from '../components/DataTable';
-import { DefaultsEditor } from '../components/DefaultsEditor';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { Field } from '../components/Field';
@@ -30,18 +29,28 @@ import { Badge } from '../components/Status';
 import { Tabs } from '../components/Tabs';
 import { fmtBytes, fmtDuration, fmtNumber, fmtTimeSmart } from '../lib/format';
 import { pathsToPatch } from '../lib/objects';
+import { currentQuery, navigate } from '../router';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
-const TABS = [
-  { id: 'runtime', label: '运行与工作区' },
-  { id: 'conversation', label: '对话链路' },
-  { id: 'access', label: '访问控制' },
-  { id: 'defaults', label: '默认配置' },
-  { id: 'console', label: '控制台与安全' },
-  { id: 'data', label: '数据与维护' },
-  { id: 'about', label: '关于与诊断' },
+type SystemTab = 'runtime' | 'conversation' | 'security' | 'data';
+
+const TABS: Array<{ id: SystemTab; label: string }> = [
+  { id: 'runtime', label: '常规与工作区' },
+  { id: 'conversation', label: '对话与限流' },
+  { id: 'security', label: '安全与访问' },
+  { id: 'data', label: '存储与维护' },
 ];
+
+/** 在常规与工作区 SchemaForm 中排除由专用控件或「运行日志」页承接的键，避免重复。 */
+const RUNTIME_EXCLUDED_KEYS = new Set(['workspaceRoot', 'debug', 'log.level']);
+
+function initialSystemTab(): SystemTab {
+  const value = currentQuery().get('tab');
+  if (value === 'runtime' || value === 'conversation' || value === 'security' || value === 'data') return value;
+  if (value === 'access' || value === 'console') return 'security';
+  return 'runtime';
+}
 
 interface MigratePlanItem {
   botId: string;
@@ -108,7 +117,7 @@ export function SystemPage() {
   const settings = useApi((signal) => api.systemSettings(signal), []);
   const backups = useApi((signal) => api.listBackups(signal), []);
 
-  const [tab, setTab] = useState('runtime');
+  const [tab, setTab] = useState<SystemTab>(initialSystemTab);
   const [dirty, setDirty] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
   const [restartBots, setRestartBots] = useState(true);
@@ -237,8 +246,8 @@ export function SystemPage() {
   const save = async () => {
     if (dirtyCount === 0 || saving) return;
     if (saveBlocked) {
-      notify('error', '把访问策略改成 open 需要在「访问控制」里输入 OPEN 确认');
-      setTab('access');
+      notify('error', '把访问策略改成 open 需要在「安全与访问」里输入 OPEN 确认');
+      setTab('security');
       return;
     }
     setSaving(true);
@@ -278,8 +287,8 @@ export function SystemPage() {
     } catch (err) {
       const error = toApiError(err);
       if (error.code === 'confirm_required') {
-        setTab('access');
-        notify('error', '还需要二次确认', '在「访问控制」输入 OPEN 后再保存');
+        setTab('security');
+        notify('error', '还需要二次确认', '在「安全与访问」输入 OPEN 后再保存');
       } else {
         notify('error', '保存失败', error.message);
       }
@@ -534,42 +543,12 @@ export function SystemPage() {
     }
   };
 
-  const allowOpenid = async (item: { openid: string; botId: string; kind: 'c2c' | 'group' }) => {
-    setBusy('allow-' + item.openid);
-    setActionError('');
-    try {
-      const result = await api.action('access-allow', { botId: item.botId, kind: item.kind, openid: item.openid });
-      const restarted = result && result.restarted === true;
-      notify('ok', '已加入白名单', item.openid + (restarted ? ' · 已重启机器人' : ' · 重启对应机器人后生效'));
-      reloadAll();
-    } catch (err) {
-      const error = toApiError(err);
-      setActionError('加入白名单失败：' + error.message);
-      notify('error', '加入白名单失败', error.message);
-    } finally {
-      setBusy('');
-    }
-  };
-
-  const copyDiagnostics = async () => {
-    if (!systemInfo) return;
-    const lines = [
-      'QQBot Buddy ' + systemInfo.version + ' · dsh ' + (systemInfo.node ? 'node ' + systemInfo.node : ''),
-      'platform=' + systemInfo.platform + '/' + systemInfo.arch + ' pid=' + systemInfo.pid,
-      'workspace=' + systemInfo.workspace.root + ' (dsh=' + systemInfo.workspace.dshCwd + ')',
-      'dataDir=' + systemInfo.paths.dataDir,
-      'db=' + fmtBytes(systemInfo.db.totalBytes) + ' tables=' + Object.entries(systemInfo.db.tables).map(([key, value]) => key + ':' + (value ?? '-')).join(','),
-      'console=' + (systemInfo.console.url || (systemInfo.console.host + ':' + systemInfo.console.port)) + ' loopback=' + String(!systemInfo.console.nonLoopback),
-      'access: c2c=' + systemInfo.access.c2cMode + ' (' + systemInfo.access.c2cCount + ') group=' + systemInfo.access.groupMode + ' (' + systemInfo.access.groupCount + ')',
-      'bots=' + systemInfo.bots.length + ' uptime=' + fmtDuration(systemInfo.uptimeMs),
-    ];
-    try {
-      await navigator.clipboard.writeText(lines.join('\n'));
-      notify('ok', '诊断信息已复制', '不含 appSecret / token / 完整 openid');
-    } catch {
-      notify('error', '复制失败', '浏览器未授权剪贴板，可手动选中文本复制');
-    }
-  };
+  const runtimeSchemaItems = useMemo(
+    () => (itemsBySection.get('system.runtime') ?? []).filter((item) => !RUNTIME_EXCLUDED_KEYS.has(item.key)),
+    [itemsBySection],
+  );
+  const workspaceSource = payload?.sources?.workspaceRoot;
+  const workspaceDraftValue = String(dirty.workspaceRoot !== undefined ? dirty.workspaceRoot : (payload?.values?.workspaceRoot ?? ''));
 
   const botColumns: Array<Column<SystemBotDir>> = [
     { key: 'name', title: '机器人', width: '18%', render: (bot) => <span className="cell-title">{bot.name}</span> },
@@ -629,7 +608,7 @@ export function SystemPage() {
       {payload ? (
         <>
           <div className="sys-tabs">
-            <Tabs items={TABS} value={tab} onChange={setTab} />
+            <Tabs items={TABS} value={tab} onChange={(id) => setTab(id as SystemTab)} />
           </div>
 
           {payload.warnings && payload.warnings.length > 0 ? (
@@ -641,9 +620,40 @@ export function SystemPage() {
 
           {tab === 'runtime' ? (
             <div className="sys-stack">
-              <Panel title="工作区" desc="对话（agent 会话）落地在哪个目录；每个 bot 的默认 cwd = <根>/bots/<botId>。">
-                <dl className="kv">
-                  <Kv label="当前工作区根"><span className="mono">{systemInfo?.workspace.root || '—'}</span></Kv>
+              <Panel
+                title="工作区目录"
+                desc="对话（agent 会话）落地在哪个目录；每个 bot 默认 cwd = <根>/bots/<botId>。修改后只影响新建机器人，老 bot 保持原 cwd。"
+                tools={(
+                  <div className="row-actions">
+                    <Badge tone={workspaceSource === 'console' ? 'info' : 'idle'}>
+                      {workspaceSource === 'console' ? '来源：控制台' : '来源：启动配置'}
+                    </Badge>
+                    <Badge tone="ok">即时</Badge>
+                  </div>
+                )}
+              >
+                <div className="sys-path-row">
+                  <input
+                    className="input mono"
+                    value={workspaceDraftValue}
+                    placeholder={systemInfo?.workspace.dshCwd || '留空 = dsh 启动目录'}
+                    disabled={saving}
+                    onChange={(event) => onChange('workspaceRoot', event.target.value)}
+                  />
+                  <button type="button" className="btn btn-sm" onClick={() => void openDirs(workspaceDraftValue || systemInfo?.workspace.root)}>
+                    浏览…
+                  </button>
+                  {workspaceSource === 'console' ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      disabled={busy !== '' || saving}
+                      onClick={() => void restoreSetting('workspaceRoot')}
+                    >恢复启动配置</button>
+                  ) : null}
+                </div>
+                <dl className="kv sys-kv-spaced">
+                  <Kv label="当前生效根"><span className="mono">{systemInfo?.workspace.root || '—'}</span></Kv>
                   <Kv label="新机器人落点"><span className="mono">{systemInfo?.workspace.botPattern || '—'}</span></Kv>
                   <Kv label="dsh 启动目录"><span className="mono">{systemInfo?.workspace.dshCwd || '—'}</span></Kv>
                   <Kv label="沙箱提示">
@@ -651,19 +661,24 @@ export function SystemPage() {
                       ? <Badge tone="warn">在当前 dsh 工作区之外：工具写文件需要 danger-full-access</Badge>
                       : <Badge tone="ok">在 dsh 工作区内，沙箱可写</Badge>}
                   </Kv>
-                  <Kv label="迁移说明"><span className="muted">修改工作区后只影响新建机器人；已有机器人保持自己的 cwd。</span></Kv>
                 </dl>
-                <div className="row-actions">
-                  <button type="button" className="btn btn-sm" onClick={() => void openDirs(systemInfo?.workspace.root)}>选择目录…</button>
-                  {dirty.workspaceRoot !== undefined ? (
-                    <span className="muted mono">待保存：{String(dirty.workspaceRoot)}</span>
-                  ) : null}
-                </div>
               </Panel>
 
-              <Panel title="启动与人数">
+              <Panel
+                title="启动、时区与会话组织"
+                tools={(
+                  <div className="row-actions">
+                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/logs')}>
+                      日志级别设置 →
+                    </button>
+                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/profiles?tab=defaults')}>
+                      新建默认配置模板 →
+                    </button>
+                  </div>
+                )}
+              >
                 <SchemaForm
-                  payload={{ sections: payload.sections, items: itemsBySection.get('system.runtime') ?? [] }}
+                  payload={{ sections: payload.sections, items: runtimeSchemaItems }}
                   values={nestedValues}
                   dirty={dirty}
                   onChange={onChange}
@@ -753,7 +768,7 @@ export function SystemPage() {
             </Panel>
           ) : null}
 
-          {tab === 'access' ? (
+          {tab === 'security' ? (
             <div className="sys-stack">
               {openNow ? (
                 <div className="note note-error">
@@ -764,40 +779,27 @@ export function SystemPage() {
               {systemInfo?.access.emptyAllowlist ? (
                 <div className="note note-warn">
                   <span className="note-title">白名单为空：当前谁都不理</span>
-                  <span className="note-text">这是默认拒绝语义。把你自己的 openid 加进私聊白名单（被拦截时日志会打印），或把群 openid 加进群白名单。</span>
+                  <span className="note-text">这是默认拒绝语义。把你自己的 openid 加进私聊白名单，或把群 openid 加进群白名单。</span>
                 </div>
               ) : null}
-              <Panel title="放行概览">
-                <dl className="kv">
-                  <Kv label="私聊"><Badge tone={systemInfo?.access.c2cMode === 'open' ? 'danger' : 'idle'}>{systemInfo?.access.c2cMode || '—'}</Badge><span className="muted"> 白名单 {systemInfo?.access.c2cCount ?? 0} 人</span></Kv>
-                  <Kv label="群聊"><Badge tone={systemInfo?.access.groupMode === 'open' ? 'danger' : 'idle'}>{systemInfo?.access.groupMode || '—'}</Badge><span className="muted"> 白名单 {systemInfo?.access.groupCount ?? 0} 个群</span></Kv>
-                </dl>
-              </Panel>
-              {systemInfo?.accessDenied && systemInfo.accessDenied.length > 0 ? (
-                <Panel
-                  title="最近被拦的 openid"
-                  desc="访问控制在消息流水之前拦截，被拦消息不会进流水；这里用内存缓冲记录（重启清空）。确认身份后一键加白。"
-                  tools={<Badge tone="warn">{systemInfo.accessDenied.length} 条</Badge>}
-                >
-                  <div className="sys-denied-list">
-                    {systemInfo.accessDenied.map((item) => (
-                      <div className="sys-denied-row" key={item.openid + '|' + item.botId + '|' + item.kind}>
-                        <span className="mono ellipsis" title={item.openid}>{item.openid}</span>
-                        <Badge tone="idle">{item.kind === 'group' ? '群聊' : '私聊'}</Badge>
-                        <span className="muted">×{item.count} · {fmtTimeSmart(item.at)}</span>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={busy !== ''}
-                          onClick={() => void allowOpenid(item)}
-                        >加入白名单</button>
-                      </div>
-                    ))}
-                  </div>
-                </Panel>
-              ) : null}
 
-              <Panel title={SECTION_TITLE['system.access'].title} desc={SECTION_TITLE['system.access'].desc}>
+              <Panel
+                title="QQ 访问控制"
+                desc="谁可以驱动这台机器上的 Agent；由 QQ 传输层启动时装配，保存后需重启机器人。"
+                tools={(
+                  <div className="row-actions">
+                    <Badge tone={systemInfo?.access.c2cMode === 'open' ? 'danger' : 'idle'}>
+                      私聊 {systemInfo?.access.c2cMode || '—'} ({systemInfo?.access.c2cCount ?? 0})
+                    </Badge>
+                    <Badge tone={systemInfo?.access.groupMode === 'open' ? 'danger' : 'idle'}>
+                      群聊 {systemInfo?.access.groupMode || '—'} ({systemInfo?.access.groupCount ?? 0})
+                    </Badge>
+                    <button type="button" className="btn btn-sm" onClick={() => navigate('/logs?tab=denied')}>
+                      访问拦截记录{systemInfo && systemInfo.accessDenied.length > 0 ? ' (' + systemInfo.accessDenied.length + ')' : ''} →
+                    </button>
+                  </div>
+                )}
+              >
                 <SchemaForm
                   payload={{ sections: payload.sections, items: itemsBySection.get('system.access') ?? [] }}
                   values={nestedValues}
@@ -810,6 +812,7 @@ export function SystemPage() {
                   disabled={saving}
                 />
               </Panel>
+
               {openDirty ? (
                 <Panel title="二次确认" desc="把任一访问策略改成 open 需要显式确认，避免误操作把整机暴露出去。">
                   <Field label="输入 OPEN 以确认" htmlFor="sys-open-confirm" help="确认后会写审计 access.mode，并在保存后重启受影响机器人。">
@@ -823,17 +826,7 @@ export function SystemPage() {
                   </Field>
                 </Panel>
               ) : null}
-              <div className="note note-pending">
-                <span className="note-title">生效方式</span>
-                <span className="note-text">访问策略由 QQ 传输层启动时装配，保存后需要重启机器人（保存条里勾选「重启受影响的机器人」即可）。</span>
-              </div>
-            </div>
-          ) : null}
 
-          {tab === 'defaults' ? <DefaultsEditor /> : null}
-
-          {tab === 'console' ? (
-            <div className="sys-stack">
               {consoleMovedTo ? (
                 <div className="note note-ok">
                   <span className="note-title">控制台已切换</span>
@@ -843,7 +836,8 @@ export function SystemPage() {
                   </span>
                 </div>
               ) : null}
-              <Panel title={SECTION_TITLE['system.console']?.title || '控制台与安全'} desc="登录会话的有效期；只影响之后创建的会话。">
+
+              <Panel title="控制台访问安全" desc="监听地址/端口支持在线热切换，登录会话有效期只影响后续新会话。">
                 <SchemaForm
                   payload={{ sections: payload.sections, items: itemsBySection.get('system.console') ?? [] }}
                   values={nestedValues}
@@ -855,12 +849,10 @@ export function SystemPage() {
                   onRestore={restoreSetting}
                   disabled={saving}
                 />
-              </Panel>
-              <Panel title="控制台状态" desc="当前实际监听地址与 token 文件；host/port 已在上方改为可在线切换。">
-                <dl className="kv">
-                  <Kv label="状态">{systemInfo?.console.enabled ? <Badge tone="ok">已启用</Badge> : <Badge tone="idle">未启用</Badge>}</Kv>
-                  <Kv label="地址"><span className="mono">{systemInfo?.console.url || ((systemInfo?.console.host || '') + ':' + (systemInfo?.console.port ?? ''))}</span></Kv>
-                  <Kv label="监听">{systemInfo?.console.nonLoopback
+                <dl className="kv sys-kv-spaced">
+                  <Kv label="当前状态">{systemInfo?.console.enabled ? <Badge tone="ok">已启用</Badge> : <Badge tone="idle">未启用</Badge>}</Kv>
+                  <Kv label="监听地址"><span className="mono">{systemInfo?.console.url || ((systemInfo?.console.host || '') + ':' + (systemInfo?.console.port ?? ''))}</span></Kv>
+                  <Kv label="网络暴露">{systemInfo?.console.nonLoopback
                     ? <Badge tone="danger">非回环地址：请确保网络可信并保证 token 强度</Badge>
                     : <Badge tone="ok">仅本机回环</Badge>}</Kv>
                   <Kv label="token 文件"><span className="mono ellipsis" title={systemInfo?.console.tokenFile}>{systemInfo?.console.tokenFile || '—'}</span>
@@ -900,15 +892,6 @@ export function SystemPage() {
                   </div>
                 </Panel>
               ) : null}
-
-              <div className="note note-pending">
-                <span className="note-title">在线切换怎么工作</span>
-                <span className="note-text">
-                  保存时先在新端口起一个实例，成功后才停旧实例；失败会回滚设置并保留旧控制台。
-                  切换后旧页面会断开，点提示里的新地址即可（cookie 按主机不按端口，通常不用重登）。
-                  只改 host 不改端口会被拒绝（旧实例占着同一端口），请同时改端口。
-                </span>
-              </div>
             </div>
           ) : null}
 
@@ -931,7 +914,7 @@ export function SystemPage() {
                 </dl>
               </Panel>
 
-              <Panel title={SECTION_TITLE['system.data'].title} desc={SECTION_TITLE['system.data'].desc}>
+              <Panel title="保留与自动备份策略" desc="媒体缓存、审计日志的保留期，以及数据库每日自动备份策略。">
                 <SchemaForm
                   payload={{ sections: payload.sections, items: itemsBySection.get('system.data') ?? [] }}
                   values={nestedValues}
@@ -943,58 +926,79 @@ export function SystemPage() {
                   onRestore={restoreSetting}
                   disabled={saving}
                 />
-                <div className="row-actions">
-                  <button type="button" className="btn btn-sm" onClick={() => setConfirm({
-                    title: '立即清理过期媒体？',
-                    message: '按当前「媒体缓存保留」删除各机器人 media/ 下的过期文件；0 小时表示永不清理，此时不会删除。',
-                    tone: 'primary',
-                    run: async () => {
-                      const result = await runAction('system-clean-media', '清理媒体');
-                      if (result) notify('ok', '已清理 ' + (result.removed ?? 0) + ' 个媒体文件');
-                    },
-                  })}>立即清理媒体…</button>
-                  <button type="button" className="btn btn-sm" onClick={() => setConfirm({
-                    title: '立即清理审计？',
-                    message: '删除超过「审计日志保留」天数的记录；删除后不可恢复。',
-                    tone: 'primary',
-                    run: async () => {
-                      const result = await runAction('system-clean-audit', '清理审计');
-                      if (result) notify('ok', '已清理 ' + (result.removed ?? 0) + ' 条审计记录');
-                    },
-                  })}>立即清理审计…</button>
-                  <button type="button" className="btn btn-sm" onClick={() => setConfirm({
-                    title: '备份数据库？',
-                    message: '用 VACUUM INTO 生成一致性快照到 <dataDir>/backups/。备份只含 SQLite 数据，不含 bot 工作区里的 persona.md / media / stickers。',
-                    tone: 'primary',
-                    run: createBackup,
-                  })} disabled={busy !== ''}>备份数据库…</button>
-                  <button type="button" className="btn btn-sm" onClick={() => setConfirm({
-                    title: '执行 VACUUM？',
-                    message: '整理数据库文件、回收空间；执行期间控制台写入可能短暂阻塞。建议先备份。',
-                    tone: 'primary',
-                    run: vacuumDb,
-                  })} disabled={busy !== ''}>VACUUM…</button>
-                  <button type="button" className="btn btn-sm btn-ghost" onClick={() => void exportSnapshot()} disabled={busy !== ''}>
-                    {busy === 'export' ? '导出中…' : '导出配置快照'}
-                  </button>
-                  <label className="btn btn-sm btn-ghost sys-file-btn">
-                    {busy === 'import' ? '导入中…' : '导入配置…'}
-                    <input
-                      type="file"
-                      accept=".json,application/json"
-                      hidden
-                      onChange={(event) => void pickImportFile(event)}
-                    />
-                  </label>
-                  <button type="button" className="btn btn-sm btn-ghost" onClick={openDataDir} disabled={busy !== ''}>
-                    迁移数据目录…
-                  </button>
+              </Panel>
+
+              <Panel title="运维操作" desc="按日常维护、备份快照与停机迁移分层，降低误操作风险。">
+                <div className="sys-action-groups">
+                  <div className="sys-action-group">
+                    <span className="sys-action-label">日常维护</span>
+                    <div className="row-actions">
+                      <button type="button" className="btn btn-sm" onClick={() => setConfirm({
+                        title: '立即清理过期媒体？',
+                        message: '按当前「媒体缓存保留」删除各机器人 media/ 下的过期文件；0 小时表示永不清理，此时不会删除。',
+                        tone: 'primary',
+                        run: async () => {
+                          const result = await runAction('system-clean-media', '清理媒体');
+                          if (result) notify('ok', '已清理 ' + (result.removed ?? 0) + ' 个媒体文件');
+                        },
+                      })}>清理过期媒体…</button>
+                      <button type="button" className="btn btn-sm" onClick={() => setConfirm({
+                        title: '立即清理过期审计？',
+                        message: '删除超过「审计日志保留」天数的记录；删除后不可恢复。',
+                        tone: 'primary',
+                        run: async () => {
+                          const result = await runAction('system-clean-audit', '清理审计');
+                          if (result) notify('ok', '已清理 ' + (result.removed ?? 0) + ' 条审计记录');
+                        },
+                      })}>清理过期审计…</button>
+                      <button type="button" className="btn btn-sm" onClick={() => setConfirm({
+                        title: '执行 VACUUM？',
+                        message: '整理数据库文件、回收空间；执行期间控制台写入可能短暂阻塞。建议先备份。',
+                        tone: 'primary',
+                        run: vacuumDb,
+                      })} disabled={busy !== ''}>整理数据库 (VACUUM)…</button>
+                    </div>
+                  </div>
+
+                  <div className="sys-action-group">
+                    <span className="sys-action-label">备份与配置快照</span>
+                    <div className="row-actions">
+                      <button type="button" className="btn btn-sm btn-primary" onClick={() => setConfirm({
+                        title: '备份数据库？',
+                        message: '用 VACUUM INTO 生成一致性快照到 <dataDir>/backups/。备份只含 SQLite 数据，不含 bot 工作区里的 persona.md / media / stickers。',
+                        tone: 'primary',
+                        run: createBackup,
+                      })} disabled={busy !== ''}>立即备份数据库…</button>
+                      <button type="button" className="btn btn-sm btn-ghost" onClick={() => void exportSnapshot()} disabled={busy !== ''}>
+                        {busy === 'export' ? '导出中…' : '导出配置快照'}
+                      </button>
+                      <label className="btn btn-sm btn-ghost sys-file-btn">
+                        {busy === 'import' ? '导入中…' : '导入配置…'}
+                        <input
+                          type="file"
+                          accept=".json,application/json"
+                          hidden
+                          onChange={(event) => void pickImportFile(event)}
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="sys-action-group">
+                    <span className="sys-action-label">停机迁移</span>
+                    <div className="row-actions">
+                      <button type="button" className="btn btn-sm btn-ghost" onClick={openDataDir} disabled={busy !== ''}>
+                        迁移数据目录 (dataDir)…
+                      </button>
+                      <span className="muted">复制并校验数据目录，修改 cordis.patch.yml 并重启 dsh 后生效。</span>
+                    </div>
+                  </div>
                 </div>
               </Panel>
 
               <Panel
                 title="最近备份"
-                desc={backups.data?.dir ? '目录：' + backups.data.dir : '备份目录尚未创建；点上方「备份数据库…」生成第一个。'}
+                desc={backups.data?.dir ? '目录：' + backups.data.dir : '备份目录尚未创建；点上方「立即备份数据库…」生成第一个。'}
                 tools={<Badge tone="idle">{backups.data?.items.length ?? 0} 个</Badge>}
               >
                 {backups.error ? <ErrorNote error={backups.error} onRetry={backups.reload} compact /> : null}
@@ -1017,34 +1021,6 @@ export function SystemPage() {
                 <span className="note-title">迁移/备份口径</span>
                 <span className="note-text">SQLite 备份不含 bot 工作区文件；完整备份请同时拷贝 dataDir 与 &lt;workspace&gt;/bots。</span>
               </div>
-            </div>
-          ) : null}
-
-          {tab === 'about' ? (
-            <div className="sys-stack">
-              <Panel title="运行环境" tools={<button type="button" className="btn btn-sm" onClick={() => void copyDiagnostics()}>复制诊断信息</button>}>
-                <dl className="kv">
-                  <Kv label="插件版本"><span className="mono">{systemInfo?.version || '—'}</span></Kv>
-                  <Kv label="Node / 平台"><span className="mono">{systemInfo?.node || '—'} · {systemInfo?.platform || '—'}/{systemInfo?.arch || '—'}</span></Kv>
-                  <Kv label="PID"><span className="mono">{systemInfo?.pid ?? '—'}</span></Kv>
-                  <Kv label="启动时间">{fmtTimeSmart(systemInfo?.startedAt)}<span className="muted"> · 已运行 {fmtDuration(systemInfo?.uptimeMs)}</span></Kv>
-                  <Kv label="QQ API"><span className="mono">{systemInfo?.env.qqbotBaseUrl || '默认 https://api.bot.qq.com'}</span></Kv>
-                  <Kv label="schema 项数">{payload.items.length} 个系统项 · 全局层来源 {Object.values(payload.sources).filter((value) => value === 'console').length} 项来自控制台</Kv>
-                </dl>
-              </Panel>
-
-              <Panel title="最近审计" desc="系统设置与访问控制的写操作都会留痕。" tools={<Badge tone="idle">{systemInfo?.auditRecent.length ?? 0} 条</Badge>}>
-                <DataTable
-                  columns={[
-                    { key: 'at', title: '时间', width: '22%', render: (row) => <span className="mono">{fmtTimeSmart(row.at)}</span> },
-                    { key: 'kind', title: '类型', width: '28%', render: (row) => <Badge tone="info" mono>{row.kind}</Badge> },
-                    { key: 'detail', title: '详情', render: (row) => <span className="cell-sub ellipsis" title={row.detail || ''}>{row.detail || '—'}</span> },
-                  ]}
-                  rows={systemInfo?.auditRecent ?? []}
-                  rowKey={(row, index) => String(row.at) + '-' + index}
-                  empty={<EmptyState title="暂无审计记录" description="登录、改设置、重置 token 后会出现在这里。" compact />}
-                />
-              </Panel>
             </div>
           ) : null}
 

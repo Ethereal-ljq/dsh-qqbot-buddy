@@ -11,6 +11,7 @@ import { AuditPage } from './pages/AuditPage';
 import { BotsPage } from './pages/BotsPage';
 import { KnowledgePage } from './pages/KnowledgePage';
 import { LoginPage } from './pages/LoginPage';
+import { LogsPage } from './pages/LogsPage';
 import { MembersPage } from './pages/MembersPage';
 import { MemoryPage } from './pages/MemoryPage';
 import { ModelsPage } from './pages/ModelsPage';
@@ -73,6 +74,7 @@ function renderRoute(path: string) {
     case '/personas': return <PersonasPage />;
     case '/stickers': return <StickersPage />;
     case '/system': return <SystemPage />;
+    case '/logs': return <LogsPage />;
     case '/audit': return <AuditPage />;
     default: return <NotFound path={path} />;
   }

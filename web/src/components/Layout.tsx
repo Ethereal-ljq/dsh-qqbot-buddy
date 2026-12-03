@@ -136,19 +136,26 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
           </div>
 
           <div className="topbar-right">
-            <label className="scope-select">
-              <span className="scope-select-label">机器人</span>
-              <select
-                className="input select-compact"
-                value={botId}
-                onChange={(event) => setBotId(event.target.value)}
-              >
-                <option value="">全部机器人</option>
-                {bots.map((bot) => (
-                  <option key={bot.id} value={bot.id}>{bot.name}</option>
-                ))}
-              </select>
-            </label>
+            {route?.scope === 'global' ? (
+              <span className="scope-global-pill" title="当前页面为整机级配置，对所有机器人生效">
+                <span className="scope-select-label">作用域</span>
+                <span className="scope-global-val">整机全局</span>
+              </span>
+            ) : (
+              <label className="scope-select">
+                <span className="scope-select-label">{route?.scope === 'filter' ? '筛选' : '机器人'}</span>
+                <select
+                  className="input select-compact"
+                  value={botId}
+                  onChange={(event) => setBotId(event.target.value)}
+                >
+                  <option value="">全部机器人</option>
+                  {bots.map((bot) => (
+                    <option key={bot.id} value={bot.id}>{bot.name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
             <span className={'sse-pill sse-' + sse} title={sseLabel}>
               <StatusDot tone={sse === 'live' ? 'ok' : sse === 'connecting' ? 'warn' : 'danger'} pulse={sse === 'live'} />
               <span className="sse-text">{sse === 'live' ? '实时' : sse === 'connecting' ? '连接中' : '断开'}</span>
@@ -193,6 +200,7 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
           ) : (
             <span className="rail-text">等待事件…（/api/events 会在登录后自动订阅）</span>
           )}
+          <a className="rail-link" href="#/logs">运行日志 →</a>
         </div>
 
         <main className="content" key={path}>{children}</main>

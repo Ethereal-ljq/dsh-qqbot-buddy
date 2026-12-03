@@ -68,6 +68,37 @@ test('开放事件名之外的事件不转发', () => {
   hub.closeAll();
 });
 
+test('QQ 诊断保留最近 50 条，刷新补发且省略其它日志', (t) => {
+  const events = new EventEmitter();
+  const hub = createSseHub({ events });
+  t.after(() => hub.closeAll());
+  const emitDiagnostic = (index) => events.emit('log', {
+    level: 'debug', kind: 'qq.inbound', botId: 'b1', message: 'QQ 入站诊断',
+    detail: JSON.stringify({ index, upstream: { messageType: 102 } }),
+  });
+  const getHistory = (res) => JSON.parse(text(res).match(/event: qq\/inbound-history\ndata: (.*)/)[1]);
+
+  events.emit('log', { level: 'debug', message: '普通调试日志', detail: '不保留' });
+  for (let index = 1; index <= 52; index++) emitDiagnostic(index);
+  const first = fakeRes();
+  hub.handle({}, first);
+  const buffered = getHistory(first);
+  assert.equal(buffered.length, 50);
+  assert.equal(JSON.parse(buffered[0].detail).index, 3);
+  assert.equal(JSON.parse(buffered.at(-1).detail).index, 52);
+  assert.doesNotMatch(text(first), /普通调试日志/);
+
+  emitDiagnostic(53);
+  assert.match(text(first), /event: log\n/);
+  first.emit('close');
+  const refreshed = fakeRes();
+  hub.handle({}, refreshed);
+  const replay = getHistory(refreshed);
+  assert.equal(replay.length, 50);
+  assert.equal(JSON.parse(replay[0].detail).index, 4);
+  assert.equal(JSON.parse(replay.at(-1).detail).index, 53);
+});
+
 test('心跳注释帧', async () => {
   const events = new EventEmitter();
   const hub = createSseHub({ events, heartbeatMs: 1000 });

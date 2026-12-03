@@ -21,11 +21,14 @@ import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { Field } from '../components/Field';
 import { PageHeader } from '../components/PageHeader';
+import { SchemaForm } from '../components/SchemaForm';
 import { Badge, StatusDot, runtimeTone } from '../components/Status';
 import { actionFeedback, summarizeActionResult } from '../lib/actions';
 import { fmtTimeSmart, truncate } from '../lib/format';
+import { getPath } from '../lib/objects';
 import { navigate } from '../router';
 import { useApp } from '../state/AppContext';
+import { useAction, useApi } from '../state/useApi';
 
 type BotAction = 'start' | 'stop' | 'restart';
 
@@ -45,6 +48,60 @@ const EMPTY_FORM: BotForm = { name: '', appId: '', appSecret: '', cwd: '', enabl
 
 function isRunning(status?: string): boolean {
   return RUNNING_STATUS.has((status || '').toLowerCase());
+}
+
+function BotAdminSettings({ botId }: { botId: string }) {
+  const { notify } = useApp();
+  const { data, loading, error, reload } = useApi(async (signal) => {
+    const [schema, settings] = await Promise.all([api.schema(signal), api.settings(botId, signal)]);
+    return { schema, values: settings.values };
+  }, [botId]);
+  const saveAction = useAction();
+  const [savedValues, setSavedValues] = useState<Record<string, unknown> | null>(null);
+  const [dirty, setDirty] = useState<Record<string, unknown>>({});
+
+  async function save() {
+    const result = await saveAction.run(() => api.saveSettings(botId, dirty));
+    if (!result) return;
+    setSavedValues(result.values);
+    setDirty({});
+    notify('ok', '已保存管理员命令门控');
+  }
+
+  const values = savedValues ?? data?.values ?? {};
+  const gateDisabled = (dirty['admin.enabled'] ?? getPath(values, 'admin.enabled')) === false;
+  return (
+    <section className="detail-section">
+      <h3 className="subsection-title">管理员命令门控</h3>
+      {loading ? <p className="field-help" role="status">正在读取管理员设置…</p> : null}
+      {error ? <ErrorNote error={error} onRetry={reload} /> : null}
+      {data && !error && !loading ? (
+        <>
+          <SchemaForm
+            payload={data.schema}
+            values={values}
+            dirty={dirty}
+            onChange={(key, value) => setDirty((current) => ({ ...current, [key]: value }))}
+            scopes={['bot']}
+            sectionId="admin"
+            showScope={false}
+            disabled={saveAction.busy}
+          />
+          {gateDisabled ? (
+            <div className="note note-warn" role="alert">
+              <span className="note-text">关闭门控后，任何通过访问控制的用户都能执行管理员命令，包括清空会话、停止回复和重新挂载工具。</span>
+            </div>
+          ) : null}
+          {saveAction.error ? <ErrorNote error={saveAction.error} /> : null}
+          <div className="row-actions detail-actions">
+            <button type="button" className="btn btn-sm btn-primary" disabled={saveAction.busy || Object.keys(dirty).length === 0} onClick={() => void save()}>
+              {saveAction.busy ? '保存中…' : '保存管理员设置'}
+            </button>
+          </div>
+        </>
+      ) : null}
+    </section>
+  );
 }
 
 export function BotsPage() {
@@ -523,6 +580,8 @@ export function BotsPage() {
               {detailNotice ? <div className="note note-pending"><span className="note-text">{detailNotice}</span></div> : null}
               {detailError ? <ActionError error={detailError} /> : null}
             </section>
+
+            <BotAdminSettings key={detail.id} botId={detail.id} />
 
             {detail ? (
               <BotBindings

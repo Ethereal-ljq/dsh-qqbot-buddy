@@ -133,6 +133,39 @@ test('同一 turn 多个 assistant 文本：只发最后一个', async () => {
   assert.deepEqual(sent, ['第二版']);
 });
 
+test('首条回复发送期间会话被撤销，停止发送剩余气泡、写流水和提炼', async () => {
+  const sending = Promise.withResolvers();
+  const sent = [];
+  const saved = [];
+  const collected = [];
+  const record = { botId: 'bot-a', peer: 'c2c:U1' };
+  let current = record;
+  const handler = createOutboundHandler({
+    manager: { findBySessionId: () => current },
+    stats: {},
+    getBot: () => ({
+      async sendMarkdown(_target, text) {
+        sent.push(text);
+        await sending.promise;
+        return { id: 'm1' };
+      },
+    }),
+    messages: { save(row) { saved.push(row); return { created: true }; } },
+    collector: { noteTurnEnd(row) { collected.push(row); } },
+    logger: { warn() {}, error() {}, debug() {} },
+  });
+  const session = { id: 's1' };
+  handler(session, assistant('第一句\n\n第二句'));
+  handler(session, turnEnd());
+  assert.deepEqual(sent, ['第一句']);
+  current = null;
+  sending.resolve();
+  await tick();
+  assert.deepEqual(sent, ['第一句']);
+  assert.deepEqual(saved, []);
+  assert.deepEqual(collected, []);
+});
+
 test('最终文本仍按空行拆成多条气泡', async () => {
   const { sent, handler } = makeRig();
   handler({ header: { id: 's1' } }, assistant('第一句\n\n第二句'));

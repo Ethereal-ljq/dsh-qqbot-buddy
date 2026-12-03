@@ -364,12 +364,14 @@ export const api = {
       deduped: raw?.deduped === undefined ? undefined : Boolean(raw.deduped),
     };
   },
-  async updateMemory(id: number, patch: { text?: string; kind?: string; tags?: string[] }): Promise<Memory> {
-    const raw = await request<unknown>('/memories/' + id, { method: 'PUT', body: patch });
+  async updateMemory(id: number, botId: string, patch: { text?: string; kind?: string; tags?: string[] }): Promise<Memory> {
+    if (!botId) throw new Error('缺少记忆所属的机器人');
+    const raw = await request<unknown>('/memories/' + id, { method: 'PUT', query: { botId }, body: patch });
     return normMemory(raw);
   },
-  async deleteMemory(id: number): Promise<{ ok: boolean; id: number }> {
-    return request('/memories/' + id, { method: 'DELETE' });
+  async deleteMemory(id: number, botId: string): Promise<{ ok: boolean; id: number }> {
+    if (!botId) throw new Error('缺少记忆所属的机器人');
+    return request('/memories/' + id, { method: 'DELETE', query: { botId } });
   },
   async searchMemories(input: { botId: string; query: string; limit?: number }, signal?: AbortSignal): Promise<MemoryHit[]> {
     const raw = await request<unknown>('/memories/search', { method: 'POST', body: input, signal });
@@ -494,8 +496,8 @@ export const api = {
   },
 
   // 审计
-  async listAudit(limit = 100, signal?: AbortSignal): Promise<AuditEntry[]> {
-    const raw = await request<unknown>('/audit', { query: { limit }, signal });
+  async listAudit(limit = 100, signal?: AbortSignal, botId?: string): Promise<AuditEntry[]> {
+    const raw = await request<unknown>('/audit', { query: { limit, bot: botId || undefined }, signal });
     return (Array.isArray(raw) ? raw : []).map(normAudit);
   },
 

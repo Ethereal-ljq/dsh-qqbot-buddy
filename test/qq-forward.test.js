@@ -58,11 +58,43 @@ const groupMsg = (content, extra = {}) => ({
   senderId: 'BE0E92E87302C4D16668C1D825636DD8', senderName: '朝咱', ...extra,
 });
 
-test('hasForwardRecord：只认 [群聊的聊天记录]', () => {
+function repeatedRecord({ title = '[某位用户的聊天记录]', delimiter = ':', secondFileId = 'b', rotateSignatures = true } = {}) {
+  const attachment = (fileId, rkey) =>
+    '[附件1] 类型:图片 文件名:fixture.jpg URL' + delimiter
+    + 'https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=' + fileId + '&rkey=' + rkey + '&spec=0';
+  return [
+    title,
+    '=== 消息 1 ===', '[消息内容] 测试文字', '[发送者] 测试用户',
+    '=== 消息 2 ===', '[发送者] 测试用户', attachment('a', 'first-a'),
+    '=== 消息 3 ===', '[发送者] 测试用户', attachment('b', 'first-b'),
+    '=== 消息 4 ===', '[消息内容] 测试文字', '[发送者] 测试用户',
+    '=== 消息 5 ===', '[发送者] 测试用户', attachment('a', rotateSignatures ? 'second-a' : 'first-a'),
+    '=== 消息 6 ===', '[发送者] 测试用户', attachment(secondFileId, rotateSignatures ? 'second-b' : 'first-b'),
+  ].join('\n');
+}
+
+test('hasForwardRecord：识别固定标题和后接首条消息的会话标题', () => {
   assert.equal(hasForwardRecord(CHAOZAN_RECORD), true);
+  assert.equal(hasForwardRecord(repeatedRecord()), true);
+  assert.equal(hasForwardRecord('[某位用户的聊天记录]\n普通文本'), false);
   assert.equal(hasForwardRecord('普通文本'), false);
   assert.equal(hasForwardRecord(''), false);
   assert.equal(hasForwardRecord(undefined), false);
+});
+
+test('合并转发两半相同且同一 QQ 图片更换签名时只保留前三条', () => {
+  for (const record of [repeatedRecord(), repeatedRecord({ title: '[群聊的聊天记录]', delimiter: '=' })]) {
+    const body = assembleAgentBody({ message: { kind: 'c2c', content: record, msgType: 102 }, state: {}, scope: 'c2c' });
+    assert.equal(body.match(/^  └ 作者 /gm)?.length, 3);
+    assert.equal(body.match(/一张图片/g)?.length, 2);
+    assert.doesNotMatch(body, /rkey=|multimedia\.nt\.qq\.com\.cn/);
+  }
+});
+
+test('两半包含不同图片或缺少签名变更证据时保留所有条目', () => {
+  for (const record of [repeatedRecord({ secondFileId: 'different' }), repeatedRecord({ rotateSignatures: false })]) {
+    assert.equal(renderForwardRecord(record).match(/^  └ 作者 /gm)?.length, 6);
+  }
 });
 
 test('重排后显式声明「转发者」与「记录内作者不是转发者」', () => {

@@ -45,16 +45,14 @@ test('创建 bot 自动建默认配置档与 cwd', () => {
   assert.equal(profiles.length, 1);
   assert.equal(profiles[0].isDefault, true);
   assert.equal(store.getSettings(bot.id).reply.mode, 'adaptive');
-  // 管理员门控默认开启，但名单为空 → 不强制（adminStatus 里 enforced = enabled && configured）
   assert.equal(store.getSettings(bot.id).admin.enabled, true);
   assert.deepEqual(store.getSettings(bot.id).admin.openids, []);
   assert.equal(store.listBots().length, 1);
 });
 
-test('分层覆盖：profile < binding，admin 门控跟随配置档', () => {
+test('分层覆盖：绑定决定回复策略，所有配置档共用 Bot 管理员门控', () => {
   const { store } = setup();
   const bot = store.createBot({ name: 'A' });
-  // profile 级：写进当前默认配置档
   store.patchSettings(bot.id, { reply: { mode: 'always' }, admin: { enabled: true, openids: ['u1'] } });
   assert.equal(store.getSettings(bot.id).reply.mode, 'always');
   assert.equal(store.getSettings(bot.id).admin.enabled, true);
@@ -65,13 +63,12 @@ test('分层覆盖：profile < binding，admin 门控跟随配置档', () => {
   // 未绑定 peer 仍用 active profile
   assert.equal(store.getEffectiveSettings(bot.id, 'group:999').reply.mode, 'always');
   assert.equal(store.getEffectiveSettings(bot.id, 'group:999').admin.enabled, true);
-  // admin 是 profile 级：绑到没配 admin 的档，名单为空（开关默认开着，但空名单不强制）
-  assert.deepEqual(store.getEffectiveSettings(bot.id, 'group:123').admin.openids, []);
+  assert.deepEqual(store.getEffectiveSettings(bot.id, 'group:123').admin.openids, ['u1']);
   assert.equal(store.getEffectiveSettings(bot.id, 'group:123').admin.enabled, true);
-  // 给该档单独配管理员
-  store.updateProfile(vip.id, { data: { admin: { enabled: true, openids: ['u-vip'] } } });
+  const updated = store.updateProfile(vip.id, { data: { admin: { enabled: false, openids: ['u-vip'] } } });
+  assert.equal(updated.data.admin, undefined);
   assert.equal(store.getEffectiveSettings(bot.id, 'group:123').admin.enabled, true);
-  assert.deepEqual(store.getEffectiveSettings(bot.id, 'group:123').admin.openids, ['u-vip']);
+  assert.deepEqual(store.getEffectiveSettings(bot.id, 'group:123').admin.openids, ['u1']);
   assert.deepEqual(store.getEffectiveSettings(bot.id, 'group:999').admin.openids, ['u1']);
   // 匹配结果带来源
   const resolved = store.resolveProfile(bot.id, 'group:123');

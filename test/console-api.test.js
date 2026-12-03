@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { get } from '../lib/core/db.js';
+import { createMemoryStore } from '../lib/core/memory/store.js';
 import { routes as schemaRoutes } from '../lib/console/api/schema.js';
 import { createHarness } from './console-helpers.js';
 
@@ -157,6 +158,8 @@ test('settings 读写（扁平点号键/嵌套写法）与 schema', async (t) =>
   assert.equal(got.data.botId, bot.id);
   assert.equal(got.data.values['reply.enabled'], true);
   assert.equal(got.data.values['reply.mode'], 'adaptive');
+  assert.equal(got.data.values['admin.enabled'], true);
+  assert.deepEqual(got.data.values['admin.openids'], []);
 
   const put = await h.request('PUT', '/api/settings?bot=' + bot.id, {
     body: { 'reply.enabled': false, 'persona.extraPrompt': '测试追加' },
@@ -172,10 +175,19 @@ test('settings 读写（扁平点号键/嵌套写法）与 schema', async (t) =>
   assert.equal(nested.status, 200);
   assert.equal(nested.data.values['reply.mode'], 'mention');
 
+  const admin = await h.request('PUT', '/api/settings?bot=' + bot.id, {
+    body: { values: { 'admin.enabled': false, 'admin.openids': ['U1', 'U1'] } },
+  });
+  assert.equal(admin.status, 200);
+  const saved = await h.request('GET', '/api/settings?bot=' + bot.id);
+  assert.equal(saved.data.values['admin.enabled'], false);
+  assert.deepEqual(saved.data.values['admin.openids'], ['U1']);
+
   // profile 级设置应落到当前激活配置档
   const profiles = (await h.request('GET', '/api/profiles?bot=' + bot.id)).data;
   assert.equal(profiles[0].data.reply.enabled, false);
   assert.equal(profiles[0].data.reply.mode, 'mention');
+  assert.equal(profiles[0].data.admin, undefined);
 
   const schema = await h.request('GET', '/api/schema');
   assert.equal(schema.status, 200);
@@ -185,6 +197,8 @@ test('settings 读写（扁平点号键/嵌套写法）与 schema', async (t) =>
   assert.ok(modeItem);
   assert.equal(modeItem.type, 'enum');
   assert.ok(Array.isArray(modeItem.enum));
+  assert.equal(schema.data.items.find((item) => item.key === 'admin.enabled')?.scope, 'bot');
+  assert.equal(schema.data.items.find((item) => item.key === 'admin.openids')?.scope, 'bot');
   assert.ok(Array.isArray(schema.data.sections));
   assert.ok(schema.data.sections.some((section) => section.id === 'reply'));
 });
@@ -550,6 +564,33 @@ test('memories：未装配内核时列表可读、写接口 501；装配后可�
   const remove2 = await h2.request('DELETE', '/api/memories/1');
   assert.equal(remove2.status, 200);
   assert.equal(remove2.data.ok, true);
+});
+
+test('单条记忆 API 按请求中的 Bot 限定读取、更新和删除', async (t) => {
+  const h = await createHarness({ depsFactory: ({ db }) => ({ memory: createMemoryStore({ db }) }) });
+  t.after(() => h.close());
+  const first = h.config.createBot({ name: 'A' });
+  const second = h.config.createBot({ name: 'B' });
+  await h.loginOk();
+  const saved = await h.request('POST', '/api/memories', { body: { botId: second.id, text: 'Bot B 原文' } });
+  assert.equal(saved.status, 200);
+  const url = '/api/memories/' + saved.data.id;
+  for (const [method, suffix, options] of [
+    ['GET', '?botId=' + first.id],
+    ['PUT', '', { body: { botId: first.id, text: '改写' } }],
+    ['DELETE', '?bot=' + first.id],
+  ]) {
+    const refused = await h.request(method, url + suffix, options);
+    assert.equal(refused.status, 404, refused.text);
+    assert.doesNotMatch(refused.text, /Bot B 原文/);
+  }
+  const wrongScope = await h.request('DELETE', url + '?botId=');
+  assert.equal(wrongScope.status, 400);
+  const ownerUrl = url + '?botId=' + second.id;
+  assert.equal((await h.request('GET', ownerUrl)).data.text, 'Bot B 原文');
+  assert.equal((await h.request('PUT', ownerUrl, { body: { text: 'Bot B 新文' } })).data.text, 'Bot B 新文');
+  assert.equal((await h.request('DELETE', ownerUrl)).status, 200);
+  assert.equal((await h.request('GET', ownerUrl)).status, 404);
 });
 
 test('audit 列表、资源接口（members/personas/stickers 已实现）、actions 转发', async (t) => {

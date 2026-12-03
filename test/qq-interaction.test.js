@@ -23,7 +23,12 @@ function createFakeLogger(entries = []) {
 
 
 /** 互动回调测试夹具：记录 ack / feedAgent / manager.reset。 */
-function makeRig({ settings = {}, feedImpl, resetImpl, ackImpl, getBot } = {}) {
+function makeRig({
+  settings = {},
+  getSettings = () => ({ admin: { enabled: true, openids: ['U-6', 'U-8', 'M-5'] }, ...settings }),
+  access = { c2cMode: 'open', groupMode: 'open' },
+  feedImpl, resetImpl, ackImpl, getBot,
+} = {}) {
   const log = createFakeLogger();
   const stats = {};
   const acks = [];
@@ -43,8 +48,9 @@ function makeRig({ settings = {}, feedImpl, resetImpl, ackImpl, getBot } = {}) {
     },
   };
   const handler = createInteractionHandler({
+    access,
     manager: manager,
-    getSettings: () => settings,
+    getSettings,
     logger: log,
     stats: stats,
     getBot: getBot === undefined ? () => bot : getBot,
@@ -165,11 +171,72 @@ test('type=13 消息反馈：记录 feedback_opt，不 ack', async () => {
   assert.equal(stats.interactionFeedback, 1);
 });
 
-test('type=14 清空会话：默认调 manager.reset，不 ack', async () => {
+test('type=14 清空会话：群成员 OpenID 命中管理员名单后 reset，不 ack', async () => {
   const { handler, acks, resets } = makeRig();
-  await handler({ bot: {} }, interaction(14, { scene: 'group', group_openid: 'G-5', user_openid: 'U-5' }));
+  await handler({}, interaction(14, { scene: 'group', group_openid: 'G-5', group_member_openid: 'M-5' }));
   assert.equal(acks.length, 0);
   assert.deepEqual(resets, [{ scope: 'group', peerId: 'G-5' }]);
+});
+
+test('访问白名单按私聊用户和群 OpenID 匹配，名单外的按钮和清空会话没有副作用', async () => {
+  const { handler, acks, fed, resets } = makeRig({
+    access: { c2cMode: 'allowlist', c2cAllow: ['U-1'], groupMode: 'allowlist', groupAllow: ['G-1'] },
+    settings: { admin: { enabled: true, openids: ['U-1', 'U-2', 'M-1'] } },
+  });
+  await handler({}, buttonClick('c2c', { user_openid: 'U-2' }));
+  await handler({}, buttonClick('group', { type: 12, group_openid: 'G-2' }));
+  await handler({}, interaction(14, { scene: 'c2c', user_openid: 'U-2' }));
+  await handler({}, interaction(14, { scene: 'group', group_openid: 'G-2', group_member_openid: 'M-1' }));
+  assert.equal(acks.length, 2);
+  assert.deepEqual(fed, []);
+  assert.deepEqual(resets, []);
+
+  await handler({}, buttonClick('c2c'));
+  await handler({}, buttonClick('group', { type: 12 }));
+  await handler({}, interaction(14, { scene: 'c2c', user_openid: 'U-1' }));
+  await handler({}, interaction(14, { scene: 'group', group_openid: 'G-1', group_member_openid: 'M-1' }));
+  const expected = [{ scope: 'c2c', peerId: 'U-1' }, { scope: 'group', peerId: 'G-1' }];
+  assert.deepEqual(fed.map(({ scope, peerId }) => ({ scope, peerId })), expected);
+  assert.deepEqual(resets, expected);
+});
+
+test('缺少访问配置、空名单和 disabled 模式均拦截交互副作用', async () => {
+  for (const access of [
+    null,
+    { c2cMode: 'allowlist', groupMode: 'allowlist' },
+    { c2cMode: 'disabled', c2cAllow: ['*'], groupMode: 'disabled', groupAllow: ['*'] },
+  ]) {
+    const { handler, fed, resets } = makeRig({ access, settings: { admin: { enabled: false } } });
+    await handler({}, buttonClick('c2c'));
+    await handler({}, buttonClick('group', { type: 12 }));
+    await handler({}, interaction(14, { scene: 'c2c', user_openid: 'U-1' }));
+    await handler({}, interaction(14, { scene: 'group', group_openid: 'G-1', group_member_openid: 'M-1' }));
+    assert.deepEqual(fed, []);
+    assert.deepEqual(resets, []);
+  }
+});
+
+test('type=14：非管理员、缺少发起者、配置缺失和读取失败均拒绝重置', async () => {
+  const { handler, resets } = makeRig({ settings: { admin: { enabled: true, openids: ['U-1', 'G-1'] } } });
+  await handler({}, interaction(14, { scene: 'c2c', user_openid: 'U-2' }));
+  await handler({}, interaction(14, { scene: 'group', group_openid: 'G-1', group_member_openid: 'M-1', user_openid: 'U-1' }));
+  await handler({}, interaction(14, { scene: 'group', group_openid: 'G-1' }));
+  await handler({}, interaction(14, { scene: 'c2c', group_member_openid: 'U-1' }));
+  assert.deepEqual(resets, []);
+
+  for (const getSettings of [() => ({}), () => { throw new Error('settings down'); }]) {
+    const rig = makeRig({ getSettings });
+    await rig.handler({}, interaction(14, { scene: 'c2c', user_openid: 'U-1' }));
+    assert.deepEqual(rig.resets, []);
+  }
+});
+
+test('type=14：关闭门控后仍要求群聊发起者 OpenID', async () => {
+  const { handler, resets } = makeRig({ settings: { admin: { enabled: false } } });
+  await handler({}, interaction(14, { scene: 'group', group_openid: 'G-1' }));
+  assert.deepEqual(resets, []);
+  await handler({}, interaction(14, { scene: 'group', group_openid: 'G-1', group_member_openid: 'M-1' }));
+  assert.deepEqual(resets, [{ scope: 'group', peerId: 'G-1' }]);
 });
 
 test('type=14：resetOnClearSession=false 时不 reset，不 ack', async () => {

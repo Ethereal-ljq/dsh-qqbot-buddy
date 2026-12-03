@@ -13,7 +13,7 @@ export interface Column<T> {
 }
 
 export function DataTable<T>({
-  columns, rows, rowKey, loading = false, error, empty, footer, skeletonRows = 5, className = '',
+  columns, rows, rowKey, loading = false, error, empty, footer, skeletonRows = 5, className = '', onRowClick,
 }: {
   columns: Array<Column<T>>;
   rows: T[];
@@ -24,6 +24,7 @@ export function DataTable<T>({
   footer?: ReactNode;
   skeletonRows?: number;
   className?: string;
+  onRowClick?: (row: T, index: number) => void;
 }) {
   return (
     <div className={'table-wrap ' + className}>
@@ -57,7 +58,11 @@ export function DataTable<T>({
             <tr><td colSpan={columns.length}><div className="table-state">{empty ?? '暂无数据'}</div></td></tr>
           ) : (
             rows.map((row, index) => (
-              <tr key={rowKey(row, index)}>
+              <tr
+                key={rowKey(row, index)}
+                className={onRowClick ? 'event-item-clickable' : undefined}
+                onClick={onRowClick ? () => onRowClick(row, index) : undefined}
+              >
                 {columns.map((column) => (
                   <td key={column.key} className={column.align ? 'align-' + column.align : undefined}>
                     {column.render(row, index)}

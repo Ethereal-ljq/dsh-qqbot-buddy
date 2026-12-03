@@ -215,7 +215,7 @@ export function MemoryPage() {
     setEditError(null);
     try {
       const tags = editForm.tags.split(/[,，\s]+/).map((part) => part.trim()).filter(Boolean);
-      await api.updateMemory(editTarget.id, { text, kind: editForm.kind, tags });
+      await api.updateMemory(editTarget.id, editTarget.botId || botId, { text, kind: editForm.kind, tags });
       notify('ok', '已更新记忆 #' + editTarget.id);
       setEditTarget(null);
       memories.reload();
@@ -230,7 +230,7 @@ export function MemoryPage() {
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      await api.deleteMemory(deleteTarget.id);
+      await api.deleteMemory(deleteTarget.id, deleteTarget.botId || botId);
       notify('ok', '已删除记忆 #' + deleteTarget.id);
       setDeleteTarget(null);
       memories.reload();

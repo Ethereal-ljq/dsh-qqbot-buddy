@@ -6,10 +6,14 @@
  */
 import { useSyncExternalStore } from 'react';
 
+export type RouteScope = 'global' | 'filter' | 'bot';
+
 export interface RouteDef {
   path: string;
   label: string;
   group: string;
+  /** 页面与顶栏机器人选择器的关系：global=整机全局只读、filter=支持全部/单机筛选、bot=必须选定单机。 */
+  scope?: RouteScope;
   /** 页面能力尚未接入：导航里标灰并显示“待接入”。 */
   pending?: boolean;
 }
@@ -17,19 +21,20 @@ export interface RouteDef {
 export const DEFAULT_ROUTE = '/overview';
 
 export const ROUTES: RouteDef[] = [
-  { path: '/overview', label: '总览', group: '运行' },
-  { path: '/bots', label: '机器人', group: '运行' },
-  { path: '/profiles', label: '配置档', group: '配置' },
-  { path: '/models', label: '模型', group: '配置' },
-  { path: '/tools', label: '工具与技能', group: '配置' },
-  { path: '/reports', label: '群日报', group: '配置' },
-  { path: '/knowledge', label: '知识库', group: '数据' },
-  { path: '/memory', label: '记忆', group: '数据' },
-  { path: '/members', label: '群友库', group: '数据' },
-  { path: '/personas', label: '人格卡', group: '数据' },
-  { path: '/stickers', label: '表情包', group: '数据' },
-  { path: '/system', label: '系统设置', group: '系统' },
-  { path: '/audit', label: '审计日志', group: '系统' },
+  { path: '/overview', label: '总览', group: '运行', scope: 'filter' },
+  { path: '/bots', label: '机器人', group: '运行', scope: 'filter' },
+  { path: '/profiles', label: '配置档', group: '配置', scope: 'bot' },
+  { path: '/models', label: '模型', group: '配置', scope: 'bot' },
+  { path: '/tools', label: '工具与技能', group: '配置', scope: 'bot' },
+  { path: '/reports', label: '群日报', group: '配置', scope: 'bot' },
+  { path: '/knowledge', label: '知识库', group: '数据', scope: 'bot' },
+  { path: '/memory', label: '记忆', group: '数据', scope: 'bot' },
+  { path: '/members', label: '群友库', group: '数据', scope: 'bot' },
+  { path: '/personas', label: '人格卡', group: '数据', scope: 'bot' },
+  { path: '/stickers', label: '表情包', group: '数据', scope: 'bot' },
+  { path: '/system', label: '系统设置', group: '系统', scope: 'global' },
+  { path: '/logs', label: '运行日志', group: '系统', scope: 'filter' },
+  { path: '/audit', label: '审计日志', group: '系统', scope: 'filter' },
 ];
 
 export interface NavGroup {
@@ -91,6 +96,14 @@ function notify(): void {
 
 export function currentPath(): string {
   return readPath();
+}
+
+/** 读取 hash 中的查询参数（例如 #/logs?tab=denied → tab=denied）。 */
+export function currentQuery(): URLSearchParams {
+  if (typeof window === 'undefined') return new URLSearchParams();
+  const raw = window.location.hash || '';
+  const idx = raw.indexOf('?');
+  return idx >= 0 ? new URLSearchParams(raw.slice(idx + 1)) : new URLSearchParams();
 }
 
 export function navigate(path: string, options: { replace?: boolean } = {}): void {

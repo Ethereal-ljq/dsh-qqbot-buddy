@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { apply } from '../lib/index.js';
+import { apply, getRuntime } from '../lib/index.js';
 
 function cookieFrom(response) {
   const raw = response.headers.get('set-cookie') || '';
@@ -142,4 +142,131 @@ test('控制台端到端：登录 → state → 建 bot → 读 schema/settings'
     try { rt.db.close(); } catch { /* ignore */ }
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('控制台停用和删除时撤销该 Bot 的运行态，删除期间与删除后禁止重启', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qqbot-bot-lifecycle-'));
+  const listeners = new Set();
+  const ctx = {
+    get: () => undefined,
+    effect: () => () => {},
+    on(event, handler) {
+      if (event !== 'session/event') return () => {};
+      listeners.add(handler);
+      return () => listeners.delete(handler);
+    },
+  };
+  await apply(ctx, {
+    dataDir: tmp,
+    workspaceRoot: tmp,
+    autoStart: false,
+    console: { enabled: true, host: '127.0.0.1', port: 0, token: 'test-token-lifecycle' },
+  });
+  const rt = getRuntime();
+  const { host, config } = rt;
+  const releaseDelete = Promise.withResolvers();
+  const deleting = Promise.withResolvers();
+  t.after(async () => {
+    releaseDelete.resolve();
+    await rt.console.stop();
+    await host.disposeAll();
+    rt.db.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const first = config.createBot({ name: 'A' });
+  const second = config.createBot({ name: 'B' });
+  const stops = [];
+  const closures = [];
+  host.setTransportFactory((instance) => {
+    let off;
+    return {
+      async start() { off = ctx.on('session/event', () => instance.id); },
+      async stop() {
+        off?.();
+        off = null;
+        stops.push(instance.id);
+        if (instance.id === second.id) {
+          deleting.resolve();
+          await releaseDelete.promise;
+        }
+      },
+    };
+  });
+  const base = 'http://127.0.0.1:' + rt.console.address().port;
+  const login = await fetch(base + '/api/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token: 'test-token-lifecycle' }),
+  });
+  assert.equal(login.status, 200);
+  await login.json();
+  const headers = { cookie: cookieFrom(login), 'content-type': 'application/json', 'X-QQBot-CSRF': '1' };
+  const request = async (method, route, body) => {
+    const res = await fetch(base + route, { method, headers, body: JSON.stringify(body) });
+    return { status: res.status, data: await res.json() };
+  };
+  const action = (name, botId) => request('POST', '/api/actions/' + name, { botId });
+  for (const bot of [first, second]) {
+    assert.equal((await action('start-bot', bot.id)).status, 200);
+    const instance = host.runtimeOf(bot.id);
+    const record = {
+      peer: 'c2c:U1',
+      sessionId: 'sid-' + bot.id,
+      handle: { async dispose() { closures.push(bot.id); } },
+    };
+    instance.sessions.set(record.peer, record);
+    host.indexSession(record, instance);
+  }
+  const oldA = host.runtimeOf(first.id);
+  const oldB = host.runtimeOf(second.id);
+  assert.equal(listeners.size, 2);
+
+  const firstUrl = '/api/bots/' + first.id;
+  assert.equal((await request('PATCH', firstUrl, { name: 'A 新名' })).status, 200);
+  assert.equal(oldA.bot.name, 'A 新名');
+  assert.equal((await request('PATCH', firstUrl, { enabled: false })).status, 200);
+  assert.equal(host.get(first.id).enabled, false);
+  assert.equal(host.runtimeOf(first.id), null);
+  assert.equal(host.findSession('sid-' + first.id), null);
+  assert.equal(oldA.sessions.size, 0);
+  assert.equal(oldA.status, 'stopped');
+  assert.deepEqual(stops, [first.id]);
+  assert.deepEqual(closures, [first.id]);
+  assert.equal(listeners.size, 1);
+  assert.equal(host.runtimeOf(second.id), oldB);
+  assert.equal((await action('start-bot', first.id)).data.error.code, 'bot_disabled');
+  assert.equal(host.runtimeOf(first.id), null);
+
+  const removal = request('DELETE', '/api/bots/' + second.id);
+  await deleting.promise;
+  try {
+    assert.ok(config.getBot(second.id), '完成停止前应保留 DB 记录');
+    assert.equal(host.ensureRuntime(second.id), null);
+    assert.equal((await action('restart-bot', second.id)).status, 400);
+  } finally {
+    releaseDelete.resolve();
+  }
+  assert.equal((await removal).status, 200);
+  assert.equal(config.getBot(second.id), null);
+  assert.equal(host.get(second.id), null);
+  assert.equal(host.runtimeOf(second.id), null);
+  assert.equal(host.findSession('sid-' + second.id), null);
+  assert.equal(oldB.status, 'stopped');
+  assert.deepEqual(stops, [first.id, second.id]);
+  assert.deepEqual(closures, [first.id, second.id]);
+  assert.equal(listeners.size, 0);
+  for (const name of ['start-bot', 'restart-bot']) {
+    const res = await action(name, second.id);
+    assert.equal(res.status, 400);
+    assert.equal(res.data.error.code, 'bot_not_found');
+  }
+
+  assert.equal((await request('PATCH', firstUrl, { enabled: true })).status, 200);
+  assert.equal((await action('start-bot', first.id)).status, 200);
+  assert.notEqual(host.runtimeOf(first.id), oldA);
+  config.deleteBot(first.id);
+  assert.equal((await action('restart-bot', first.id)).data.error.code, 'bot_not_found');
+  assert.equal(host.get(first.id), null);
+  assert.equal(host.runtimeOf(first.id), null);
+  assert.equal(listeners.size, 0);
 });

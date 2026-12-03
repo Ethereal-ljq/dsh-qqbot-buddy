@@ -4,6 +4,9 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { openDb } from '../lib/core/db.js';
+import { createConfigStore } from '../lib/core/config/store.js';
+import { createSettingsView } from '../lib/qq/settings.js';
 import {
   COMMAND_CATALOG,
   INVALID_DAY,
@@ -130,10 +133,10 @@ test('adminStatus：enabled/configured/enforced/isAdmin/allowed 矩阵', () => {
   assert.equal(s.matchedBy, '');
   assert.equal(s.allowed, false);
 
-  // enabled=true 但名单为空 -> 不强制
+  // enabled=true 且名单为空时仍强制门控
   s = adminStatus({ admin: { enabled: true, openids: [], names: [] } }, 'u1', '小明');
-  assert.equal(s.enforced, false);
-  assert.equal(s.allowed, true);
+  assert.equal(s.enforced, true);
+  assert.equal(s.allowed, false);
 
   // enabled=false 但命中名单 -> 不强制，且 isAdmin 仍为 true（/id 展示）
   s = adminStatus({ admin: { enabled: false, openids: ['u1'], names: [] } }, 'u1', '小明');
@@ -144,9 +147,9 @@ test('adminStatus：enabled/configured/enforced/isAdmin/allowed 矩阵', () => {
 
   // 缺省 / 空
   s = adminStatus(undefined, 'u1', '小明');
-  assert.equal(s.enabled, false);
-  assert.equal(s.enforced, false);
-  assert.equal(s.allowed, true);
+  assert.equal(s.enabled, true);
+  assert.equal(s.enforced, true);
+  assert.equal(s.allowed, false);
 
   // 也接受直接传 settings.admin 对象
   s = adminStatus({ enabled: true, openids: ['u1'], names: [] }, 'u1', '');
@@ -161,7 +164,7 @@ test('adminStatus：enabled/configured/enforced/isAdmin/allowed 矩阵', () => {
 // ── /id 公开展示 ────────────────────────────────────────
 test('/id：展示昵称/openid，并按门控状态显示管理员身份', async () => {
   // 门控未启用
-  let result = await runCommand({ settings: makeSettings({}), text: '/id' });
+  let result = await runCommand({ settings: makeSettings({ admin: { enabled: false } }), text: '/id' });
   assert.equal(result.ctx.stopped, 'command:id');
   let text = result.bot.sent[0].text;
   assert.ok(text.includes('小明'), '应展示昵称: ' + text);
@@ -180,11 +183,15 @@ test('/id：展示昵称/openid，并按门控状态显示管理员身份', asyn
   text = result.bot.sent[0].text;
   assert.ok(text.includes('管理员：否'));
   assert.ok(text.includes('u2'));
-  assert.ok(text.includes('请让管理员'), '应含配置指引');
+  assert.match(text, /机器人 → 详情 → 管理员命令门控/);
 
   // 门控开启但名单为空
-  result = await runCommand({ settings: makeSettings({ admin: { enabled: true, openids: [], names: [] } }), text: '/id' });
-  assert.ok(result.bot.sent[0].text.includes('名单为空'));
+  result = await runCommand({ settings: makeSettings({ admin: { enabled: true, openids: [], names: ['小明'] } }), text: '/id' });
+  text = result.bot.sent[0].text;
+  assert.match(text, /尚未配置管理员，当前已拦截所有管理员命令/);
+  assert.match(text, /openid：u1/);
+  assert.match(text, /机器人 → 详情 → 管理员命令门控/);
+  assert.doesNotMatch(text, /昵称名单/);
 });
 
 // ── /tools /skills：查看当前加载的工具与技能 ─────────────
@@ -254,7 +261,7 @@ test('/help：逐条来自 COMMAND_CATALOG，管理员命令带（管理员）�
   assert.ok(text.includes('管理员门控已启用'), '启用时应说明门控状态');
 
   // 未启用门控
-  result = await runCommand({ settings: makeSettings({}), text: '/help' });
+  result = await runCommand({ settings: makeSettings({ admin: { enabled: false } }), text: '/help' });
   text = result.bot.sent[0].text;
   assert.ok(text.includes('管理员门控未启用'));
   assert.ok(text.includes('/id：'), '/help 应包含 /id');
@@ -278,11 +285,7 @@ test('管理员门控：enabled+名单非空时非管理员被拒，且不执行
   const text = bot.sent[0].text;
   assert.ok(text.includes('仅管理员'), '应明确提示仅管理员: ' + text);
   assert.ok(text.includes('u2'), '应给出自己的 openid');
-  // 设置页拆掉后，管理员名单在「配置档 → 命令与权限」分节里
-  assert.ok(
-    text.includes('配置档') && text.includes('命令与权限'),
-    '应给出配置路径（配置档 → 命令与权限）: ' + text,
-  );
+  assert.match(text, /机器人 → 详情 → 管理员命令门控/);
   assert.ok(text.includes('/id'), '应引导用 /id 查看 openid');
 });
 
@@ -309,7 +312,7 @@ test('管理员门控：管理员可执行；公开命令非管理员可用', as
   assert.ok(result.bot.sent[0].text.includes('QQ 机器人状态'));
   assert.equal(manager.calls.reset, 0);
 
-  // 昵称匹配也可
+  // 只有昵称命中时仍拒绝
   manager = makeManager();
   result = await runCommand({
     settings: makeSettings({ admin: { enabled: true, openids: [], names: ['管理员甲'] } }),
@@ -317,15 +320,17 @@ test('管理员门控：管理员可执行；公开命令非管理员可用', as
     manager,
     messageOverrides: { senderId: 'u9', senderName: '管理员甲' },
   });
-  assert.equal(manager.calls.record, 1, '昵称命中应允许执行 /stop');
+  assert.equal(manager.calls.record, 0, '昵称命中不能执行 /stop');
 });
 
-test('管理员门控：未启用 / 名单为空 / 设置读取失败时保持旧行为（所有人可用）', async () => {
+test('管理员门控：缺失、空名单、非法开关和读取失败均拒绝', async () => {
   const cases = [
-    { name: 'enabled=false 且有名单', settings: makeSettings({ admin: { enabled: false, openids: ['u-admin'], names: [] } }) },
     { name: 'enabled=true 但名单为空', settings: makeSettings({ admin: { enabled: true, openids: [], names: [] } }) },
-    { name: '缺少 admin 配置', settings: makeSettings({}) },
+    { name: '缺少 admin 配置', settings: makeSettings({ enabled: false }) },
+    { name: '缺少 enabled', settings: makeSettings({ admin: { openids: ['u2'] } }) },
+    { name: 'enabled 是字符串', settings: makeSettings({ admin: { enabled: 'false', openids: ['u2'] } }) },
     { name: 'settings.get 抛错', settings: throwingSettings() },
+    { name: '协议设置读取失败', settings: createSettingsView({ botRuntime: { settingsFor() { throw new Error('db down'); } } }) },
   ];
   for (const item of cases) {
     const manager = makeManager();
@@ -335,8 +340,55 @@ test('管理员门控：未启用 / 名单为空 / 设置读取失败时保持�
       manager,
       messageOverrides: { senderId: 'u2', senderName: '路人' },
     });
-    assert.equal(manager.calls.reset, 1, item.name + '：应保持旧行为直接执行 /new');
-    assert.ok(result.bot.sent[0].text.includes('新会话'), item.name + '：应回复成功');
+    assert.equal(manager.calls.reset, 0, item.name);
+    assert.match(result.bot.sent[0].text, /尚未配置管理员，当前已拦截所有管理员命令/, item.name);
+    assert.match(result.bot.sent[0].text, /你的 openid：u2/, item.name);
+    assert.match(result.bot.sent[0].text, /机器人 → 详情 → 管理员命令门控/, item.name);
+  }
+});
+
+test('管理员门控：仅显式设置 enabled=false 时放行未列入名单的用户', async () => {
+  const settings = makeSettings({ admin: { enabled: false, openids: ['u-admin'] } });
+  const result = await runCommand({ settings, text: '/new' });
+  assert.equal(result.manager.calls.reset, 1);
+  assert.match(result.bot.sent[0].text, /新会话/);
+});
+
+test('默认门控拦截管理员命令时，六个公开命令仍可用', async () => {
+  for (const cmd of ['/help', '/ping', '/status', '/id', '/tools', '/skills']) {
+    const result = await runCommand({ text: cmd });
+    assert.equal(result.ctx.stopped, 'command:' + cmd.slice(1));
+    assert.ok(result.bot.sent[0].text);
+    assert.doesNotMatch(result.bot.sent[0].text, /^⛔/);
+    assert.equal(result.manager.calls.reset, 0);
+  }
+});
+
+test('切换和绑定 Profile 不改变 Bot 管理员命令权限', async () => {
+  const db = openDb(':memory:');
+  try {
+    const store = createConfigStore({ db });
+    const bot = store.createBot({ name: 'A', cwd: '/tmp' });
+    store.patchSettings(bot.id, { admin: { enabled: true, openids: ['u-admin'] } });
+    const profile = store.createProfile(bot.id, {
+      data: { reply: { mode: 'mention' }, admin: { enabled: false, openids: ['u1'] } },
+    });
+    const settings = createSettingsView({
+      botRuntime: { settingsFor: (peer) => store.getEffectiveSettings(bot.id, peer) },
+    });
+    for (const switchProfile of [
+      () => {},
+      () => store.upsertBinding(bot.id, 'qq:group:g1', profile.id),
+      () => store.activateProfile(profile.id),
+    ]) {
+      switchProfile();
+      const allowed = await runCommand({ settings, text: '/new', messageOverrides: { senderId: 'u-admin' } });
+      const denied = await runCommand({ settings, text: '/new' });
+      assert.equal(allowed.manager.calls.reset, 1);
+      assert.equal(denied.manager.calls.reset, 0);
+    }
+  } finally {
+    db.close();
   }
 });
 
@@ -395,7 +447,7 @@ test('adaptive 清理：只有真正执行的命令才清缓冲，被拒的管�
 });
 
 // ── handleCommand 直接调用（settings.get 抛错也不崩） ──
-test('handleCommand：/help 与 /id 在设置读取失败时降级为未启用', async () => {
+test('handleCommand：/help 与 /id 在设置读取失败时显示门控拦截', async () => {
   const ctx = makeContext('/help');
   const manager = makeManager();
   const helpText = await handleCommand({
@@ -407,7 +459,7 @@ test('handleCommand：/help 与 /id 在设置读取失败时降级为未启用',
     manager,
     stats: DEFAULT_STATS,
   });
-  assert.ok(helpText.includes('管理员门控未启用'));
+  assert.match(helpText, /尚未配置管理员，当前已拦截所有管理员命令/);
   const idText = await handleCommand({
     name: 'id',
     ctx,
@@ -417,7 +469,7 @@ test('handleCommand：/help 与 /id 在设置读取失败时降级为未启用',
     manager,
     stats: DEFAULT_STATS,
   });
-  assert.ok(idText.includes('门控未启用'));
+  assert.match(idText, /尚未配置管理员，当前已拦截所有管理员命令/);
   assert.ok(idText.includes('u1'));
 });
 
@@ -442,9 +494,9 @@ test('adminStatus：只按 openid 判定，昵称不再生效（防冒充）', a
   // 昵称冒充应失败
   assert.equal(adminStatus(cfg, 'OTHER', '小明').isAdmin, false, '昵称不应再命中');
   assert.equal(adminStatus(cfg, 'OTHER', '小明').allowed, false);
-  // 只配 names 视为未配置 -> 不强制门控（保持旧行为）
+  // 只配旧昵称名单时，空 OpenID 名单仍强制门控
   const namesOnly = { admin: { enabled: true, openids: [], names: ['小明'] } };
-  assert.equal(adminStatus(namesOnly, 'OTHER', '小明').enforced, false);
+  assert.equal(adminStatus(namesOnly, 'OTHER', '小明').allowed, false);
 });
 test('/daily 日期参数：空=今天、YYYY-MM-DD、昨天/前天，看不懂返回 INVALID_DAY', () => {
   assert.equal(parseDailyDay(''), null);

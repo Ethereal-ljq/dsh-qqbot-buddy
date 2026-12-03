@@ -15,6 +15,7 @@ import { api, toApiError } from '../api/client';
 import type { Profile, SchemaGroup, SchemaSection } from '../api/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CopyButton } from '../components/CopyButton';
+import { DefaultsEditor } from '../components/DefaultsEditor';
 import { Drawer } from '../components/Drawer';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
@@ -23,9 +24,10 @@ import { PageHeader } from '../components/PageHeader';
 import { PromptPreview } from '../components/PromptPreview';
 import { SchemaForm } from '../components/SchemaForm';
 import { Badge } from '../components/Status';
+import { Tabs } from '../components/Tabs';
 import { fmtTimeSmart, prettyJson } from '../lib/format';
 import { pathsToPatch } from '../lib/objects';
-import { navigate } from '../router';
+import { currentQuery, navigate } from '../router';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
@@ -52,6 +54,9 @@ export function ProfilesPage() {
   /** 编辑区顶栏 tab：schema group id / '__raw__' / 'preview'。 */
   const [editorTab, setEditorTab] = useState<string>('');
 
+  const [viewMode, setViewMode] = useState<'profiles' | 'defaults'>(() => (
+    currentQuery().get('tab') === 'defaults' ? 'defaults' : 'profiles'
+  ));
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
@@ -265,15 +270,39 @@ export function ProfilesPage() {
     }
   };
 
+  const modeTabs = [
+    { id: 'profiles', label: '机器人配置档', count: botId ? profiles.length : undefined },
+    { id: 'defaults', label: '新建默认模板（全局种子）' },
+  ];
+
+  if (viewMode === 'defaults') {
+    return (
+      <div className="page">
+        <PageHeader
+          title="配置档"
+          description="新建默认模板只作为新建机器人/新建配置档时的初始种子，不会悄悄改动线上已有配置档。"
+          meta={<Badge tone="info">全局种子模板</Badge>}
+        />
+        <div className="sys-tabs">
+          <Tabs items={modeTabs} value={viewMode} onChange={(id) => setViewMode(id as 'profiles' | 'defaults')} />
+        </div>
+        <DefaultsEditor />
+      </div>
+    );
+  }
+
   if (bots.length === 0) {
     return (
       <div className="page">
-        <PageHeader title="配置档" description="配置档需要挂在机器人下；先创建机器人。" />
+        <PageHeader title="配置档" description="配置档需要挂在机器人下；先创建机器人，或先配置全局新建默认模板。" />
+        <div className="sys-tabs">
+          <Tabs items={modeTabs} value={viewMode} onChange={(id) => setViewMode(id as 'profiles' | 'defaults')} />
+        </div>
         <section className="panel">
           <div className="panel-pad">
             <EmptyState
               title="还没有机器人"
-              description="配置档属于某个机器人；创建机器人后会自动生成一个默认配置档。"
+              description="配置档属于某个机器人；创建机器人后会自动根据「新建默认模板」生成一个默认配置档。"
               action={<button type="button" className="btn btn-primary btn-sm" onClick={() => navigate('/bots')}>去创建机器人</button>}
             />
           </div>
@@ -285,7 +314,10 @@ export function ProfilesPage() {
   if (!botId) {
     return (
       <div className="page">
-        <PageHeader title="配置档" description="先选择机器人，再编辑它的配置档。" />
+        <PageHeader title="配置档" description="先选择机器人，再编辑它的配置档；也可以切换到「新建默认模板」维护全局种子。" />
+        <div className="sys-tabs">
+          <Tabs items={modeTabs} value={viewMode} onChange={(id) => setViewMode(id as 'profiles' | 'defaults')} />
+        </div>
         <section className="panel">
           <div className="panel-pad">
             <EmptyState
@@ -312,6 +344,10 @@ export function ProfilesPage() {
         )}
         actions={<button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>新建配置档</button>}
       />
+
+      <div className="sys-tabs">
+        <Tabs items={modeTabs} value={viewMode} onChange={(id) => setViewMode(id as 'profiles' | 'defaults')} />
+      </div>
 
       <div className="master-detail">
           <aside className="master">
