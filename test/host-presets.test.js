@@ -74,3 +74,29 @@ test('activeMountPlan：与 preset 定义保持一致（同一份装配计划）
   const rows = def.plugins.map((row) => row.name).filter((name) => name && name !== 'cordis:group');
   assert.deepEqual(rows.sort(), plan.sort());
 });
+
+test('preset key：同模块不同逐工具 config 必须隔离（防止跨配置档越权放行）', async () => {
+  const fullWeb = { tools: { mode: 'allow', allow: ['web_search', 'web_fetch'], capabilities: { web: true } } };
+  const searchOnly = { tools: { mode: 'allow', allow: ['web_search'], capabilities: { web: true } } };
+  const keyA = presetKeyFor(fullWeb);
+  const keyB = presetKeyFor(searchOnly);
+  assert.notEqual(keyA, keyB, '仅放行 web_search 与放行 search+fetch 不能共用同一个 preset key');
+  assert.notEqual(presetIdFor(fullWeb), presetIdFor(searchOnly));
+
+  const registered = new Map();
+  const service = {
+    async register(def) {
+      registered.set(def.id, def);
+      return async () => {};
+    },
+  };
+  const ctx = fakeCtx(service);
+  const resA = await ensurePreset({ ctx, settings: fullWeb });
+  const resB = await ensurePreset({ ctx, settings: searchOnly });
+  assert.notEqual(resA.id, resB.id);
+  assert.equal(registered.size, 2, '两个不同 config 的配置档应各自注册独立 preset');
+  const webRowA = registered.get(resA.id).plugins.find((row) => row.name === '@deepseek-ai/dsh-tool-web');
+  const webRowB = registered.get(resB.id).plugins.find((row) => row.name === '@deepseek-ai/dsh-tool-web');
+  assert.deepEqual(webRowA.config, { search: true, fetch: true });
+  assert.deepEqual(webRowB.config, { search: true, fetch: false });
+});

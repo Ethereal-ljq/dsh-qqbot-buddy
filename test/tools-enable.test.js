@@ -113,3 +113,50 @@ test('qqbot_enable：能力组默认参数为空时给出可用组清单', async
   assert.match(out.message, /imagegen/);
   assert.match(out.message, /voice/);
 });
+
+test('qqbot_enable：点名未分组工具也必须过策略校验（deny / 白名单拦截）', async () => {
+  const denied = makeTool({
+    getSettings: () => ({ tools: { mode: 'deny', deny: ['qqbot_send_file'] } }),
+    knownTools: () => new Set(['qqbot_send_file']),
+  });
+  const out1 = await denied.tool.execute({ tools: ['qqbot_send_file'] }, { agent: {} });
+  assert.equal(out1.ok, false, '被 deny 的未分组工具不能被点名开启');
+  assert.match(out1.message, /工具策略未放行/);
+  assert.deepEqual(activationOf(denied.runtime, 'group:1').tools, []);
+
+  const notInAllow = makeTool({
+    getSettings: () => ({ tools: { mode: 'allow', allow: ['web_search'] } }),
+    knownTools: () => new Set(['qqbot_send_file', 'web_search']),
+  });
+  const out2 = await notInAllow.tool.execute({ tools: ['qqbot_send_file'] }, { agent: {} });
+  assert.equal(out2.ok, false, '不在白名单的未分组工具不能被点名开启');
+  assert.deepEqual(activationOf(notInAllow.runtime, 'group:1').tools, []);
+});
+
+test('qqbot_enable：落盘核验——动态挂载成功才报成功，挂载失败如实返回且回滚激活态', async () => {
+  const visible = new Set(['qqbot_enable']);
+  const okRig = makeTool({
+    knownTools: () => new Set(['qqbot_enable', 'read', 'write']),
+    visibleTools: () => visible,
+    onActivated: async () => {
+      visible.add('read');
+      visible.add('write');
+    },
+  });
+  const okOut = await okRig.tool.execute({ capability: 'workspace' }, { agent: {} });
+  assert.equal(okOut.ok, true);
+  assert.deepEqual(okOut.groups, ['workspace']);
+  assert.match(okOut.message, /read\(/);
+  assert.deepEqual(activationOf(okRig.runtime, 'group:1').groups, ['workspace']);
+
+  // 动态挂载失败：onActivated 执行后 visible 仍不包含该组任何工具 → 不得谎报成功
+  const failRig = makeTool({
+    knownTools: () => new Set(['qqbot_enable', 'read', 'write']),
+    visibleTools: () => new Set(['qqbot_enable']),
+    onActivated: async () => { /* 模拟插件挂载失败 */ },
+  });
+  const failOut = await failRig.tool.execute({ capability: 'workspace' }, { agent: {} });
+  assert.equal(failOut.ok, false, '挂载未生效时必须返回 ok=false');
+  assert.match(failOut.message, /动态装载未生效/);
+  assert.deepEqual(activationOf(failRig.runtime, 'group:1').groups, [], '失败组必须从激活态移除');
+});
