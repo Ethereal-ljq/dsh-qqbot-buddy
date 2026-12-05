@@ -1,19 +1,28 @@
 /**
- * pages/ToolsPage —— 工具与技能（2026-11-16 重构：从"三列状态点"改成"一个说人话的状态列"）。
+ * pages/ToolsPage —— 工具与技能（阶段 3 重构：吸顶保存栏 + 可视化宿主能力开关 + 分组折叠卡片 + 三档模型）。
  *
- * 数据源：GET /api/tools?profile= / GET /api/skills?profile= / GET /api/tools/sessions；
- * 保存：PUT /api/tools/policy、PUT /api/skills/policy（策略落在 Profile）。
- *
- * 读表口径（这一版的重点，避免"可见/不可见"这种黑话）：
- *   - 档位 = 要不要每轮都发。常驻=每轮带完整 schema（占 token）；按需=默认不发，触发词或 qqbot_enable 后本会话可用。
- *   - 放行/屏蔽 = 准不准用。白名单模式勾选=放行；黑名单模式勾选=屏蔽。
- *   - 本会话状态 = 上述两条 + 能力开关 + 本机插件 一起算出来的结果：
- *       每轮发送（declared）/ 待唤醒（indexed）/ 不可用（disabled，行内有原因）。
+ * 读表口径：
+ *   - 宿主能力开关（工作区只读/写入、联网、识图、生图、改图、后台任务、技能、命令执行）直接在本页拨动保存；
+ *   - 业务能力（长期记忆、消息记录、知识库、群友库、表情包、语音）由对应功能分节的总闸单源控制；
+ *   - 三档：常驻（active 每轮发送）/ 按需（passive 进索引、触发词唤醒）/ 冷备（cold 仅点名可用）；
+ *   - 宿主 Web/IDE 专属工具（canvas / working_directory / ask_user / plan / todo…）在发现层默认隐藏。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { api, toApiError } from '../api/client';
-import type { SkillPolicy, SkillsPayload, ToolItem, ToolPolicy, ToolState, ToolsPayload } from '../api/types';
+import type {
+  FeatureCapabilityItem,
+  HostCapabilityItem,
+  SkillItem,
+  SkillPolicy,
+  SkillsPayload,
+  ToolItem,
+  ToolPolicy,
+  ToolState,
+  ToolTier,
+  ToolsPayload,
+  WorkspaceScope,
+} from '../api/types';
 import { DataTable, type Column } from '../components/DataTable';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
@@ -25,31 +34,41 @@ import { truncate } from '../lib/format';
 import { navigate } from '../router';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
-import type { SkillItem } from '../api/types';
 
 type TabId = 'tools' | 'skills' | 'sessions';
-type ToolFilter = 'all' | 'declared' | 'indexed' | 'disabled' | 'unclassified';
-type ToolView = 'list' | 'groups';
+type ToolFilter = 'all' | 'declared' | 'indexed' | 'cold' | 'disabled' | 'unclassified';
+type ToolView = 'cards' | 'list';
 
-/** 某行的生效档位（覆盖优先，其次后端算好的默认档位）。 */
-/** 放宽/屏蔽判定用：别名与正名共享权限，按 related 集合判断。 */
+const TIER_LABEL: Record<ToolTier, string> = {
+  active: '常驻',
+  passive: '按需',
+  cold: '冷备',
+};
+
 function relatedNamesOf(item: ToolItem): string[] {
   if (Array.isArray(item.related) && item.related.length > 0) return item.related;
   return [item.name];
 }
 
-/** 写入策略时只写正名（别名不落库，保持白名单干净）。 */
 function policyNameOf(item: ToolItem): string {
   return item.aliasOf || item.name;
 }
 
-function effectiveTier(item: ToolItem, draft: ToolPolicy | null): 'active' | 'passive' {
+function effectiveTier(item: ToolItem, draft: ToolPolicy | null): ToolTier {
   const override = draft?.tiers?.[item.name];
-  if (override === 'active' || override === 'passive') return override;
-  return item.tier === 'passive' ? 'passive' : 'active';
+  if (override === 'active' || override === 'passive' || override === 'cold') return override;
+  if (item.group) {
+    const byGroup = draft?.tiers?.[item.group];
+    if (byGroup === 'active' || byGroup === 'passive' || byGroup === 'cold') return byGroup;
+  }
+  if (item.capability) {
+    const byCap = draft?.tiers?.[item.capability];
+    if (byCap === 'active' || byCap === 'passive' || byCap === 'cold') return byCap;
+  }
+  if (item.tier === 'cold' || item.tier === 'passive' || item.tier === 'active') return item.tier;
+  return 'active';
 }
 
-/** 不可用原因折叠成一句人话（优先读后端结构化 policyCode，避免正则猜中文）。 */
 function shortReason(item: ToolItem): string {
   if (item.policyCode === 'feature_disabled') return '功能未启用';
   if (item.policyCode === 'unclassified_default_deny') return '默认拒绝';
@@ -74,17 +93,23 @@ interface StateMeta {
   detail?: string;
 }
 
-/** 装配状态 → 展示口径。只保留一个状态列，避免「已装载/已声明/索引中」三列并列看不懂。 */
 function stateMeta(item: ToolItem): StateMeta {
   const state: ToolState | undefined = item.state;
   if (state === 'declared') {
     return { tone: 'ok', label: '每轮发送', hint: '常驻：每次请求的 tools schema 里都有它，占提示词 token' };
   }
   if (state === 'indexed') {
+    if (item.cold) {
+      return {
+        tone: 'idle',
+        label: '冷备',
+        hint: item.reason || '冷备档：不进索引、不随触发词组唤醒，仅支持 qqbot_enable 点名或在控制台升档',
+      };
+    }
     return {
       tone: 'warn',
       label: '待唤醒',
-      hint: '按需：默认不发 schema；用户触发词命中或模型调用 qqbot_enable 后，本会话后续轮次可用',
+      hint: '按需：默认不发 schema；触发词命中或 qqbot_enable 后本会话可用',
     };
   }
   if (state === 'disabled') {
@@ -103,14 +128,32 @@ function StateCell({ item }: { item: ToolItem }) {
   );
 }
 
+function riskBadge(risk: HostCapabilityItem['risk']) {
+  if (risk === 'high') return <span className="badge danger">高危</span>;
+  if (risk === 'medium') return <span className="badge warn">写入</span>;
+  return null;
+}
+
 export function ToolsPage() {
   const { botId, bots, profiles, activeProfile, reloadState, notify } = useApp();
   const [tab, setTab] = useState<TabId>('tools');
   const [profileId, setProfileId] = useState('');
   const [filter, setFilter] = useState('');
   const [toolFilter, setToolFilter] = useState<ToolFilter>('all');
-  const [toolView, setToolView] = useState<ToolView>('list');
-  const [onlyBroken, setOnlyBroken] = useState(false);
+  const [toolView, setToolView] = useState<ToolView>('cards');
+  const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [pathInput, setPathInput] = useState('');
+  const moreRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDocClick = (event: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(event.target as Node)) setMoreOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [moreOpen]);
 
   useEffect(() => {
     if (profiles.length === 0) {
@@ -158,36 +201,41 @@ export function ToolsPage() {
 
   const stalePolicy = tools.data?.stale?.policy ?? [];
   const summary = tools.data?.stateSummary;
+  const hiddenHostTools = tools.data?.hiddenHostTools ?? [];
   const keyword = filter.trim().toLowerCase();
 
+  const matchesSearch = (item: ToolItem) => {
+    if (keyword === '') return true;
+    return [item.name, item.source || '', item.description || '', item.usageHint || '', item.capability || '']
+      .some((field) => field.toLowerCase().includes(keyword));
+  };
+
   const toolRows = useMemo(() => {
-    let items = tools.data?.items ?? [];
-    if (onlyBroken) items = items.filter((item) => item.state === 'disabled');
-    if (keyword !== '') {
-      items = items.filter((item) =>
-        [item.name, item.source || '', item.description || ''].some((field) => field.toLowerCase().includes(keyword)),
-      );
-    }
+    let items = (tools.data?.items ?? []).filter(matchesSearch);
     if (toolFilter !== 'all') {
       items = items.filter((item) => {
         if (toolFilter === 'unclassified') return item.classified === false;
+        if (toolFilter === 'cold') return effectiveTier(item, toolsDraft) === 'cold';
         return item.state === toolFilter;
       });
     }
     return items;
-  }, [tools.data, keyword, toolFilter, toolsDraft, onlyBroken]);
+  }, [tools.data, keyword, toolFilter, toolsDraft]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const tierCounts = useMemo(() => {
     const items = tools.data?.items ?? [];
     let active = 0;
     let passive = 0;
+    let cold = 0;
     let unclassified = 0;
     for (const item of items) {
       if (item.classified === false) unclassified += 1;
-      if (effectiveTier(item, toolsDraft) === 'passive') passive += 1;
+      const t = effectiveTier(item, toolsDraft);
+      if (t === 'cold') cold += 1;
+      else if (t === 'passive') passive += 1;
       else active += 1;
     }
-    return { active, passive, unclassified, total: items.length };
+    return { active, passive, cold, unclassified, total: items.length };
   }, [tools.data, toolsDraft]);
 
   const visibleNames = useMemo(() => {
@@ -195,17 +243,66 @@ export function ToolsPage() {
     return new Set(Array.isArray(tools.data.visible) ? tools.data.visible : []);
   }, [tools.data]);
 
-  /** 白名单为空时后端按能力开关放行（不是"全部禁止"）。 */
   const toolAllowFallback = toolsDraft?.mode === 'allow' && toolsDraft.allow.length === 0;
   const skillAllowFallback = skillsDraft?.mode !== 'all' && (skillsDraft?.allow.length ?? 0) === 0;
+
+  const toggleExpand = (id: string) => {
+    setExpandedCards((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const toggleHostCap = (capId: string, nextValue: boolean) => {
+    setToolsDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        capabilities: { ...(prev.capabilities ?? {}), [capId]: nextValue },
+      };
+    });
+  };
+
+  const setWorkspaceScope = (scope: WorkspaceScope) => {
+    setToolsDraft((prev) => {
+      if (!prev) return prev;
+      const ws = prev.workspace ?? { scope: 'session', allowedPaths: [] };
+      return { ...prev, workspace: { ...ws, scope } };
+    });
+  };
+
+  const addWorkspacePath = () => {
+    const trimmed = pathInput.trim();
+    if (!trimmed) return;
+    setToolsDraft((prev) => {
+      if (!prev) return prev;
+      const ws = prev.workspace ?? { scope: 'paths', allowedPaths: [] };
+      if (ws.allowedPaths.includes(trimmed)) return prev;
+      return { ...prev, workspace: { ...ws, scope: 'paths', allowedPaths: [...ws.allowedPaths, trimmed] } };
+    });
+    setPathInput('');
+  };
+
+  const removeWorkspacePath = (target: string) => {
+    setToolsDraft((prev) => {
+      if (!prev) return prev;
+      const ws = prev.workspace ?? { scope: 'session', allowedPaths: [] };
+      return { ...prev, workspace: { ...ws, allowedPaths: ws.allowedPaths.filter((p) => p !== target) } };
+    });
+  };
+
+  const setTierOverride = (key: string, tier: '' | ToolTier) => {
+    setToolsDraft((prev) => {
+      if (!prev) return prev;
+      const tiers = { ...(prev.tiers ?? {}) };
+      if (tier === '') delete tiers[key];
+      else tiers[key] = tier;
+      return { ...prev, tiers };
+    });
+  };
 
   const toggleTool = (item: ToolItem, list: 'allow' | 'deny') => {
     const related = relatedNamesOf(item);
     const canonical = policyNameOf(item);
     setToolsDraft((prev) => {
       if (!prev) return prev;
-      // 白名单为空 = 按能力开关放行；此时勾选/取消要以"当前可见集合"为基准，
-      // 否则随便勾一个就会把其它工具全部挡掉（旧行为）。
       if (list === 'allow' && prev.mode === 'allow' && prev.allow.length === 0) {
         const base = new Set(visibleNames ? [...visibleNames] : (tools.data?.items ?? []).map((entry) => entry.name));
         const present = related.some((name) => base.has(name));
@@ -222,12 +319,11 @@ export function ToolsPage() {
   };
 
   const bulkTools = (action: 'allow-all' | 'clear') => {
+    setMoreOpen(false);
     setToolsDraft((prev) => {
       if (!prev || !tools.data) return prev;
       if (action === 'clear') return { ...prev, allow: [], deny: [] };
       if (prev.mode === 'deny') return { ...prev, deny: [] };
-      // 白名单「全部放行」：写入全部未被业务总闸锁定的正名工具（包含默认拒绝的第三方/MCP/全局工具），
-      // 避免只复制已放行集合导致「全部放行」按钮点完毫无变化。
       const eligible = tools.data.items
         .filter((item) => item.policyLocked !== true && item.force !== true)
         .map((item) => policyNameOf(item));
@@ -235,40 +331,8 @@ export function ToolsPage() {
     });
   };
 
-  const groupCards = useMemo(() => {
-    const groups = tools.data?.groups ?? [];
-    const states = new Map((tools.data?.groupState ?? []).map((group) => [group.id, group]));
-    const items = new Map((tools.data?.items ?? []).map((item) => [item.name, item]));
-    return groups.map((group) => {
-      const override = toolsDraft?.tiers?.[group.id] ?? '';
-      const tools0 = group.tools.map((name) => items.get(name)).filter((item): item is ToolItem => Boolean(item));
-      const passiveCount = tools0.filter((item) => effectiveTier(item, toolsDraft) === 'passive').length;
-      const defaultTier = tools0.length === 0
-        ? '—'
-        : passiveCount === tools0.length
-          ? '按需'
-          : passiveCount === 0
-            ? '常驻'
-            : '混合（' + passiveCount + '/' + tools0.length + ' 按需）';
-      return {
-        ...group,
-        override,
-        defaultTier,
-        available: Boolean(states.get(group.id)?.available),
-        items: tools0,
-        passiveCount,
-      };
-    });
-  }, [tools.data, toolsDraft]);
-
-  const setGroupTier = (groupId: string, tier: '' | 'active' | 'passive') => {
-    setToolsDraft((prev) => {
-      if (!prev) return prev;
-      const tiers = { ...(prev.tiers ?? {}) };
-      if (tier === '') delete tiers[groupId];
-      else tiers[groupId] = tier;
-      return { ...prev, tiers };
-    });
+  const resetToolsDraft = () => {
+    if (tools.data) setToolsDraft(cloneValue(tools.data.policy));
   };
 
   const saveTools = async () => {
@@ -276,7 +340,7 @@ export function ToolsPage() {
     setSavingTools(true);
     try {
       await api.saveToolsPolicy(profileId, toolsDraft);
-      notify('ok', '工具策略已保存');
+      notify('ok', '工具策略与能力开关已保存');
       await reloadState();
       tools.reload();
     } catch (err) {
@@ -287,11 +351,8 @@ export function ToolsPage() {
     }
   };
 
-  /**
-   * 刷新发现：重新扫一遍工具/技能清单。
-   * 结果里带「新增 / 消失」——消失的就是现在已经失效的工具（插件卸载、改名、能力被删）。
-   */
   const rediscover = async () => {
+    setMoreOpen(false);
     setDiscovering(true);
     setDiscoveryNote('');
     try {
@@ -315,8 +376,8 @@ export function ToolsPage() {
     }
   };
 
-  /** 一键清理策略里「当前环境已不存在」的工具条目（allow/deny/tiers），服务端直接落库。 */
   const cleanupStale = async () => {
+    setMoreOpen(false);
     if (!profileId) {
       notify('info', '请先选择配置档');
       return;
@@ -326,7 +387,7 @@ export function ToolsPage() {
       const result = await api.cleanupTools(profileId);
       const names = result.removed.map((item) => item.name);
       if (names.length === 0) {
-        notify('info', '没有需要清理的条目：策略里的工具在当前环境都还存在');
+        notify('info', '没有需要清理的失效条目');
       } else {
         notify('ok', '已清理 ' + names.length + ' 个失效条目：' + names.slice(0, 8).join('、') + (names.length > 8 ? '…' : ''));
       }
@@ -341,6 +402,7 @@ export function ToolsPage() {
   };
 
   const healTools = async () => {
+    setMoreOpen(false);
     if (!botId) {
       notify('info', '请先在「机器人」页创建并启动一个机器人');
       return;
@@ -357,14 +419,14 @@ export function ToolsPage() {
       }
       const pluginCount = visible.filter((name) => /^(qqbot_|memory_|knowledge_|member_|chat_history_)/.test(name)).length;
       if (pluginCount === 0) {
-        notify('error', '已重挂 ' + healed + '/' + total + ' 个会话，但没有检测到插件工具：请检查本页的能力开关与白名单');
+        notify('error', '已重挂 ' + healed + '/' + total + ' 个会话，但未检测到插件工具：请检查功能开关与白名单');
       } else {
-        notify('ok', '已重挂 ' + healed + '/' + total + ' 个会话，当前会话可见 ' + visible.length + ' 个工具（插件 ' + pluginCount + ' 个）');
+        notify('ok', '已重挂 ' + healed + '/' + total + ' 个会话，当前可见 ' + visible.length + ' 个工具');
       }
       tools.reload();
     } catch (err) {
       const error = toApiError(err);
-      notify('error', '重挂失败：' + error.message, error.code);
+      notify(error.unimplemented ? 'info' : 'error', '重挂失败：' + error.message);
     } finally {
       setHealingTools(false);
     }
@@ -373,13 +435,6 @@ export function ToolsPage() {
   const toggleSkill = (name: string) => {
     setSkillsDraft((prev) => {
       if (!prev) return prev;
-      // 仅白名单 + 列表为空 = 全部技能可用；取消勾选要落成"全部减去它"，不能只留它一个
-      if (prev.mode === 'allow' && prev.allow.length === 0) {
-        const base = new Set((skills.data?.items ?? []).map((item) => item.name));
-        if (base.has(name)) base.delete(name);
-        else base.add(name);
-        return { ...prev, allow: [...base] };
-      }
       const current = new Set(prev.allow);
       if (current.has(name)) current.delete(name);
       else current.add(name);
@@ -392,7 +447,7 @@ export function ToolsPage() {
     setSavingSkills(true);
     try {
       await api.saveSkillsPolicy(profileId, skillsDraft);
-      notify('ok', '技能策略已保存');
+      notify('ok', '技能白名单已保存');
       await reloadState();
       skills.reload();
     } catch (err) {
@@ -403,63 +458,170 @@ export function ToolsPage() {
     }
   };
 
+  // 按分组卡片聚合数据（宿主能力 / 业务功能 + QQ 基础 / 外部第三方）
+  const groupedSections = useMemo(() => {
+    const allItems = tools.data?.items ?? [];
+    const byName = new Map(allItems.map((item) => [item.name, item]));
+    const assigned = new Set<string>();
+
+    const hostCaps: Array<{ meta: HostCapabilityItem; items: ToolItem[]; groupId: string | null }> = [];
+    const groupsByCap = new Map<string, string>();
+    for (const g of tools.data?.groups ?? []) {
+      if (g.capability && !groupsByCap.has(g.capability)) groupsByCap.set(g.capability, g.id);
+    }
+
+    for (const cap of tools.data?.capabilities ?? []) {
+      const capItems = allItems.filter((item) => item.capability === cap.id);
+      capItems.forEach((item) => assigned.add(item.name));
+      const filtered = capItems.filter(matchesSearch);
+      if (keyword !== '' && filtered.length === 0 && !cap.label.toLowerCase().includes(keyword) && !cap.id.toLowerCase().includes(keyword)) {
+        continue;
+      }
+      hostCaps.push({ meta: cap, items: filtered, groupId: groupsByCap.get(cap.id) ?? cap.id });
+    }
+
+    const featureCards: Array<{ meta: FeatureCapabilityItem; items: ToolItem[]; groupId: string | null }> = [];
+    for (const feat of tools.data?.featureCapabilities ?? []) {
+      const featItems = allItems.filter((item) => item.capability === feat.id);
+      featItems.forEach((item) => assigned.add(item.name));
+      const filtered = featItems.filter(matchesSearch);
+      if (keyword !== '' && filtered.length === 0 && !feat.label.toLowerCase().includes(keyword) && !feat.id.toLowerCase().includes(keyword)) {
+        continue;
+      }
+      featureCards.push({ meta: feat, items: filtered, groupId: groupsByCap.get(feat.id) ?? null });
+    }
+
+    const coreItems = allItems.filter((item) => !assigned.has(item.name) && item.source === 'qqbot');
+    coreItems.forEach((item) => assigned.add(item.name));
+    const filteredCore = coreItems.filter(matchesSearch);
+
+    const externalItems = allItems.filter((item) => !assigned.has(item.name));
+    const filteredExternal = externalItems.filter(matchesSearch);
+
+    return {
+      hostCaps,
+      featureCards,
+      coreItems: filteredCore,
+      externalItems: filteredExternal,
+      byName,
+    };
+  }, [tools.data, keyword]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const renderPolicyCheckbox = (item: ToolItem) => {
+    const usingDeny = toolsDraft?.mode === 'deny';
+    const list = usingDeny ? 'deny' : 'allow';
+    const related = relatedNamesOf(item);
+    const fallback = !usingDeny && (toolsDraft?.allow.length ?? 0) === 0;
+    const inList = toolsDraft ? related.some((name) => toolsDraft[list].includes(name)) : false;
+    const visibleNow = related.some((name) => Boolean(visibleNames?.has(name)));
+    const checked = fallback ? visibleNow : inList;
+    const forceLocked = !usingDeny && item.force === true;
+    const featureLocked = !usingDeny && item.policyLocked === true;
+    const disabled = !toolsDraft || forceLocked || featureLocked;
+    const title = forceLocked
+      ? '元工具 qqbot_enable：白名单不拦它（只有黑名单能屏蔽）'
+      : featureLocked
+        ? (item.policyCode === 'feature_disabled' && item.reason
+          ? item.reason
+          : '所属业务功能未启用，请先到配置档对应分节开启' + (item.reason ? '（同时：' + item.reason + '）' : ''))
+        : fallback
+          ? '白名单为空：按能力开关放行（未登记第三方工具默认拒绝）；勾选/取消会生成白名单'
+          : item.aliasOf
+            ? '兼容别名：与 ' + item.aliasOf + ' 共享放行/屏蔽状态（写策略时只记正名）'
+            : (usingDeny ? '勾选 = 屏蔽该工具' : '勾选 = 放行该工具');
+    return (
+      <label className={'check' + (disabled && !forceLocked ? ' disabled' : '')} title={title}>
+        <input
+          type="checkbox"
+          checked={forceLocked ? true : (featureLocked ? false : checked)}
+          disabled={disabled}
+          onChange={() => toggleTool(item, list)}
+          aria-label={(usingDeny ? '屏蔽 ' : '放行 ') + item.name}
+        />
+        <span className="check-box" aria-hidden="true" />
+      </label>
+    );
+  };
+
+  const renderTierSelect = (item: ToolItem) => {
+    const override = toolsDraft?.tiers?.[item.name] ?? '';
+    const tier = effectiveTier(item, toolsDraft);
+    return (
+      <select
+        className="input select-compact"
+        value={override}
+        disabled={!toolsDraft || item.force === true}
+        aria-label={'档位 ' + item.name}
+        onChange={(event) => setTierOverride(item.name, event.target.value as '' | ToolTier)}
+      >
+        <option value="">默认（{TIER_LABEL[tier]}）</option>
+        <option value="active">常驻</option>
+        <option value="passive">按需</option>
+        <option value="cold">冷备</option>
+      </select>
+    );
+  };
+
+  const renderToolDetailRows = (items: ToolItem[]) => {
+    if (items.length === 0) return <span className="muted" style={{ fontSize: 11.5 }}>当前无匹配工具</span>;
+    return items.map((item) => {
+      const tier = effectiveTier(item, toolsDraft);
+      const hint = item.usageHint || item.description || '';
+      return (
+        <div className="cap-tool-row" key={item.name}>
+          <div className="cap-tool-main">
+            <div className="cap-tool-name">
+              <span className="mono">{item.name}</span>
+              {item.aliasOf ? <span className="tag">别名 → {item.aliasOf}</span> : null}
+              {tier === 'cold' ? <span className="tag tag-cold">冷备</span> : null}
+              {item.classified === false ? <span className="tag">未分类</span> : null}
+            </div>
+            {hint ? <span className="cap-tool-hint">{truncate(hint, 96)}</span> : null}
+          </div>
+          <StateCell item={item} />
+          {renderTierSelect(item)}
+          {renderPolicyCheckbox(item)}
+        </div>
+      );
+    });
+  };
+
   const toolColumns: Array<Column<ToolItem>> = [
     {
       key: 'name',
       title: '工具',
-      render: (item) => (
-        <div className="cell-stack">
-          <span className="cell-inline">
-            <span className="mono cell-title">{item.name}</span>
-            {item.aliasOf ? (
-              <span className="badge idle" title={'兼容别名：与 ' + item.aliasOf + ' 共享放行/屏蔽权限'}>别名 → {item.aliasOf}</span>
-            ) : null}
-            {item.classified === false ? <span className="badge warn" title="catalog 未登记档位，默认按「常驻」处理">未分类</span> : null}
-            <SourceTag source={item.source} />
-          </span>
-          {item.description ? <span className="cell-sub ellipsis" title={item.description}>{truncate(item.description, 120)}</span> : null}
-        </div>
-      ),
-    },
-    {
-      key: 'tier',
-      title: '档位',
-      width: '128px',
       render: (item) => {
-        const override = toolsDraft?.tiers?.[item.name] ?? '';
         const tier = effectiveTier(item, toolsDraft);
-        const title = override !== ''
-          ? '已覆盖为「' + (override === 'active' ? '常驻' : '按需') + '」，保存后生效'
-          : '跟随内置分档：' + (tier === 'active' ? '常驻（每次请求都发 schema）' : '按需（默认不发，触发词或 qqbot_enable 后可用）');
+        const hint = item.usageHint || item.description || '';
         return (
-          <select
-            className="input select-compact"
-            value={override}
-            disabled={!toolsDraft}
-            title={title}
-            aria-label={'档位 ' + item.name}
-            onChange={(event) => {
-              const next = event.target.value as '' | 'active' | 'passive';
-              setToolsDraft((prev) => {
-                if (!prev) return prev;
-                const tiers = { ...(prev.tiers ?? {}) };
-                if (next === '') delete tiers[item.name];
-                else tiers[item.name] = next;
-                return { ...prev, tiers };
-              });
-            }}
-          >
-            <option value="">默认（{tier === 'active' ? '常驻' : '按需'}）</option>
-            <option value="active">常驻</option>
-            <option value="passive">按需</option>
-          </select>
+          <div className="cell-stack">
+            <span className="mono cell-title">
+              {item.name}
+              {item.aliasOf ? <span className="tag" style={{ marginLeft: 6 }}>别名 → {item.aliasOf}</span> : null}
+              {tier === 'cold' ? <span className="tag tag-cold" style={{ marginLeft: 6 }}>冷备</span> : null}
+              {item.classified === false ? <span className="tag" style={{ marginLeft: 6 }}>未分类</span> : null}
+            </span>
+            {hint ? <span className="cell-sub ellipsis" title={hint}>{truncate(hint, 110)}</span> : null}
+          </div>
         );
       },
     },
     {
+      key: 'source',
+      title: '来源',
+      width: '96px',
+      render: (item) => <SourceTag source={item.source || 'host'} />,
+    },
+    {
+      key: 'tier',
+      title: '档位',
+      width: '132px',
+      render: (item) => renderTierSelect(item),
+    },
+    {
       key: 'state',
       title: '装配状态',
-      width: '128px',
+      width: '132px',
       render: (item) => <StateCell item={item} />,
     },
     {
@@ -467,45 +629,7 @@ export function ToolsPage() {
       title: toolsDraft?.mode === 'deny' ? '屏蔽' : '放行',
       width: '74px',
       align: 'center',
-      render: (item) => {
-        const usingDeny = toolsDraft?.mode === 'deny';
-        const list = usingDeny ? 'deny' : 'allow';
-        const related = relatedNamesOf(item);
-        const fallback = !usingDeny && (toolsDraft?.allow.length ?? 0) === 0;
-        // 别名与正名共享权限：只要 related 里任一名字在列表内就算放行，
-        // 否则会出现「每轮发送（因为正名放行了）却显示未放行」的假矛盾。
-        const inList = toolsDraft ? related.some((name) => toolsDraft[list].includes(name)) : false;
-        const visibleNow = related.some((name) => Boolean(visibleNames?.has(name)));
-        const checked = fallback ? visibleNow : inList;
-        // 元工具 force 注册：白名单拦不住它，只有黑名单能屏蔽 → 显示为「已放行（锁定）」
-        const forceLocked = !usingDeny && item.force === true;
-        // 业务功能总闸关闭：白名单不可越权复活 → 在白名单模式下锁定为不可勾选
-        const featureLocked = !usingDeny && item.policyLocked === true;
-        const disabled = !toolsDraft || forceLocked || featureLocked;
-        const title = forceLocked
-          ? '元工具 qqbot_enable：白名单不拦它（只有黑名单能屏蔽）'
-          : featureLocked
-            ? (item.policyCode === 'feature_disabled' && item.reason
-              ? item.reason
-              : '所属业务功能未启用，请先到配置档对应分节开启' + (item.reason ? '（同时：' + item.reason + '）' : ''))
-            : fallback
-              ? '白名单为空：当前按能力开关放行（未登记第三方工具默认拒绝）；勾选/取消会生成白名单'
-              : item.aliasOf
-                ? '兼容别名：与 ' + item.aliasOf + ' 共享放行/屏蔽状态（写策略时只记正名）'
-                : (usingDeny ? '勾选 = 屏蔽该工具' : '勾选 = 放行该工具');
-        return (
-          <label className={'check' + (disabled && !forceLocked ? ' disabled' : '')} title={title}>
-            <input
-              type="checkbox"
-              checked={forceLocked ? true : (featureLocked ? false : checked)}
-              disabled={disabled}
-              onChange={() => toggleTool(item, list)}
-              aria-label={(usingDeny ? '屏蔽 ' : '放行 ') + item.name + (item.aliasOf ? '（别名，跟 ' + item.aliasOf + ' 同步）' : '')}
-            />
-            <span className="check-box" aria-hidden="true" />
-          </label>
-        );
-      },
+      render: (item) => renderPolicyCheckbox(item),
     },
   ];
 
@@ -523,18 +647,16 @@ export function ToolsPage() {
     {
       key: 'source',
       title: '来源',
-      width: '96px',
+      width: '120px',
       render: (item) => <SourceTag source={item.source || 'skill'} />,
     },
     {
       key: 'allow',
       title: '允许',
-      width: '74px',
+      width: '80px',
       align: 'center',
       render: (item) => {
-        if (skillsDraft?.mode !== 'allow') return <span className="muted">全部</span>;
-        const fallback = (skillsDraft?.allow.length ?? 0) === 0;
-        const checked = fallback ? true : skillsDraft.allow.includes(item.name);
+        const checked = skillsDraft?.mode === 'all' || skillAllowFallback ? true : Boolean(skillsDraft?.allow.includes(item.name));
         return (
           <label className="check">
             <input
@@ -551,111 +673,347 @@ export function ToolsPage() {
     },
   ];
 
-  const toolsBody = () => {
+  const wsEnabled = Boolean(toolsDraft?.capabilities?.workspace_read || toolsDraft?.capabilities?.workspace_write);
+  const wsGuard = toolsDraft?.workspace ?? tools.data?.workspaceGuard ?? { scope: 'session' as WorkspaceScope, allowedPaths: [] };
+
+  const cardsBody = () => {
     if (tools.loading && !tools.data) {
-      return <div className="panel-pad"><span className="skeleton skeleton-block" /></div>;
-    }
-    if (tools.error?.unimplemented) {
-      return (
-        <div className="panel-pad">
-          <EmptyState
-            tone="pending"
-            title="工具发现尚未装配"
-            description="宿主工具发现与控制台装配完成后，这里会列出全部工具、来源与当前可见性。"
-            endpoint="GET /api/tools?profile=…"
-          />
-        </div>
-      );
+      return <div className="panel"><div className="panel-pad"><span className="skeleton skeleton-block" /></div></div>;
     }
     if (tools.error) {
-      return <div className="panel-pad"><ErrorNote error={tools.error} onRetry={tools.reload} /></div>;
+      return <div className="panel"><div className="panel-pad"><ErrorNote error={tools.error} onRetry={tools.reload} /></div></div>;
     }
     if (!toolsDraft || !tools.data) {
-      return <div className="panel-pad"><span className="skeleton skeleton-block" /></div>;
+      return <div className="panel"><div className="panel-pad"><span className="skeleton skeleton-block" /></div></div>;
     }
+
     return (
-      <DataTable
-        columns={toolColumns}
-        rows={toolRows}
-        rowKey={(item) => item.name}
-        loading={tools.loading}
-        empty={(
-          <EmptyState
-            compact
-            tone="pending"
-            title={keyword || toolFilter !== 'all' ? '没有匹配的工具' : '宿主尚未装配工具发现服务'}
-            description={keyword || toolFilter !== 'all'
-              ? '换个关键词或切回「全部」试试。'
-              : '当前可能是开发模式（deps.toolsDiscover 未装配）或宿主还没注册工具；装配后这里会列出全部工具。'}
-            endpoint="GET /api/tools?profile=…"
-          />
-        )}
-        footer={(
-          <div className="table-foot-inner">
-            <span className="muted">
-              {toolsDraft.mode === 'allow'
-                ? (toolAllowFallback ? '白名单为空 → 按能力开关放行' : '白名单放行 ' + toolsDraft.allow.length + ' 项')
-                : '黑名单屏蔽 ' + toolsDraft.deny.length + ' 项'}
-              {' · '}常驻 {tierCounts.active} / 按需 {tierCounts.passive}
-              {tierCounts.unclassified > 0 ? '（未分类 ' + tierCounts.unclassified + '，按常驻处理）' : ''}
-            </span>
-            <span className="muted">
-              每轮发送 {summary?.declared ?? '—'} · 待唤醒 {summary?.indexed ?? '—'} · 不可用 {summary?.disabled ?? '—'}
-            </span>
+      <>
+        {/* 区块 A：宿主/外部能力开关 */}
+        <section className="cap-section">
+          <div className="cap-section-head">
+            <h2 className="cap-section-title">宿主与外部能力</h2>
+            <span className="cap-section-sub">直接拨动开关并点击顶部「保存策略」，无需去设置页手写 JSON</span>
           </div>
-        )}
-      />
+          <div className="cap-grid">
+            {groupedSections.hostCaps.map(({ meta, items, groupId }) => {
+              const enabled = toolsDraft.capabilities?.[meta.id] ?? meta.enabled;
+              const cardKey = 'host:' + meta.id;
+              const isOpen = Boolean(expandedCards[cardKey]) || keyword !== '';
+              const groupOverride = groupId ? (toolsDraft.tiers?.[groupId] ?? '') : '';
+              return (
+                <div className={'cap-card' + (enabled ? '' : ' is-off')} key={meta.id}>
+                  <div className="cap-card-head">
+                    <div className="cap-card-info">
+                      <div className="cap-card-title-row">
+                        <span className="cap-card-title">{meta.label}</span>
+                        <span className="tag mono tool-group-id">{meta.id}</span>
+                        {riskBadge(meta.risk)}
+                      </div>
+                      <span className="cap-card-desc">{meta.desc}</span>
+                    </div>
+                    <div className="cap-card-controls">
+                      <label className="cap-switch" title={enabled ? '点击关闭该能力' : '点击开启该能力'}>
+                        <input
+                          type="checkbox"
+                          checked={enabled}
+                          onChange={(event) => toggleHostCap(meta.id, event.target.checked)}
+                          aria-label={'能力开关 ' + meta.label}
+                        />
+                        <span className="cap-switch-track" />
+                      </label>
+                    </div>
+                  </div>
+                  <div className="cap-card-meta">
+                    <div className="cap-card-pills">
+                      {items.map((item) => {
+                        const t = effectiveTier(item, toolsDraft);
+                        return (
+                          <span
+                            key={item.name}
+                            className={'tag mono' + (t === 'cold' ? ' tag-cold' : t === 'passive' ? ' tag-passive' : '')}
+                            title={TIER_LABEL[t] + (item.usageHint ? ' · ' + item.usageHint : '')}
+                          >
+                            {item.name}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="cap-card-footer">
+                    {groupId ? (
+                      <select
+                        className="input select-compact"
+                        value={groupOverride}
+                        disabled={!toolsDraft}
+                        aria-label={'组档位 ' + groupId}
+                        onChange={(event) => setTierOverride(groupId, event.target.value as '' | ToolTier)}
+                      >
+                        <option value="">组档位：跟随默认</option>
+                        <option value="active">整组常驻</option>
+                        <option value="passive">整组按需</option>
+                        <option value="cold">整组冷备</option>
+                      </select>
+                    ) : <span />}
+                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => toggleExpand(cardKey)}>
+                      {isOpen ? '收起明细' : '展开明细（' + items.length + '）'}
+                    </button>
+                  </div>
+                  {isOpen ? <div className="cap-card-detail">{renderToolDetailRows(items)}</div> : null}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* 工作区路径围栏：开启只读或写入时展示 */}
+          {wsEnabled ? (
+            <div className="ws-guard-card">
+              <div className="ws-guard-head">
+                <div>
+                  <strong style={{ fontSize: 12.5 }}>工作区路径围栏（防越界读/写宿主机文件）</strong>
+                  <div className="cap-card-desc">限制 read / write / edit / glob / grep / apply_patch 可访问的目录边界；开放群聊务必保持「仅当前会话工作区」。</div>
+                </div>
+                <div className="segmented" role="group" aria-label="工作区路径范围">
+                  {([
+                    ['session', '仅当前会话工作区'],
+                    ['paths', '会话 + 指定目录'],
+                    ['unrestricted', '不限路径（私聊运维）'],
+                  ] as Array<[WorkspaceScope, string]>).map(([scopeId, label]) => (
+                    <button
+                      key={scopeId}
+                      type="button"
+                      className={'seg-btn' + (wsGuard.scope === scopeId ? ' active' : '')}
+                      onClick={() => setWorkspaceScope(scopeId)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {wsGuard.scope === 'paths' ? (
+                <>
+                  <div className="ws-paths-row">
+                    {wsGuard.allowedPaths.length === 0 ? (
+                      <span className="muted" style={{ fontSize: 11.5 }}>暂未添加额外目录（当前仅限会话工作区）</span>
+                    ) : wsGuard.allowedPaths.map((dir) => (
+                      <span className="ws-path-chip" key={dir}>
+                        <span>{dir}</span>
+                        <button type="button" onClick={() => removeWorkspacePath(dir)} aria-label={'移除目录 ' + dir}>×</button>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="ws-path-add">
+                    <input
+                      className="input"
+                      placeholder="输入允许访问的目录路径，如 /home/qiqi/docs 或 ~/notes"
+                      value={pathInput}
+                      onChange={(event) => setPathInput(event.target.value)}
+                      onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addWorkspacePath(); } }}
+                    />
+                    <button type="button" className="btn btn-sm btn-ghost" onClick={addWorkspacePath}>添加目录</button>
+                  </div>
+                </>
+              ) : null}
+            </div>
+          ) : null}
+        </section>
+
+        {/* 区块 B：QQ 核心与业务功能工具 */}
+        <section className="cap-section">
+          <div className="cap-section-head">
+            <h2 className="cap-section-title">QQ 基础与业务功能工具</h2>
+            <span className="cap-section-sub">业务工具受各自功能总闸单源控制，关闭总闸后白名单不可越权放行</span>
+          </div>
+          <div className="cap-grid">
+            {groupedSections.coreItems.length > 0 ? (
+              <div className="cap-card">
+                <div className="cap-card-head">
+                  <div className="cap-card-info">
+                    <div className="cap-card-title-row">
+                      <span className="cap-card-title">QQ 基础发送与元工具</span>
+                      <span className="badge ok">始终可用</span>
+                    </div>
+                    <span className="cap-card-desc">发图/发文件、引用回复、卡片与按需装载入口（与表情包功能解绑）</span>
+                  </div>
+                </div>
+                <div className="cap-card-meta">
+                  <div className="cap-card-pills">
+                    {groupedSections.coreItems.map((item) => (
+                      <span className={'tag mono' + (effectiveTier(item, toolsDraft) === 'passive' ? ' tag-passive' : '')} key={item.name}>
+                        {item.name}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <div className="cap-card-footer">
+                  <span className="muted" style={{ fontSize: 11 }}>{groupedSections.coreItems.length} 个工具</span>
+                  <button type="button" className="btn btn-sm btn-ghost" onClick={() => toggleExpand('qq:core')}>
+                    {expandedCards['qq:core'] || keyword !== '' ? '收起明细' : '展开明细'}
+                  </button>
+                </div>
+                {expandedCards['qq:core'] || keyword !== '' ? (
+                  <div className="cap-card-detail">{renderToolDetailRows(groupedSections.coreItems)}</div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {groupedSections.featureCards.map(({ meta, items }) => {
+              const cardKey = 'feat:' + meta.id;
+              const isOpen = Boolean(expandedCards[cardKey]) || keyword !== '';
+              return (
+                <div className={'cap-card' + (meta.enabled ? '' : ' is-off')} key={meta.id}>
+                  <div className="cap-card-head">
+                    <div className="cap-card-info">
+                      <div className="cap-card-title-row">
+                        <span className="cap-card-title">{meta.label}</span>
+                        <span className={'badge ' + (meta.enabled ? 'ok' : 'danger')}>
+                          {meta.enabled ? '总闸已开启' : '功能未启用'}
+                        </span>
+                      </div>
+                      <span className="cap-card-desc">由配置档「{meta.label}」功能总开关控制</span>
+                    </div>
+                    <div className="cap-card-controls">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => navigate('/settings')}
+                        title={'前往配置档修改「' + meta.label + '」总开关'}
+                      >
+                        去设置 →
+                      </button>
+                    </div>
+                  </div>
+                  <div className="cap-card-meta">
+                    <div className="cap-card-pills">
+                      {items.map((item) => (
+                        <span className={'tag mono' + (effectiveTier(item, toolsDraft) === 'passive' ? ' tag-passive' : '')} key={item.name}>
+                          {item.name}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="cap-card-footer">
+                    <span className="muted" style={{ fontSize: 11 }}>{items.length} 个工具</span>
+                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => toggleExpand(cardKey)}>
+                      {isOpen ? '收起明细' : '展开明细'}
+                    </button>
+                  </div>
+                  {isOpen ? <div className="cap-card-detail">{renderToolDetailRows(items)}</div> : null}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 区块 C：外部 / MCP 工具（默认拒绝） */}
+        {groupedSections.externalItems.length > 0 ? (
+          <section className="cap-section">
+            <div className="cap-section-head">
+              <h2 className="cap-section-title">外部插件与 MCP 工具（{groupedSections.externalItems.length}）</h2>
+              <span className="cap-section-sub">默认拒绝：新安装的第三方/MCP 工具不会自动进入 QQ 会话，需在此勾选放行</span>
+            </div>
+            <div className="cap-card">
+              <div className="cap-card-detail">{renderToolDetailRows(groupedSections.externalItems)}</div>
+            </div>
+          </section>
+        ) : null}
+
+        {/* 底部折叠：发现层默认隐藏的宿主 Web/IDE 专属工具 */}
+        {hiddenHostTools.length > 0 ? (
+          <details className="host-hidden-drawer">
+            <summary>
+              <span>已自动隐藏 {hiddenHostTools.length} 个宿主 Web/IDE 专属工具（QQ 聊天无交互面，执行层默认拒绝）</span>
+              <span className="muted">展开查看 ▾</span>
+            </summary>
+            <div className="host-hidden-list">
+              {hiddenHostTools.map((item) => (
+                <div className="host-hidden-item" key={item.name}>
+                  <div>
+                    <span className="mono">{item.name}</span>
+                    {item.description ? <span className="muted" style={{ marginLeft: 8 }}>{truncate(item.description, 80)}</span> : null}
+                  </div>
+                  <span className="badge idle">Web 专属 · 已屏蔽</span>
+                </div>
+              ))}
+            </div>
+          </details>
+        ) : null}
+      </>
     );
   };
 
-  const groupsBody = () => {
-    if (groupCards.length === 0) {
-      return (
-        <div className="panel-pad">
-          <EmptyState compact title="没有能力组" description="后端未返回分组信息（旧版本控制台或工具发现未装配）。" />
-        </div>
-      );
+  const listBody = () => {
+    if (tools.loading && !tools.data) {
+      return <div className="panel"><div className="panel-pad"><span className="skeleton skeleton-block" /></div></div>;
+    }
+    if (tools.error) {
+      return <div className="panel"><div className="panel-pad"><ErrorNote error={tools.error} onRetry={tools.reload} /></div></div>;
+    }
+    if (!toolsDraft || !tools.data) {
+      return <div className="panel"><div className="panel-pad"><span className="skeleton skeleton-block" /></div></div>;
     }
     return (
-      <div className="tool-groups">
-        {groupCards.map((group) => (
-          <div className={'tool-group' + (group.available ? '' : ' is-unavailable')} key={group.id}>
-            <div className="tool-group-head">
-              <span className="tool-group-title">{group.label}</span>
-              <span className="tag mono tool-group-id">{group.id}</span>
-              {group.available ? null : <span className="badge danger">能力关闭</span>}
-            </div>
-            <div className="tool-group-tools">
-              {group.items.length === 0 ? (
-                <span className="muted">组内工具当前不可用</span>
-              ) : group.items.map((item) => (
-                <span
-                  key={item.name}
-                  className={'tag mono' + (effectiveTier(item, toolsDraft) === 'passive' ? ' tag-passive' : '')}
-                  title={effectiveTier(item, toolsDraft) === 'passive' ? '按需（默认不发 schema）' : '常驻（每轮发送）'}
+      <section className="panel">
+        <div className="panel-body flush">
+          <div className="panel-tools-row">
+            <div className="segmented" role="group" aria-label="按状态筛选">
+              {([
+                ['all', '全部', tierCounts.total],
+                ['declared', '每轮发送', summary?.declared ?? 0],
+                ['indexed', '待唤醒', summary?.indexed ?? 0],
+                ['cold', '冷备', tierCounts.cold],
+                ['disabled', '不可用', summary?.disabled ?? 0],
+              ] as Array<[ToolFilter, string, number]>).map(([id, label, count]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={'seg-btn' + (toolFilter === id ? ' active' : '')}
+                  onClick={() => setToolFilter(id)}
                 >
-                  {item.name}
-                </span>
+                  {label} {count}
+                </button>
               ))}
-            </div>
-            <div className="tool-group-desc">默认：{group.defaultTier} · 组级覆盖对整组生效（单个工具可在列表里单独改）</div>
-            <div className="tool-group-actions">
-              <select
-                className="input select-compact"
-                value={group.override}
-                disabled={!toolsDraft}
-                aria-label={'组档位 ' + group.id}
-                onChange={(event) => setGroupTier(group.id, event.target.value as '' | 'active' | 'passive')}
-              >
-                <option value="">跟随默认（{group.defaultTier}）</option>
-                <option value="active">整组常驻</option>
-                <option value="passive">整组按需</option>
-              </select>
-              <span className="muted">{group.items.length} 个工具</span>
+              {tierCounts.unclassified > 0 ? (
+                <button
+                  type="button"
+                  className={'seg-btn' + (toolFilter === 'unclassified' ? ' active' : '')}
+                  onClick={() => setToolFilter('unclassified')}
+                >
+                  未分类 {tierCounts.unclassified}
+                </button>
+              ) : null}
             </div>
           </div>
-        ))}
-      </div>
+          <DataTable
+            columns={toolColumns}
+            rows={toolRows}
+            rowKey={(item) => item.name}
+            loading={tools.loading}
+            empty={(
+              <EmptyState
+                compact
+                tone="pending"
+                title={keyword || toolFilter !== 'all' ? '没有匹配的工具' : '宿主尚未装配工具发现服务'}
+                description={keyword || toolFilter !== 'all' ? '换个关键词或切回「全部」试试。' : '装配后这里会列出全部 QQ 工具。'}
+                endpoint="GET /api/tools?profile=…"
+              />
+            )}
+            footer={(
+              <div className="table-foot-inner">
+                <span className="muted">
+                  {toolsDraft.mode === 'allow'
+                    ? (toolAllowFallback ? '白名单为空 → 按能力开关放行' : '白名单放行 ' + toolsDraft.allow.length + ' 项')
+                    : '黑名单屏蔽 ' + toolsDraft.deny.length + ' 项'}
+                  {' · '}常驻 {tierCounts.active} / 按需 {tierCounts.passive} / 冷备 {tierCounts.cold}
+                </span>
+                <span className="muted">
+                  每轮发送 {summary?.declared ?? '—'} · 待唤醒 {summary?.indexed ?? '—'} · 不可用 {summary?.disabled ?? '—'}
+                </span>
+              </div>
+            )}
+          />
+        </div>
+      </section>
     );
   };
 
@@ -689,48 +1047,43 @@ export function ToolsPage() {
     <div className="page">
       <PageHeader
         title="工具与技能"
-        description="档位决定要不要每轮发给模型；白名单决定准不准用。默认拒绝：新装插件不会自动进入 QQ 会话。"
+        description="按能力卡片管理宿主开关、工作区路径围栏与三档声明策略；默认拒绝未登记外部工具与宿主 Web 专属工具。"
         actions={(
-          <label className="toolbar-field">
-            <span className="toolbar-label">策略作用域</span>
-            <select className="input select-compact" value={profileId} onChange={(event) => setProfileId(event.target.value)}>
-              {profiles.map((profile) => (
-                <option key={profile.id} value={profile.id}>
-                  {profile.name}{profile.isDefault ? '（默认）' : ''}
-                </option>
-              ))}
-            </select>
-          </label>
+          tools.data?.preset ? (
+            <span className="mono tag tool-preset" title="装配期由 agent preset 决定常驻工具集">
+              preset: {tools.data.preset.id}
+            </span>
+          ) : null
         )}
       />
 
       <div className="tool-stats">
         <button
           type="button"
-          className={'tool-stat' + (tab === 'tools' && toolFilter === 'declared' ? ' active' : '')}
-          onClick={() => { setTab('tools'); setToolFilter('declared'); setOnlyBroken(false); }}
+          className={'tool-stat' + (tab === 'tools' && toolView === 'list' && toolFilter === 'declared' ? ' active' : '')}
+          onClick={() => { setTab('tools'); setToolView('list'); setToolFilter('declared'); }}
         >
           <span className="tool-stat-value">{summary?.declared ?? '—'}</span>
           <span className="tool-stat-label">每轮发送</span>
-          <span className="tool-stat-hint">常驻档：每次请求都带 schema，占 token</span>
+          <span className="tool-stat-hint">常驻档：每次请求都带完整 schema</span>
         </button>
         <button
           type="button"
-          className={'tool-stat' + (tab === 'tools' && toolFilter === 'indexed' ? ' active' : '')}
-          onClick={() => { setTab('tools'); setToolFilter('indexed'); setOnlyBroken(false); }}
+          className={'tool-stat' + (tab === 'tools' && toolView === 'list' && toolFilter === 'indexed' ? ' active' : '')}
+          onClick={() => { setTab('tools'); setToolView('list'); setToolFilter('indexed'); }}
         >
           <span className="tool-stat-value">{summary?.indexed ?? '—'}</span>
-          <span className="tool-stat-label">待唤醒</span>
-          <span className="tool-stat-hint">不动 schema；触发词 / qqbot_enable 后可用</span>
+          <span className="tool-stat-label">待唤醒{summary?.cold ? '（含冷备 ' + summary.cold + '）' : ''}</span>
+          <span className="tool-stat-hint">默认零 schema；触发词或点名后可用</span>
         </button>
         <button
           type="button"
-          className={'tool-stat' + (tab === 'tools' && toolFilter === 'disabled' ? ' active' : '')}
-          onClick={() => { setTab('tools'); setToolFilter('disabled'); setOnlyBroken(false); }}
+          className={'tool-stat' + (tab === 'tools' && toolView === 'list' && toolFilter === 'disabled' ? ' active' : '')}
+          onClick={() => { setTab('tools'); setToolView('list'); setToolFilter('disabled'); }}
         >
           <span className="tool-stat-value">{summary?.disabled ?? '—'}</span>
           <span className="tool-stat-label">不可用</span>
-          <span className="tool-stat-hint">能力关闭 / 未放行 / 插件未装载</span>
+          <span className="tool-stat-hint">功能关闭 / 能力关闭 / 默认拒绝</span>
         </button>
         <button
           type="button"
@@ -739,14 +1092,14 @@ export function ToolsPage() {
         >
           <span className="tool-stat-value">{skills.data?.items.length ?? '—'}</span>
           <span className="tool-stat-label">技能</span>
-          <span className="tool-stat-hint">模型可按需 skill 加载</span>
+          <span className="tool-stat-hint">模型可按需通过 skill 加载</span>
         </button>
       </div>
 
       <Tabs
         items={[
-          { id: 'tools', label: '工具', count: tools.data?.items.length },
-          { id: 'skills', label: '技能', count: skills.data?.items.length },
+          { id: 'tools', label: '工具管理', count: tools.data?.items.length },
+          { id: 'skills', label: '技能目录', count: skills.data?.items.length },
           { id: 'sessions', label: '会话诊断', count: sessions.data?.count },
         ]}
         value={tab}
@@ -758,16 +1111,39 @@ export function ToolsPage() {
       />
 
       {tab === 'tools' ? (
-        <section className="panel">
-          <header className="panel-head">
-            <div>
-              <h2 className="panel-title">
-                工具清单
-                {tools.data?.preset ? <span className="mono tag tool-preset" title="装配期由 agent preset 决定常驻工具集">{tools.data.preset.id}</span> : null}
-              </h2>
-              <p className="panel-desc">改动点「保存策略」后生效；装配在会话创建时决定，改完请发 /new 或重启该 bot。</p>
+        <>
+          {/* 吸顶策略操作栏：长页面滚到底部也始终可见保存按钮 */}
+          <div className={'tools-sticky-bar' + (toolsDirty ? ' is-dirty' : '')}>
+            <div className="tools-sticky-left">
+              <select
+                className="input select-compact"
+                value={profileId}
+                aria-label="策略作用域配置档"
+                onChange={(event) => setProfileId(event.target.value)}
+              >
+                {profiles.map((profile) => (
+                  <option key={profile.id} value={profile.id}>
+                    {profile.name}{profile.isDefault ? '（默认）' : ''}
+                  </option>
+                ))}
+              </select>
+              <div className="segmented" role="group" aria-label="视图切换">
+                <button type="button" className={'seg-btn' + (toolView === 'cards' ? ' active' : '')} onClick={() => setToolView('cards')}>分组卡片</button>
+                <button type="button" className={'seg-btn' + (toolView === 'list' ? ' active' : '')} onClick={() => setToolView('list')}>平铺列表</button>
+              </div>
+              <label className="toolbar-search">
+                <span className="search-icon" aria-hidden="true">⌕</span>
+                <input
+                  className="input search-input"
+                  data-search-input
+                  placeholder="搜索工具名或说明"
+                  value={filter}
+                  onChange={(event) => setFilter(event.target.value)}
+                />
+              </label>
             </div>
-            <div className="panel-tools">
+
+            <div className="tools-sticky-right">
               <div className="segmented" role="group" aria-label="策略模式">
                 <button
                   type="button"
@@ -788,120 +1164,75 @@ export function ToolsPage() {
                   黑名单
                 </button>
               </div>
-              <button type="button" className="btn btn-sm btn-ghost" disabled={!toolsDraft} onClick={() => bulkTools('allow-all')}>
-                {toolsDraft?.mode === 'deny' ? '清空屏蔽' : '全部放行'}
-              </button>
-              <button type="button" className="btn btn-sm btn-ghost" disabled={!toolsDraft} onClick={() => bulkTools('clear')}>清空列表</button>
+
+              <div className="tools-more-wrap" ref={moreRef}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => setMoreOpen((prev) => !prev)}
+                  aria-expanded={moreOpen}
+                >
+                  更多操作 ▾
+                </button>
+                {moreOpen ? (
+                  <div className="tools-more-menu" role="menu">
+                    <button type="button" className="tools-more-item" disabled={!toolsDraft} onClick={() => bulkTools('allow-all')}>
+                      <span>{toolsDraft?.mode === 'deny' ? '清空黑名单' : '全部放行'}</span>
+                    </button>
+                    <button type="button" className="tools-more-item" disabled={!toolsDraft} onClick={() => bulkTools('clear')}>
+                      <span>清空自定义名单</span>
+                    </button>
+                    <div className="tools-more-sep" />
+                    <button type="button" className="tools-more-item" disabled={discovering} onClick={() => void rediscover()}>
+                      <span>{discovering ? '刷新发现中…' : '刷新工具发现'}</span>
+                    </button>
+                    <button type="button" className="tools-more-item" disabled={cleaningTools || !profileId} onClick={() => void cleanupStale()}>
+                      <span>{cleaningTools ? '清理中…' : '清理失效条目'}</span>
+                      {stalePolicy.length > 0 ? <span className="badge warn">{stalePolicy.length}</span> : null}
+                    </button>
+                    <button type="button" className="tools-more-item" disabled={healingTools} onClick={() => void healTools()}>
+                      <span>{healingTools ? '重挂中…' : '重新挂载会话工具'}</span>
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+
+              {toolsDirty ? (
+                <>
+                  <span className="dirty-flag">未保存</span>
+                  <button type="button" className="btn btn-sm btn-ghost" disabled={savingTools} onClick={resetToolsDraft}>放弃</button>
+                </>
+              ) : null}
               <button type="button" className="btn btn-sm btn-primary" disabled={!toolsDirty || savingTools} onClick={() => void saveTools()}>
                 {savingTools ? '保存中…' : toolsDirty ? '保存策略' : '已保存'}
               </button>
             </div>
-          </header>
-
-          <div className="panel-body flush">
-            <div className="panel-tools-row">
-              <label className="toolbar-search">
-                <span className="search-icon" aria-hidden="true">⌕</span>
-                <input
-                  className="input search-input"
-                  data-search-input
-                  placeholder="按名称 / 来源 / 说明过滤"
-                  value={filter}
-                  onChange={(event) => setFilter(event.target.value)}
-                />
-              </label>
-              <div className="segmented" role="group" aria-label="按状态筛选">
-                {([['all', '全部', tierCounts.total], ['declared', '每轮发送', summary?.declared ?? 0], ['indexed', '待唤醒', summary?.indexed ?? 0], ['disabled', '不可用', summary?.disabled ?? 0]] as Array<[ToolFilter, string, number]>).map(([id, label, count]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className={'seg-btn' + (toolFilter === id ? ' active' : '')}
-                    onClick={() => { setToolFilter(id); setOnlyBroken(false); }}
-                  >
-                    {label} {count}
-                  </button>
-                ))}
-                {tierCounts.unclassified > 0 ? (
-                  <button
-                    type="button"
-                    className={'seg-btn' + (toolFilter === 'unclassified' ? ' active' : '')}
-                    onClick={() => { setToolFilter('unclassified'); setOnlyBroken(false); }}
-                  >
-                    未分类 {tierCounts.unclassified}
-                  </button>
-                ) : null}
-              </div>
-              <div className="segmented" role="group" aria-label="视图">
-                <button type="button" className={'seg-btn' + (toolView === 'list' ? ' active' : '')} onClick={() => setToolView('list')}>列表</button>
-                <button type="button" className={'seg-btn' + (toolView === 'groups' ? ' active' : '')} onClick={() => setToolView('groups')}>按能力组 {groupCards.length}</button>
-              </div>
-              {toolsDirty ? <span className="dirty-flag">未保存</span> : null}
-              <span className="toolbar-divider" aria-hidden="true" />
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                disabled={discovering}
-                title="重新扫描工具/技能清单，并对比上次发现结果：报告新增、消失（已失效）的工具"
-                onClick={() => void rediscover()}
-              >
-                {discovering ? '发现中…' : '刷新发现'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                disabled={cleaningTools || !profileId}
-                title="把策略里指向「当前环境已不存在」的工具/分组条目删掉并立即保存（失效工具）"
-                onClick={() => void cleanupStale()}
-              >
-                {cleaningTools ? '清理中…' : '清理失效' + (stalePolicy.length > 0 ? ' ' + stalePolicy.length : '')}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                disabled={healingTools}
-                title="把 qqbot_*/memory_* 等插件工具重新挂到当前会话（修复重启后「这轮没挂工具」）"
-                onClick={() => void healTools()}
-              >
-                {healingTools ? '重挂中…' : '重新挂载'}
-              </button>
-            </div>
-
-            {discoveryNote !== '' ? (
-              <div className="panel-pad">
-                <div className="note note-pending">
-                  <span className="note-title">刷新发现</span>
-                  <span className="note-text">{discoveryNote}</span>
-                </div>
-              </div>
-            ) : null}
-
-            {stalePolicy.length > 0 ? (
-              <div className="panel-pad">
-                <div className="note note-pending">
-                  <span className="note-title">策略里有 {stalePolicy.length} 个失效条目</span>
-                  <span className="note-text">
-                    这些名字在发现清单里已经不存在（插件卸载 / 改名 / 工具被移除）：
-                    {stalePolicy.slice(0, 10).map((entry) => entry.name + '（' + entry.where + '）').join('、')}
-                    {stalePolicy.length > 10 ? '…' : ''}
-                  </span>
-                  <button type="button" className="btn btn-sm" disabled={cleaningTools} onClick={() => void cleanupStale()}>
-                    {cleaningTools ? '清理中…' : '清理并保存'}
-                  </button>
-                </div>
-              </div>
-            ) : null}
-
-            <div className="tool-legend">
-              <span><span className="badge ok">每轮发送</span> 常驻档：每次请求都带完整 schema，占提示词 token</span>
-              <span><span className="badge warn">待唤醒</span> 按需档：默认不发；触发词或 qqbot_enable 后本会话可用</span>
-              <span><span className="badge danger">不可用</span> 能力关闭 / 未在白名单 / 插件未装载（行内写原因）</span>
-              <span className="muted">「档位」决定发不发，「放行」决定准不准用，两者独立；这是按策略推算，会话实际激活看「会话诊断」</span>
-            </div>
-
-            {toolView === 'groups' ? groupsBody() : toolsBody()}
           </div>
+
+          {discoveryNote !== '' ? (
+            <div className="note note-pending">
+              <span className="note-title">刷新发现</span>
+              <span className="note-text">{discoveryNote}</span>
+            </div>
+          ) : null}
+
+          {stalePolicy.length > 0 ? (
+            <div className="note note-pending">
+              <span className="note-title">策略里有 {stalePolicy.length} 个失效条目</span>
+              <span className="note-text">
+                这些名字在当前环境已不存在：
+                {stalePolicy.slice(0, 10).map((entry) => entry.name + '（' + entry.where + '）').join('、')}
+                {stalePolicy.length > 10 ? '…' : ''}
+              </span>
+              <button type="button" className="btn btn-sm" disabled={cleaningTools} onClick={() => void cleanupStale()}>
+                {cleaningTools ? '清理中…' : '一键清理'}
+              </button>
+            </div>
+          ) : null}
+
+          {toolView === 'cards' ? cardsBody() : listBody()}
           {tools.data?.note ? <p className="panel-note">{tools.data.note}</p> : null}
-        </section>
+        </>
       ) : tab === 'skills' ? (
         <section className="panel">
           <header className="panel-head">
@@ -965,12 +1296,7 @@ export function ToolsPage() {
                         ? ''
                         : (skillAllowFallback
                           ? ' · 白名单为空 → 全部技能可用'
-                          : ' · 允许 ' + (skillsDraft?.allow.length ?? 0) + ' 个'
-                            + (() => {
-                              const items = new Set((skills.data?.items ?? []).map((item) => item.name));
-                              const invalid = (skillsDraft?.allow ?? []).filter((name) => !items.has(name));
-                              return invalid.length > 0 ? '（' + invalid.length + ' 个无效条目）' : '';
-                            })())}
+                          : ' · 允许 ' + (skillsDraft?.allow.length ?? 0) + ' 个')}
                       {' · '}清单 {skills.data?.items.length ?? 0} 项
                     </span>
                   </div>

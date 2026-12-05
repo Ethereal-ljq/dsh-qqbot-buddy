@@ -33,28 +33,43 @@ test('qqbot_enable：按能力组点亮，并刷新宿主工具限制', async ()
   assert.equal(handle.refreshed, 1);
   assert.deepEqual(activationOf(runtime, 'group:1').groups, ['imagegen']);
   assert.match(out.message, /下一步可直接调用/);
-  // 用法卡：给出准确参数，避免下个 step 靠猜参数再失败一次
+  // 用法卡：imagegen 拆细后只包含 generate_image，不附带 edit_image
   assert.match(out.message, /generate_image\(prompt\)/);
-  assert.match(out.message, /edit_image\(prompt, source_path\?\)/);
+  assert.doesNotMatch(out.message, /edit_image\(/);
   const rendered = tool.output.render({}, out);
   assert.equal(rendered[0].type, 'text');
   assert.match(rendered[0].text, /已开启：/);
 });
 
-test('qqbot_enable：直接点名工具 / 组内工具名归一', async () => {
-  const { tool, runtime } = makeTool();
+test('qqbot_enable：直接点名工具 / 组内工具名归一（拆分分组 + 冷置工具点名）', async () => {
+  const { tool, runtime } = makeTool({
+    getSettings: () => ({
+      tools: { capabilities: { imagegen: true, image_edit: true, workspace_read: true, workspace_write: true, jobs: true } },
+    }),
+    knownTools: () => new Set(['generate_image', 'edit_image', 'qqbot_send_file', 'read', 'write', 'job_list', 'job_kill', 'apply_patch']),
+  });
   // 无分组的工具按名字点亮
   assert.equal(await tool.execute({ tools: ['qqbot_send_file'] }, { agent: {} }).then((r) => r.ok), true);
   assert.deepEqual(activationOf(runtime, 'group:1').tools, ['qqbot_send_file']);
 
-  // 传组内工具名等价于点亮整个组
+  // 传组内工具名等价于点亮对应细分组（edit_image -> image_edit, read -> workspace_read）
   const byMember = await tool.execute({ capability: 'edit_image' }, { agent: {} });
   assert.equal(byMember.ok, true);
-  assert.deepEqual(byMember.groups, ['imagegen']);
-  // 有分组的工具按组点亮（read -> workspace）
+  assert.deepEqual(byMember.groups, ['image_edit']);
   const byRead = await tool.execute({ tools: ['read'] }, { agent: {} });
-  assert.deepEqual(byRead.groups, ['workspace']);
-  assert.deepEqual(activationOf(runtime, 'group:1').groups.sort(), ['imagegen', 'workspace']);
+  assert.deepEqual(byRead.groups, ['workspace_read']);
+  assert.deepEqual(activationOf(runtime, 'group:1').groups.sort(), ['image_edit', 'workspace_read']);
+
+  // 按组点亮 jobs 不会顺带唤醒 cold 工具 job_kill；显式点名 job_kill 走独立工具激活并带用法卡
+  const byJobs = await tool.execute({ capability: 'jobs' }, { agent: {} });
+  assert.equal(byJobs.ok, true);
+  assert.deepEqual(byJobs.groups, ['jobs']);
+  assert.doesNotMatch(byJobs.message, /job_kill/);
+  const byCold = await tool.execute({ capability: 'job_kill' }, { agent: {} });
+  assert.equal(byCold.ok, true);
+  assert.deepEqual(byCold.tools, ['job_kill']);
+  assert.match(byCold.message, /job_kill\(/);
+  assert.ok(activationOf(runtime, 'group:1').tools.includes('job_kill'));
 });
 
 test('qqbot_enable：能力未开启时不谎报成功（2026-11-14 契约）', async () => {
@@ -165,7 +180,7 @@ test('qqbot_enable：组可部分成功，只保留已核验的工具', async ()
   });
   const okOut = await okRig.tool.execute({ capability: 'workspace' }, { agent: {} });
   assert.equal(okOut.ok, true);
-  assert.deepEqual(okOut.groups, ['workspace']);
+  assert.deepEqual(okOut.groups, ['workspace_read', 'workspace_write']);
   assert.match(okOut.message, /read\(/);
   assert.match(okOut.message, /动态装载未生效.*glob/);
   assert.deepEqual(activationOf(okRig.runtime, 'group:1'), { groups: [], tools: ['read', 'write'] });

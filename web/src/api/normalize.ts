@@ -10,6 +10,7 @@ import type {
   AuditEntry, Binding, Bot, BotRuntime, ConsoleInfo, Health, IngestResult, KbDoc, KbHit,
   Member, Memory, Persona, Profile, SchemaGroup, SchemaItem, SchemaPayload, SchemaSection, SettingsPayload,
   SkillItem, SkillPolicy, SkillsPayload, StateSnapshot, Sticker, StickerQuota, ToolGroup, ToolItem, ToolPolicy,
+  FeatureCapabilityItem, HiddenHostToolItem, HostCapabilityItem, WorkspaceGuardPolicy, WorkspaceScope,
   StalePolicyEntry, ToolState, ToolStateSummary, ToolTier, ToolsPayload, ToolsPresetInfo, ToolSessionsPayload, MemoryHit,
   PromptPreview, PromptSection, PromptTool,
   LlmCatalog, LlmModel, ModelSlot, ModelSlotsPayload, TtsAudioEntry, TtsAudioList, TtsAudioRoot, TtsField,
@@ -267,22 +268,41 @@ export function normSettings(raw: unknown): SettingsPayload {
 
 export function normToolPolicy(raw: unknown): ToolPolicy {
   const r = rec(raw);
+  const capsRaw = val(r, 'capabilities');
+  let capabilities: Record<string, boolean> | undefined;
+  if (capsRaw && typeof capsRaw === 'object' && !Array.isArray(capsRaw)) {
+    capabilities = {};
+    for (const [key, value] of Object.entries(capsRaw as Raw)) {
+      if (typeof value === 'boolean') capabilities[key] = value;
+    }
+  }
+  const wsRaw = val(r, 'workspace');
+  const workspace = wsRaw !== undefined ? normWorkspaceGuard(wsRaw) : undefined;
   return {
     mode: str(val(r, 'mode'), 'allow') === 'deny' ? 'deny' : 'allow',
     allow: strings(val(r, 'allow')),
     deny: strings(val(r, 'deny')),
     extra: strings(val(r, 'extra')),
     tiers: normToolTiers(val(r, 'tiers')),
+    ...(capabilities ? { capabilities } : {}),
+    ...(workspace ? { workspace } : {}),
   };
 }
 
-/** 档位覆盖表：只收 active/passive，其它值丢弃（后端也会再清洗一遍）。 */
+function normWorkspaceGuard(raw: unknown): WorkspaceGuardPolicy {
+  const r = rec(raw);
+  const scopeRaw = str(val(r, 'scope'), 'session');
+  const scope: WorkspaceScope = scopeRaw === 'paths' || scopeRaw === 'unrestricted' ? scopeRaw : 'session';
+  return { scope, allowedPaths: strings(val(r, 'allowedPaths')) };
+}
+
+/** 档位覆盖表：只收 active/passive/cold，其它值丢弃（后端也会再清洗一遍）。 */
 export function normToolTiers(raw: unknown): Record<string, ToolTier> {
   const r = rec(raw);
   const out: Record<string, ToolTier> = {};
   for (const [key, value] of Object.entries(r)) {
     const text = typeof value === 'string' ? value.trim().toLowerCase() : '';
-    if (text === 'active' || text === 'passive') out[key] = text;
+    if (text === 'active' || text === 'passive' || text === 'cold') out[key] = text;
   }
   return out;
 }
@@ -302,11 +322,13 @@ function normToolItem(raw: unknown): ToolItem {
     name: str(val(r, 'name')),
     source: val(r, 'source') === undefined ? undefined : str(val(r, 'source')),
     description: val(r, 'description') === undefined ? undefined : str(val(r, 'description')),
+    usageHint: val(r, 'usageHint') === undefined ? undefined : str(val(r, 'usageHint')),
     restrictable: bool(val(r, 'restrictable'), true),
     enabled: val(r, 'enabled') === undefined ? undefined : bool(val(r, 'enabled')),
     visible: val(r, 'visible') === undefined ? undefined : bool(val(r, 'visible')),
     capability: val(r, 'capability') === undefined || val(r, 'capability') === null ? null : str(val(r, 'capability')),
-    tier: tierRaw === 'active' || tierRaw === 'passive' ? tierRaw : '',
+    tier: tierRaw === 'active' || tierRaw === 'passive' || tierRaw === 'cold' ? tierRaw : '',
+    cold: bool(val(r, 'cold'), tierRaw === 'cold'),
     group: val(r, 'group') === undefined || val(r, 'group') === null ? null : str(val(r, 'group')),
     classified: val(r, 'classified') === undefined ? true : bool(val(r, 'classified'), true),
     state: normToolState(str(val(r, 'state'))),
@@ -321,6 +343,52 @@ function normToolItem(raw: unknown): ToolItem {
     related: Array.isArray(val(r, 'related')) ? (val(r, 'related') as unknown[]).map((name) => str(name)).filter((name) => name !== '') : undefined,
     force: bool(val(r, 'force'), false),
   };
+}
+
+function normHiddenHostTools(raw: unknown): HiddenHostToolItem[] {
+  return list(raw).map((entry): HiddenHostToolItem => {
+    const r = rec(entry);
+    const tierRaw = str(val(r, 'tier'));
+    const tier: ToolTier = tierRaw === 'active' || tierRaw === 'passive' || tierRaw === 'cold' ? tierRaw : 'cold';
+    return {
+      name: str(val(r, 'name')),
+      source: val(r, 'source') === undefined ? undefined : str(val(r, 'source')),
+      description: val(r, 'description') === undefined ? undefined : str(val(r, 'description')),
+      tier,
+      policyCode: normToolPolicyCode(str(val(r, 'policyCode'))),
+      reason: val(r, 'reason') === undefined ? undefined : str(val(r, 'reason')),
+      hostOnly: bool(val(r, 'hostOnly'), true),
+    };
+  }).filter((item) => item.name !== '');
+}
+
+function normHostCapabilities(raw: unknown): HostCapabilityItem[] {
+  return list(raw).map((entry): HostCapabilityItem => {
+    const r = rec(entry);
+    const riskRaw = str(val(r, 'risk'), 'low');
+    const risk: HostCapabilityItem['risk'] = riskRaw === 'high' || riskRaw === 'medium' ? riskRaw : 'low';
+    return {
+      id: str(val(r, 'id')),
+      label: str(val(r, 'label')),
+      desc: str(val(r, 'desc')),
+      risk,
+      enabled: bool(val(r, 'enabled'), false),
+      tools: strings(val(r, 'tools')),
+    };
+  }).filter((item) => item.id !== '');
+}
+
+function normFeatureCapabilities(raw: unknown): FeatureCapabilityItem[] {
+  return list(raw).map((entry) => {
+    const r = rec(entry);
+    return {
+      id: str(val(r, 'id')),
+      section: str(val(r, 'section')),
+      label: str(val(r, 'label')),
+      enabled: bool(val(r, 'enabled'), false),
+      tools: strings(val(r, 'tools')),
+    };
+  }).filter((item) => item.id !== '');
 }
 
 function normToolState(raw: string): ToolState {
@@ -343,9 +411,14 @@ function normToolGroups(raw: unknown): ToolGroup[] {
 
 export function normTools(raw: unknown): ToolsPayload {
   const r = rec(raw);
+  const wsGuardRaw = val(r, 'workspaceGuard');
   return {
     items: list(val(r, 'items')).map(normToolItem),
+    hiddenHostTools: normHiddenHostTools(val(r, 'hiddenHostTools')),
     policy: normToolPolicy(val(r, 'policy')),
+    capabilities: normHostCapabilities(val(r, 'capabilities')),
+    featureCapabilities: normFeatureCapabilities(val(r, 'featureCapabilities')),
+    workspaceGuard: wsGuardRaw !== undefined ? normWorkspaceGuard(wsGuardRaw) : undefined,
     visible: strings(val(r, 'visible')),
     groups: normToolGroups(val(r, 'groups')),
     groupState: normToolGroups(val(r, 'groupState')),
@@ -361,6 +434,7 @@ function normToolStateSummary(raw: unknown): ToolStateSummary {
   return {
     declared: num(val(r, 'declared')),
     indexed: num(val(r, 'indexed')),
+    cold: num(val(r, 'cold')),
     disabled: num(val(r, 'disabled')),
     unknown: num(val(r, 'unknown')),
   };

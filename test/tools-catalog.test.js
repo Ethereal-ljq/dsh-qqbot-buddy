@@ -23,6 +23,7 @@ import {
   groupOfTool,
   toolsOfGroup,
   isClassifiedTier,
+  isHostOnlyTool,
 } from '../lib/tools/catalog.js';
 import { CAPABILITY_TOOLS as HOST_CAPABILITY_TOOLS, DEFAULT_CAPABILITIES as HOST_DEFAULTS } from '../lib/host/tools.js';
 import { SETTINGS } from '../lib/core/config/schema.js';
@@ -97,7 +98,27 @@ test('resolveCapabilities：宿主能力读 tools.capabilities，业务能力单
   assert.equal(caps.kb, false);
   assert.equal(caps.members, false);
   assert.equal(caps.imagegen, false, '非布尔值应被忽略并回落默认');
-  assert.equal(caps.workspace, true);
+  assert.equal(caps.image_edit, false, 'image_edit 默认关闭');
+  assert.equal(caps.workspace_read, false, 'workspace_read 默认关闭');
+  assert.equal(caps.workspace_write, false, 'workspace_write 默认关闭');
+
+  // 旧配置兼容：workspace: true 应回落到 workspace_read + workspace_write，imagegen: true 应回落到 image_edit
+  const legacyCaps = resolveCapabilities({
+    tools: { capabilities: { workspace: true, imagegen: true } },
+  });
+  assert.equal(legacyCaps.workspace_read, true);
+  assert.equal(legacyCaps.workspace_write, true);
+  assert.equal(legacyCaps.imagegen, true);
+  assert.equal(legacyCaps.image_edit, true);
+
+  // 显式新键覆盖旧键
+  const overrideCaps = resolveCapabilities({
+    tools: { capabilities: { workspace: true, workspace_write: false, imagegen: true, image_edit: false } },
+  });
+  assert.equal(overrideCaps.workspace_read, true);
+  assert.equal(overrideCaps.workspace_write, false);
+  assert.equal(overrideCaps.imagegen, true);
+  assert.equal(overrideCaps.image_edit, false);
 });
 
 test('toolPolicyDecision / isPluginToolEnabled：三层短路（deny > 业务开关 > allow/默认拒绝 > 宿主能力）', () => {
@@ -164,18 +185,26 @@ test('工具档位：插件工具全部登记；默认主动集很小，生图/�
   assert.equal(tierOf('qqbot_send_file', {}), 'active');
   assert.equal(tierOf('memory_save', {}), 'active');
   assert.equal(tierOf('qqbot_enable', {}), 'active', '元工具必须常驻');
-  for (const name of ['generate_image', 'edit_image', 'qqbot_speak', 'qqbot_send_card', 'read', 'bash', 'job_list']) {
+  for (const name of ['generate_image', 'edit_image', 'qqbot_speak', 'qqbot_send_card', 'read', 'write', 'bash', 'job_list']) {
     assert.equal(tierOf(name, {}), 'passive', name + ' 默认被动');
+  }
+  for (const name of ['generate_images', 'find_inspiration', 'apply_patch', 'job_kill', 'canvas_state', 'working_directory']) {
+    assert.equal(tierOf(name, {}), 'cold', name + ' 默认冷置');
   }
   // 别名与正名同档
   assert.equal(tierOf('qqbot_send_voice', {}), 'passive');
   assert.equal(tierOf('qqbot_send_image', {}), 'active');
 });
 
-test('工具档位可被 Profile 覆盖（工具名优先于分组）', () => {
+test('工具档位可被 Profile 覆盖（工具名优先于分组，支持 cold 与旧分组回落）', () => {
   const byTool = { tools: { tiers: { generate_image: 'active', imagegen: 'active' } } };
   assert.equal(tierOf('generate_image', byTool), 'active');
-  assert.equal(tierOf('edit_image', byTool), 'active', '分组覆盖对该组其它工具生效');
+  assert.equal(tierOf('edit_image', byTool), 'active', '旧分组名 imagegen 可平滑回落到 image_edit');
+  const bySplit = { tools: { tiers: { imagegen: 'active', image_edit: 'cold', workspace: 'active', workspace_write: 'cold' } } };
+  assert.equal(tierOf('generate_image', bySplit), 'active');
+  assert.equal(tierOf('edit_image', bySplit), 'cold', '显式拆分分组优先于旧分组');
+  assert.equal(tierOf('read', bySplit), 'active', '旧分组名 workspace 可平滑回落到 workspace_read');
+  assert.equal(tierOf('write', bySplit), 'cold', 'workspace_write 覆盖旧 workspace');
   const byGroupOff = { tools: { tiers: { web: 'passive' } } };
   assert.equal(tierOf('web_search', byGroupOff), 'passive', '分组可以整体降档');
   const bad = { tools: { tiers: { read: 'loud' } } };
@@ -183,6 +212,15 @@ test('工具档位可被 Profile 覆盖（工具名优先于分组）', () => {
   // 未登记的宿主工具默认按 DEFAULT_TOOL_TIER
   assert.equal(tierOf('some_mcp_tool', {}), 'active');
   assert.equal(isClassifiedTier('some_mcp_tool'), false);
+});
+
+test('Web/IDE 宿主专用工具判定（isHostOnlyTool）', () => {
+  for (const name of ['canvas_state', 'view_canvas', 'working_directory', 'ask_user', 'present_artifacts', 'todo_write', 'terminal_open', 'team_spawn']) {
+    assert.equal(isHostOnlyTool(name), true, name + ' 应识别为 Web/IDE 宿主专用工具');
+  }
+  for (const name of ['read', 'write', 'web_search', 'generate_image', 'qqbot_send_file', 'mcp__custom__tool']) {
+    assert.equal(isHostOnlyTool(name), false, name + ' 不应误判为宿主专用工具');
+  }
 });
 
 test('激活分组：组内工具与触发词自洽', () => {

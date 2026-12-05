@@ -304,7 +304,8 @@ test('toolsGuideFor：被动宿主插件挂载前不在 view.knownNames，合并
     mountableNames: new Set(['read', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'bash', 'pwsh']),
   });
   assert.match(guide, /【按需能力】/);
-  assert.match(guide, /文件读写（workspace）/);
+  assert.match(guide, /工作区只读（workspace_read）/);
+  assert.match(guide, /工作区写入（workspace_write）/);
   assert.match(guide, /命令执行（shell）/);
 });
 
@@ -314,6 +315,11 @@ test('host.setToolMounter：触发词激活被动 workspace 后，refreshToolPol
     const db = openDb(path.join(tmp, 'buddy.db'));
     const config = createConfigStore({ db, workspaceRoot: tmp });
     const bot = config.createBot({ name: '测试机' });
+    const defaultProfile = config.listProfiles(bot.id)[0];
+    // 阶段 3 工作区能力默认关，本用例显式开启 workspace_read 验证触发词动态挂载
+    config.updateProfile(defaultProfile.id, {
+      data: { tools: { capabilities: { workspace_read: true } } },
+    });
     const runtime = {
       config, db, paths: { workspaceRoot: tmp }, events: { emit() {} },
     };
@@ -364,8 +370,8 @@ test('host.setToolMounter：触发词激活被动 workspace 后，refreshToolPol
     });
 
     const instance = host.ensureRuntime(bot.id);
-    // 发送命中 workspace 触发词「文件」的消息
-    const res = await instance.followup('group:100', { text: '帮我看看这个文件', recallQuery: '帮我看看这个文件' });
+    // 发送命中 workspace_read 精准触发词「看文件」的消息
+    const res = await instance.followup('group:100', { text: '帮我看文件 README.md', recallQuery: '帮我看文件 README.md' });
     assert.equal(res.ok, true);
     const names = mountLog.map((item) => item.moduleName);
     assert.ok(names.includes('@deepseek-ai/dsh-tool-fs'), '触发词命中后必须通过 host.mountTools 补挂 fs');

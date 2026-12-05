@@ -73,11 +73,11 @@ test('索引中：宿主被动档工具（read），所属模块不在装配计�
 
 test('已声明：被动档被覆盖成常驻后，随模块一起装配', () => {
   const state = toolStateOf({
-    settings: CAPS(),
+    settings: CAPS({ workspace_read: true }),
     name: 'read',
     source: 'host',
     tier: 'active',
-    mountedCapabilities: new Set(['workspace']),
+    mountedCapabilities: new Set(['workspace_read']),
   });
   assert.equal(state.state, 'declared');
   assert.equal(state.loaded, true);

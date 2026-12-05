@@ -13,13 +13,13 @@ test('matchGroups：只认用户原话里的触发词', () => {
   // 能力默认关闭时组不可点亮（生图/语音默认关），测试显式打开（voice 由 voice.enabled 单源控制）
   const on = { voice: { enabled: true }, tools: { capabilities: { imagegen: true } } };
   assert.deepEqual(matchGroups('帮我画一张猫', on), ['imagegen']);
-  assert.deepEqual(matchGroups('发条语音给我', on), ['voice']);
+  assert.deepEqual(matchGroups('给我发语音吧', on), ['voice']);
   assert.deepEqual(matchGroups('今天中午吃什么', on), []);
   assert.deepEqual(matchGroups('', on), []);
   assert.deepEqual(matchGroups(null, on), []);
   assert.deepEqual(matchGroups('帮我画一张猫', {}), [], '能力关闭时不要点亮');
   // 一句话命中多个组
-  const both = matchGroups('生成一张图然后发个语音', on);
+  const both = matchGroups('生成一张图然后发语音给我', on);
   assert.ok(both.includes('imagegen'));
   assert.ok(both.includes('voice'));
 });
@@ -73,7 +73,7 @@ test('策略判定：宿主能力可被白名单覆盖；业务总闸关闭时�
   // 业务开启 + 白名单放行 → 可用
   const voiceAllowed = { voice: { enabled: true }, tools: { mode: 'allow', allow: ['qqbot_speak'] } };
   assert.equal(groupAvailable({ settings: voiceAllowed, groupId: 'voice' }), true);
-  assert.deepEqual(matchGroups('用语音说一句', voiceAllowed), ['voice']);
+  assert.deepEqual(matchGroups('给我发语音说一句', voiceAllowed), ['voice']);
 
   // 业务开但白名单没放行 → 不可用（白名单模式下以列表为准）
   const denied = { voice: { enabled: true }, tools: { mode: 'allow', allow: ['qqbot_send_file'] } };

@@ -26,12 +26,13 @@ test('工具发现：来源推断与排序', () => {
   assert.equal(byName.mcp__fs__read.source, 'mcp');
 });
 
-test('默认能力：workspace/web/memory/stickers/vision 开，skills/imagegen 关', () => {
+test('默认能力：web/memory/stickers/vision 开，workspace_read/workspace_write/skills/imagegen/shell 关', () => {
   const view = viewOf(['read', 'write', 'web_search', 'memory_save', 'skill', 'generate_image', 'qqbot_send_file']);
   const discovered = collectDiscovered(view);
   const plan = computePolicy({ settings: {}, discovered });
   assert.equal(plan.mode, 'allow');
-  assert.ok(plan.allowSet.has('read'));
+  assert.ok(!plan.allowSet.has('read'), '工作区只读默认关闭');
+  assert.ok(!plan.allowSet.has('write'), '工作区写入默认关闭');
   assert.ok(plan.allowSet.has('web_search'));
   assert.ok(plan.allowSet.has('memory_save'));
   assert.ok(!plan.allowSet.has('skill'), '技能默认关闭');
@@ -83,7 +84,7 @@ test('工具指引只列可见工具', () => {
   // 能力边界：可见能力才出现（v1 机制恢复）
   const imgGuide = buildToolGuide([{ name: 'generate_image' }, { name: 'qqbot_send_file' }]);
   assert.match(imgGuide, /【能力边界】/);
-  assert.match(imgGuide, /生成或编辑图片/);
+  assert.match(imgGuide, /生成图片/);
   assert.doesNotMatch(imgGuide, /联网搜索/, 'web 不可见时不应出现 web 边界');
   const webGuide = buildToolGuide([{ name: 'web_search' }]);
   assert.match(webGuide, /联网搜索/);

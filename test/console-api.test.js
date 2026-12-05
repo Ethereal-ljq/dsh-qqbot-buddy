@@ -236,9 +236,37 @@ test('tools/skills：未装配发现项为空，策略按 profile 读写', async
   const tools = await h.request('GET', '/api/tools?profile=' + profile.id);
   assert.equal(tools.status, 200);
   assert.deepEqual(tools.data.items, []);
-  assert.deepEqual(tools.data.policy, { mode: 'allow', allow: [], deny: [], extra: [], tiers: {} });
+  assert.equal(tools.data.policy.mode, 'allow');
+  assert.deepEqual(tools.data.policy.allow, []);
+  assert.deepEqual(tools.data.policy.deny, []);
+  assert.deepEqual(tools.data.policy.tiers, {});
+  assert.equal(tools.data.policy.capabilities.workspace_read, false);
+  assert.equal(tools.data.policy.capabilities.workspace_write, false);
+  assert.equal(tools.data.policy.capabilities.web, true);
+  assert.deepEqual(tools.data.policy.workspace, { scope: 'session', allowedPaths: [] });
   assert.deepEqual(tools.data.visible, []);
   assert.equal(tools.data.profileId, profile.id);
+
+  // 档位覆盖（含 cold）+ 宿主能力开关 + 工作区围栏一并保存
+  const putCaps = await h.request('PUT', '/api/tools/policy', {
+    body: {
+      profileId: profile.id,
+      policy: {
+        mode: 'allow',
+        allow: [],
+        deny: [],
+        capabilities: { workspace_read: true, workspace_write: false, imagegen: true },
+        workspace: { scope: 'paths', allowedPaths: ['/tmp/docs'] },
+        tiers: { generate_image: 'passive', bash: 'active', job_kill: 'cold', bad: 'loud' },
+      },
+    },
+  });
+  assert.equal(putCaps.status, 200);
+  assert.equal(putCaps.data.policy.capabilities.workspace_read, true);
+  assert.equal(putCaps.data.policy.capabilities.workspace_write, false);
+  assert.equal(putCaps.data.policy.capabilities.imagegen, true);
+  assert.deepEqual(putCaps.data.policy.workspace, { scope: 'paths', allowedPaths: ['/tmp/docs'] });
+  assert.deepEqual(putCaps.data.policy.tiers, { generate_image: 'passive', bash: 'active', job_kill: 'cold' });
 
   const putTools = await h.request('PUT', '/api/tools/policy', {
     body: { profileId: profile.id, policy: { mode: 'deny', allow: ['bash'], deny: ['write'] } },
@@ -250,7 +278,7 @@ test('tools/skills：未装配发现项为空，策略按 profile 读写', async
   const reload = await h.request('GET', '/api/tools?profile=' + profile.id);
   assert.equal(reload.data.policy.mode, 'deny');
 
-  // 档位覆盖：只接受 active/passive，其它值丢弃
+  // 档位覆盖：只接受 active/passive/cold，其它值丢弃；移除的旧覆盖被清理
   const putTiers = await h.request('PUT', '/api/tools/policy', {
     body: {
       profileId: profile.id,
@@ -302,6 +330,7 @@ test('tools 发现项注入 deps.toolsDiscover 后可见', async (t) => {
     name: 'bash', source: 'host', description: '运行 shell 命令', restrictable: true,
     // capability 现在由 catalog 反查（控制台三态要用它判断模块是否装配）
     capability: 'shell', tier: 'passive', group: 'shell', classified: true,
+    usageHint: '在工作区执行命令',
     aliasOf: null, related: ['bash'], force: false,
     // 没指定 profile → 没有生效设置，三态标 unknown 而不是瞎猜
     state: 'unknown', loaded: null, declared: null, indexed: null,
@@ -316,7 +345,7 @@ test('tools 发现项注入 deps.toolsDiscover 后可见', async (t) => {
   // 元工具：force 注册，白名单拦不住（只有黑名单能屏蔽）
   assert.equal(tools.data.items.find((item) => item.name === 'qqbot_enable').force, true);
   assert.deepEqual(tools.data.visible, ['bash']);
-  assert.deepEqual(tools.data.stateSummary, { declared: 0, indexed: 0, disabled: 0, unknown: 4 });
+  assert.deepEqual(tools.data.stateSummary, { declared: 0, indexed: 0, cold: 0, disabled: 0, unknown: 4 });
   assert.equal(tools.data.preset, null, '没有 profile 时不给 preset');
 });
 
@@ -326,6 +355,7 @@ test('tools 三态：按配置档算出「已声明 / 索引中 / 不可用」',
       toolsDiscover: {
         list: () => [
           { name: 'bash', source: 'host', description: '运行 shell 命令' },
+          { name: 'job_list', source: 'host', description: '列后台任务' },
           { name: 'read', source: 'host', description: '读文件' },
           { name: 'qqbot_send_file', source: 'qqbot', description: '发文件' },
           { name: 'custom', source: 'plugin', description: '第三方工具' },
@@ -346,10 +376,13 @@ test('tools 三态：按配置档算出「已声明 / 索引中 / 不可用」',
   assert.equal(byName.get('qqbot_send_file').state, 'declared');
   assert.equal(byName.get('qqbot_send_file').loaded, true);
   assert.equal(byName.get('qqbot_send_file').declared, true);
-  // 宿主被动档（workspace 默认开但 fs 模块不装配）：索引中，可 qqbot_enable 点亮
-  assert.equal(byName.get('read').state, 'indexed');
-  assert.equal(byName.get('read').loaded, false);
-  assert.equal(byName.get('read').indexed, true);
+  // 宿主被动档（jobs 默认开但模块不在装配期常驻）：索引中，可 qqbot_enable 点亮
+  assert.equal(byName.get('job_list').state, 'indexed');
+  assert.equal(byName.get('job_list').loaded, false);
+  assert.equal(byName.get('job_list').indexed, true);
+  // 工作区只读（workspace_read）默认关闭：不可用
+  assert.equal(byName.get('read').state, 'disabled');
+  assert.match(byName.get('read').reason, /未开启/);
   // 能力默认关闭（shell）：不可用 + 真实原因
   assert.equal(byName.get('bash').state, 'disabled');
   assert.match(byName.get('bash').reason, /未开启/);
@@ -358,7 +391,7 @@ test('tools 三态：按配置档算出「已声明 / 索引中 / 不可用」',
   assert.equal(byName.get('custom').policyCode, 'unclassified_default_deny');
   assert.equal(tools.data.stateSummary.declared, 1);
   assert.equal(tools.data.stateSummary.indexed, 1);
-  assert.equal(tools.data.stateSummary.disabled, 2);
+  assert.equal(tools.data.stateSummary.disabled, 3);
   assert.ok(tools.data.preset && tools.data.preset.id.startsWith('qqbot-buddy'));
 });
 

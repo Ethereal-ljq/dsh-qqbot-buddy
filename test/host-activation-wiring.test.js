@@ -51,8 +51,8 @@ test('refreshToolPolicy：被动宿主工具按激活集放进 allow，未激活
   const cold = await inst.refreshToolPolicy(agent);
   assert.deepEqual(cold.allow, ['web_search'], '冷启动只声明主动工具（web_search），被动工具不花 schema');
 
-  // 路由命中「跑一下命令」→ shell 组
-  const groups = matchGroups('跑一下命令看看磁盘', { tools: { capabilities: { shell: true } } });
+  // 路由命中「执行命令」→ shell 组
+  const groups = matchGroups('帮我执行命令看看磁盘', { tools: { capabilities: { shell: true } } });
   assert.deepEqual(groups, ['shell']);
   setActivation(inst, 'group:G1', { groups });
   const warm = await inst.refreshToolPolicy(agent);

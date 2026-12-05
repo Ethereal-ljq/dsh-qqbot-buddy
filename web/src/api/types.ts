@@ -274,29 +274,67 @@ export interface DirListing {
   entries: DirEntry[];
 }
 
-export type ToolTier = 'active' | 'passive';
+export type ToolTier = 'active' | 'passive' | 'cold';
+
+export type WorkspaceScope = 'session' | 'paths' | 'unrestricted';
+
+export interface WorkspaceGuardPolicy {
+  scope: WorkspaceScope;
+  allowedPaths: string[];
+}
+
+export interface HostCapabilityItem {
+  id: string;
+  label: string;
+  desc: string;
+  risk: 'low' | 'medium' | 'high';
+  enabled: boolean;
+  tools: string[];
+}
+
+export interface FeatureCapabilityItem {
+  id: string;
+  section: string;
+  label: string;
+  enabled: boolean;
+  tools: string[];
+}
+
+export interface HiddenHostToolItem {
+  name: string;
+  source?: string;
+  description?: string;
+  tier?: ToolTier | '';
+  policyCode?: ToolItem['policyCode'];
+  reason?: string;
+  hostOnly?: boolean;
+}
 
 export interface ToolItem {
   name: string;
   source?: string;
   description?: string;
+  /** catalog TOOL_USAGE 中文用法简述 */
+  usageHint?: string;
   restrictable?: boolean;
   enabled?: boolean;
   visible?: boolean;
   capability?: string | null;
-  /** 当前 profile 生效档位：active=常驻声明，passive=按需点亮 */
+  /** 当前 profile 生效档位：active=常驻声明，passive=按需点亮，cold=冷备仅点名 */
   tier?: ToolTier | '';
-  /** 被动能力的激活分组（imagegen/voice/workspace…），没有则为 null */
+  /** 是否处于冷备档 */
+  cold?: boolean;
+  /** 被动能力的激活分组（imagegen/voice/workspace_read…），没有则为 null */
   group?: string | null;
   /** 是否在 catalog 里登记过档位；false = 未分类（默认按常驻） */
   classified?: boolean;
-  /** 装配状态：declared=已声明（进 schema）/ indexed=索引中 / disabled=不可用 / unknown=没配置档 */
+  /** 装配状态：declared=已声明（进 schema）/ indexed=待唤醒 / disabled=不可用 / unknown=没配置档 */
   state?: ToolState;
   /** 已装载：插件在 agent 启动时注册，可被调用或激活。 */
   loaded?: boolean | null;
   /** 已声明：出现在每次请求的 tools schema 里。 */
   declared?: boolean | null;
-  /** 索引中：只出现在提示词【按需能力】索引里，装载后下一步才进 schema。 */
+  /** 索引中：默认不发 schema，按需或点名激活。 */
   indexed?: boolean | null;
   /** 不可用/未声明的原因（tooltip 用）。 */
   reason?: string;
@@ -319,8 +357,12 @@ export interface ToolPolicy {
   allow: string[];
   deny: string[];
   extra: string[];
-  /** 档位覆盖：工具名或能力组 → active/passive（缺省用内置分档） */
+  /** 档位覆盖：工具名或能力组 → active/passive/cold（缺省用内置分档） */
   tiers?: Record<string, ToolTier>;
+  /** 宿主/外部能力开关（可视化编辑） */
+  capabilities?: Record<string, boolean>;
+  /** 工作区路径围栏策略 */
+  workspace?: WorkspaceGuardPolicy;
 }
 
 export interface ToolGroup {
@@ -333,10 +375,11 @@ export interface ToolGroup {
 
 export type ToolState = 'declared' | 'indexed' | 'disabled' | 'unknown';
 
-/** 三态计数（工具页顶部摘要）。 */
+/** 三态计数 + 冷备计数（工具页顶部摘要）。 */
 export interface ToolStateSummary {
   declared: number;
   indexed: number;
+  cold?: number;
   disabled: number;
   unknown: number;
 }
@@ -355,7 +398,11 @@ export interface StalePolicyEntry {
 
 export interface ToolsPayload {
   items: ToolItem[];
+  hiddenHostTools?: HiddenHostToolItem[];
   policy: ToolPolicy;
+  capabilities?: HostCapabilityItem[];
+  featureCapabilities?: FeatureCapabilityItem[];
+  workspaceGuard?: WorkspaceGuardPolicy;
   visible: string[];
   groups?: ToolGroup[];
   groupState?: ToolGroup[];
