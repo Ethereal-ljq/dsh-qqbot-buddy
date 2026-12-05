@@ -12,8 +12,14 @@ import assert from 'node:assert/strict';
 import { cleanupToolsPolicy, disabledReasonOf, stalePolicyEntries, toolStateOf } from '../lib/console/api/tools.js';
 
 const CAPS = (patch = {}) => ({
+  voice: { enabled: patch.voice ?? true },
+  stickers: { enabled: patch.stickers ?? true },
+  memory: { enabled: patch.memory ?? true },
+  messages: { enabled: patch.messages ?? true },
+  kb: { enabled: patch.kb ?? true },
+  members: { enabled: patch.members ?? true },
   tools: {
-    capabilities: { workspace: true, web: true, stickers: true, voice: true, imagegen: true, ...patch },
+    capabilities: { workspace: true, web: true, jobs: true, vision: true, imagegen: true, ...patch },
   },
 });
 
@@ -97,29 +103,57 @@ test('不可用：能力关闭 / 黑名单 / 白名单外', () => {
   assert.match(notAllowed.reason, /不在白名单/);
 });
 
-test('全局工具（画布/工作目录）：按需档 → 待唤醒；没有分组 → 不可用；常驻档才每轮发送', () => {
-  const indexed = toolStateOf({
+test('全局工具（画布/工作目录/第三方）：默认拒绝，显式放行后按档位展示', () => {
+  // 默认策略（mode=allow, allow=[]）下未登记能力归属的全局/第三方工具默认拒绝
+  const defaultDenied = toolStateOf({
     settings: CAPS(), name: 'canvas_state', source: 'host', tier: 'passive', group: 'canvas', restrictable: true,
   });
-  assert.equal(indexed.state, 'indexed', '画布工具不在 schema 里，不能标每轮发送');
+  assert.equal(defaultDenied.state, 'disabled');
+  assert.equal(defaultDenied.policyCode, 'unclassified_default_deny');
+  assert.match(defaultDenied.reason, /默认拒绝/);
+
+  const allowGlobal = (names) => ({ ...CAPS(), tools: { ...CAPS().tools, mode: 'allow', allow: names } });
+  const indexed = toolStateOf({
+    settings: allowGlobal(['canvas_state']), name: 'canvas_state', source: 'host', tier: 'passive', group: 'canvas', restrictable: true,
+  });
+  assert.equal(indexed.state, 'indexed', '画布工具显式放行且按需档 → 待唤醒');
   assert.equal(indexed.declared, false);
   assert.equal(indexed.indexed, true);
 
   const noGroup = toolStateOf({
-    settings: CAPS(), name: 'working_directory', source: 'host', tier: 'passive', group: null, restrictable: true,
+    settings: allowGlobal(['working_directory']), name: 'working_directory', source: 'host', tier: 'passive', group: null, restrictable: true,
   });
   assert.equal(noGroup.state, 'disabled');
   assert.match(noGroup.reason, /常驻/);
 
   const active = toolStateOf({
-    settings: CAPS(), name: 'canvas_state', source: 'host', tier: 'active', group: 'canvas', restrictable: true,
+    settings: allowGlobal(['canvas_state']), name: 'canvas_state', source: 'host', tier: 'active', group: 'canvas', restrictable: true,
   });
   assert.equal(active.state, 'declared');
 
   const scopeLocal = toolStateOf({
-    settings: CAPS(), name: 'some_plugin_tool', source: 'plugin', tier: 'passive', restrictable: false,
+    settings: allowGlobal(['some_plugin_tool']), name: 'some_plugin_tool', source: 'plugin', tier: 'passive', restrictable: false,
   });
-  assert.equal(scopeLocal.state, 'declared', 'agent scope 自带工具不受 restrict 影响');
+  assert.equal(scopeLocal.state, 'declared', '显式放行后的 agent scope 自带工具不受 restrict 影响');
+});
+
+test('业务功能总闸关闭：白名单不可越权复活，返回 policyLocked=true（即使同时命中 deny 也保持锁定）', () => {
+  const voiceOff = { voice: { enabled: false }, tools: { mode: 'allow', allow: ['qqbot_speak'] } };
+  const state = toolStateOf({ settings: voiceOff, name: 'qqbot_speak', source: 'qqbot', tier: 'passive', group: 'voice' });
+  assert.equal(state.state, 'disabled');
+  assert.equal(state.policyCode, 'feature_disabled');
+  assert.equal(state.policyFeature, 'voice');
+  assert.equal(state.policyLocked, true);
+  assert.match(state.reason, /功能「语音（TTS）」未启用/);
+
+  // 业务关闭 + 显式 deny 同时存在：原因仍优先展示「黑名单」，但 policyLocked 独立保持 true
+  const memOffAndDenied = { memory: { enabled: false }, tools: { mode: 'allow', allow: [], deny: ['memory_save'] } };
+  const state2 = toolStateOf({ settings: memOffAndDenied, name: 'memory_save', source: 'qqbot', tier: 'active' });
+  assert.equal(state2.state, 'disabled');
+  assert.equal(state2.policyCode, 'denied');
+  assert.equal(state2.policyFeature, 'memory');
+  assert.equal(state2.policyLocked, true, '业务总闸关闭时即使同时被 deny，放行框也必须保持锁定');
+  assert.match(state2.reason, /黑名单/);
 });
 
 test('qqbot_enable：force 注册，不在白名单也算每轮发送；显式 deny 才屏蔽', () => {
@@ -182,6 +216,7 @@ test('清理失效工具：只删「当前环境不存在」的条目，tiers �
   assert.deepEqual(clean.removed, []);
 });
 
-test('disabledReasonOf：无能力归属的工具默认放行', () => {
-  assert.equal(disabledReasonOf({ tools: {} }, 'some_mcp_tool'), '被工具策略过滤');
+test('disabledReasonOf：未登记的第三方/MCP 工具在默认策略下拒绝并说明原因', () => {
+  assert.match(disabledReasonOf({ tools: {} }, 'some_mcp_tool'), /默认拒绝/);
+  assert.equal(disabledReasonOf({ tools: { mode: 'deny' } }, 'some_mcp_tool'), '被工具策略过滤');
 });

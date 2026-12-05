@@ -70,7 +70,7 @@ function makeContext(text, messageOverrides = {}) {
   };
 }
 
-async function runCommand({ settings, text, manager, bot, logger, adaptive, messageOverrides, getVisibility } = {}) {
+async function runCommand({ settings, text, manager, bot, logger, adaptive, messageOverrides, getVisibility, daily } = {}) {
   const usedBot = bot || makeBot();
   const usedManager = manager || makeManager();
   const usedLogger = logger || makeLogger();
@@ -82,6 +82,7 @@ async function runCommand({ settings, text, manager, bot, logger, adaptive, mess
     getBot: () => usedBot,
     adaptive,
     getVisibility,
+    daily,
   });
   const ctx = makeContext(text, messageOverrides);
   let nexted = false;
@@ -502,6 +503,9 @@ test('/daily 日期参数：空=今天、YYYY-MM-DD、昨天/前天，看不懂�
   assert.equal(parseDailyDay(''), null);
   assert.equal(parseDailyDay('   '), null);
   assert.equal(parseDailyDay('2026-11-20'), '2026-11-20');
+  assert.equal(parseDailyDay('2026-11-20 <@!ABC123>'), '2026-11-20');
+  assert.equal(parseDailyDay('2026-11-20<@!ABC123> <@456>'), '2026-11-20');
+  assert.equal(parseDailyDay('2026-11-20 @鱼鱼'), INVALID_DAY);
   const now = new Date();
   const expect = (offset) => {
     const d = new Date(now);
@@ -532,6 +536,20 @@ test('/daily 带日期时把 day 传给 generateNow；看不懂的日期只回�
   const text = await handleCommand({ ...base, args: '上周' });
   assert.match(text, /日期看不懂/);
   assert.equal(calls.length, 2, '看不懂的日期不应该触发模型');
+});
+
+test('群聊中的 /daily 支持 QQ 提及在命令前或日期后', async () => {
+  const calls = [];
+  const daily = { async generateNow(args) { calls.push(args); return { ok: true, text: '日报正文' }; } };
+  const settings = makeSettings({ admin: { enabled: true, openids: ['u1'] } });
+
+  for (const text of ['<@!ABC123> /daily 2026-12-03', '/daily 2026-12-03 <@!ABC123>']) {
+    const result = await runCommand({ settings, daily, text });
+    assert.equal(result.nexted, false);
+    assert.equal(result.ctx.stopped, 'command:daily');
+    assert.equal(result.bot.sent[0].text, '日报正文');
+  }
+  assert.deepEqual(calls.map(({ day }) => day), ['2026-12-03', '2026-12-03']);
 });
 
 test('generateDaily 场景：旧的 1600 预算下推理模型只思考不产出，已改为更大预算重试', async () => {

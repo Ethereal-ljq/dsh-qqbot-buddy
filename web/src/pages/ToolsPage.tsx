@@ -49,10 +49,17 @@ function effectiveTier(item: ToolItem, draft: ToolPolicy | null): 'active' | 'pa
   return item.tier === 'passive' ? 'passive' : 'active';
 }
 
-/** 不可用原因折叠成一句人话（后端 reason 是给排查用的长句）。 */
-function shortReason(reason?: string): string {
-  const text = String(reason || '');
+/** 不可用原因折叠成一句人话（优先读后端结构化 policyCode，避免正则猜中文）。 */
+function shortReason(item: ToolItem): string {
+  if (item.policyCode === 'feature_disabled') return '功能未启用';
+  if (item.policyCode === 'unclassified_default_deny') return '默认拒绝';
+  if (item.policyCode === 'capability_disabled') return '能力关闭';
+  if (item.policyCode === 'not_in_allowlist') return '未放行';
+  if (item.policyCode === 'denied') return '被屏蔽';
+  const text = String(item.reason || '');
   if (text === '') return '当前策略下不可用';
+  if (/功能/.test(text)) return '功能未启用';
+  if (/默认拒绝/.test(text)) return '默认拒绝';
   if (/白名单|不在列表|未放行/.test(text)) return '未放行';
   if (/黑名单|被屏蔽/.test(text)) return '被屏蔽';
   if (/能力/.test(text)) return '能力关闭';
@@ -81,7 +88,7 @@ function stateMeta(item: ToolItem): StateMeta {
     };
   }
   if (state === 'disabled') {
-    return { tone: 'danger', label: '不可用', hint: item.reason || '当前策略下不可用', detail: shortReason(item.reason) };
+    return { tone: 'danger', label: '不可用', hint: item.reason || '当前策略下不可用', detail: shortReason(item) };
   }
   return { tone: 'idle', label: '—', hint: '没有生效配置档或宿主未装配；无法判断装配状态' };
 }
@@ -219,10 +226,12 @@ export function ToolsPage() {
       if (!prev || !tools.data) return prev;
       if (action === 'clear') return { ...prev, allow: [], deny: [] };
       if (prev.mode === 'deny') return { ...prev, deny: [] };
-      // 白名单：以「当前生效可见」为基准生成列表，保留能力开关的现实结果；
-      // 不再只放 restrictable（否则 QQBot 插件工具会被顺手挡掉）。
-      const width = visibleNames ? [...visibleNames] : tools.data.items.map((item) => item.name);
-      return { ...prev, allow: [...new Set(width)] };
+      // 白名单「全部放行」：写入全部未被业务总闸锁定的正名工具（包含默认拒绝的第三方/MCP/全局工具），
+      // 避免只复制已放行集合导致「全部放行」按钮点完毫无变化。
+      const eligible = tools.data.items
+        .filter((item) => item.policyLocked !== true && item.force !== true)
+        .map((item) => policyNameOf(item));
+      return { ...prev, allow: [...new Set(eligible)] };
     });
   };
 
@@ -245,9 +254,7 @@ export function ToolsPage() {
         ...group,
         override,
         defaultTier,
-        available: states.get(group.id)?.capability === null
-          ? tools0.length > 0
-          : Boolean(states.get(group.id)),
+        available: Boolean(states.get(group.id)?.available),
         items: tools0,
         passiveCount,
       };
@@ -472,19 +479,25 @@ export function ToolsPage() {
         const checked = fallback ? visibleNow : inList;
         // 元工具 force 注册：白名单拦不住它，只有黑名单能屏蔽 → 显示为「已放行（锁定）」
         const forceLocked = !usingDeny && item.force === true;
-        const disabled = !toolsDraft || forceLocked;
+        // 业务功能总闸关闭：白名单不可越权复活 → 在白名单模式下锁定为不可勾选
+        const featureLocked = !usingDeny && item.policyLocked === true;
+        const disabled = !toolsDraft || forceLocked || featureLocked;
         const title = forceLocked
           ? '元工具 qqbot_enable：白名单不拦它（只有黑名单能屏蔽）'
-          : fallback
-            ? '白名单为空：当前按能力开关放行；勾选/取消会以当前可见集合为基准生成白名单'
-            : item.aliasOf
-              ? '兼容别名：与 ' + item.aliasOf + ' 共享放行/屏蔽状态（写策略时只记正名）'
-              : (usingDeny ? '勾选 = 屏蔽该工具' : '勾选 = 放行该工具');
+          : featureLocked
+            ? (item.policyCode === 'feature_disabled' && item.reason
+              ? item.reason
+              : '所属业务功能未启用，请先到配置档对应分节开启' + (item.reason ? '（同时：' + item.reason + '）' : ''))
+            : fallback
+              ? '白名单为空：当前按能力开关放行（未登记第三方工具默认拒绝）；勾选/取消会生成白名单'
+              : item.aliasOf
+                ? '兼容别名：与 ' + item.aliasOf + ' 共享放行/屏蔽状态（写策略时只记正名）'
+                : (usingDeny ? '勾选 = 屏蔽该工具' : '勾选 = 放行该工具');
         return (
           <label className={'check' + (disabled && !forceLocked ? ' disabled' : '')} title={title}>
             <input
               type="checkbox"
-              checked={forceLocked ? true : checked}
+              checked={forceLocked ? true : (featureLocked ? false : checked)}
               disabled={disabled}
               onChange={() => toggleTool(item, list)}
               aria-label={(usingDeny ? '屏蔽 ' : '放行 ') + item.name + (item.aliasOf ? '（别名，跟 ' + item.aliasOf + ' 同步）' : '')}

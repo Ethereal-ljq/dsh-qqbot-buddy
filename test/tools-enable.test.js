@@ -70,25 +70,45 @@ test('qqbot_enable：能力未开启时不谎报成功（2026-11-14 契约）', 
   assert.match(out.message, /不要臆造工具名/);
 });
 
-test('qqbot_enable：白名单显式放行可越过能力开关（线上回归）', async () => {
-  // 现场：能力开关 voice=false（默认拒绝），但 tools.allow 里有 qqbot_speak。
-  // 工具页三态按 isToolAllowed 显示「索引中」，而装载校验只看能力开关 → 报「能力未开启」，
-  // 模型于是告诉用户「调不了语音」。两边必须同一判定。
-  const settings = {
-    tools: {
-      mode: 'allow',
-      allow: ['qqbot_speak', 'qqbot_send_voice'],
-      capabilities: { voice: false },
-    },
+test('qqbot_enable：宿主能力可被白名单覆盖；业务总闸关闭时拒绝且不谎报', async () => {
+  // 宿主能力（imagegen=false）：白名单显式放行 generate_image 可越过宿主能力开关
+  const hostAllow = {
+    tools: { mode: 'allow', allow: ['generate_image'], capabilities: { imagegen: false } },
   };
-  const handle = makeTool({
-    getSettings: () => settings,
+  const hostHandle = makeTool({
+    getSettings: () => hostAllow,
+    knownTools: () => new Set(['generate_image']),
+  });
+  const hostOut = await hostHandle.tool.execute({ capability: 'imagegen' }, { agent: {} });
+  assert.equal(hostOut.ok, true, '白名单放行宿主工具应可开启');
+  assert.deepEqual(hostOut.groups, ['imagegen']);
+
+  // 业务直驱功能（voice.enabled=false）：白名单不可越权复活已关闭的业务功能
+  const voiceOff = {
+    voice: { enabled: false },
+    tools: { mode: 'allow', allow: ['qqbot_speak', 'qqbot_send_voice'] },
+  };
+  const voiceHandle = makeTool({
+    getSettings: () => voiceOff,
     knownTools: () => new Set(['qqbot_speak', 'qqbot_send_voice']),
   });
-  const out = await handle.tool.execute({ capability: 'voice' }, { agent: {} });
-  assert.equal(out.ok, true, '白名单放行后必须能开启');
-  assert.deepEqual(out.groups, ['voice']);
-  assert.match(out.message, /qqbot_speak/);
+  const voiceBlocked = await voiceHandle.tool.execute({ capability: 'voice' }, { agent: {} });
+  assert.equal(voiceBlocked.ok, false, '业务总闸 voice.enabled=false 时白名单不能越权复活');
+  assert.match(voiceBlocked.message, /功能「语音（TTS）」未启用/);
+
+  // 业务开启 + 白名单放行 → 正常开启
+  const voiceOn = {
+    voice: { enabled: true },
+    tools: { mode: 'allow', allow: ['qqbot_speak'] },
+  };
+  const voiceOnHandle = makeTool({
+    getSettings: () => voiceOn,
+    knownTools: () => new Set(['qqbot_speak', 'qqbot_send_voice']),
+  });
+  const voiceOk = await voiceOnHandle.tool.execute({ capability: 'voice' }, { agent: {} });
+  assert.equal(voiceOk.ok, true);
+  assert.deepEqual(voiceOk.groups, ['voice']);
+  assert.match(voiceOk.message, /qqbot_speak/);
 });
 
 test('qqbot_enable：未知工具被拒绝并如实说明；没有找到会话时抛错', async () => {

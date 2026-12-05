@@ -50,18 +50,20 @@ test('expandAliasedDefinitions：克隆别名、复用 execute/parameters、描�
   assert.equal(calls.length, 1);
 });
 
-test('别名跟随能力开关：voice/stickers 关闭时别名也不注册（allow 列表同样生效）', () => {
-  const defaultOff = { tools: { capabilities: { voice: false, stickers: false, vision: true } } };
-  assert.equal(isPluginToolEnabled({ settings: defaultOff, name: 'qqbot_send_voice' }), false);
-  assert.equal(isPluginToolEnabled({ settings: defaultOff, name: 'qqbot_send_image' }), false);
-  const voiceOn = { tools: { capabilities: { voice: true } } };
+test('别名跟随业务开关与白名单/黑名单（qqbot_send_image 已随 qqbot_send_file 与表情包解绑）', () => {
+  const off = { voice: { enabled: false }, stickers: { enabled: false }, tools: { capabilities: { vision: true } } };
+  assert.equal(isPluginToolEnabled({ settings: off, name: 'qqbot_send_voice' }), false);
+  assert.equal(isPluginToolEnabled({ settings: off, name: 'qqbot_send_emote' }), false, '表情包关闭时表情别名关闭');
+  assert.equal(isPluginToolEnabled({ settings: off, name: 'qqbot_send_image' }), true, 'qqbot_send_image 与表情包解绑，仍可用');
+  const voiceOn = { voice: { enabled: true } };
   assert.equal(isPluginToolEnabled({ settings: voiceOn, name: 'qqbot_send_voice' }), true);
-  const allowList = { tools: { mode: 'allow', allow: ['qqbot_send_image'], capabilities: { stickers: false } } };
-  assert.equal(isPluginToolEnabled({ settings: allowList, name: 'qqbot_send_image' }), true, '显式 allow 可越过能力开关');
-  // 别名与正名共享 allow/deny：线上配置档的白名单里只写了正名
-  const targetOnlyAllow = { tools: { mode: 'allow', allow: ['qqbot_speak'], capabilities: { voice: true } } };
+  // 业务总闸关闭时白名单不能越权复活别名
+  const blockedAllow = { voice: { enabled: false }, tools: { mode: 'allow', allow: ['qqbot_send_voice'] } };
+  assert.equal(isPluginToolEnabled({ settings: blockedAllow, name: 'qqbot_send_voice' }), false);
+  // 别名与正名共享 allow/deny：白名单里只写了正名时别名同样放行
+  const targetOnlyAllow = { voice: { enabled: true }, tools: { mode: 'allow', allow: ['qqbot_speak'] } };
   assert.equal(isPluginToolEnabled({ settings: targetOnlyAllow, name: 'qqbot_send_voice' }), true, 'allow 只写正名时别名也放行');
-  const aliasDeny = { tools: { mode: 'allow', allow: ['qqbot_speak'], deny: ['qqbot_send_voice'], capabilities: { voice: true } } };
+  const aliasDeny = { voice: { enabled: true }, tools: { mode: 'allow', allow: ['qqbot_speak'], deny: ['qqbot_send_voice'] } };
   assert.equal(isPluginToolEnabled({ settings: aliasDeny, name: 'qqbot_speak' }), false, 'deny 别名时正名同样拒绝');
   assert.ok(enabledPluginTools(voiceOn).includes('qqbot_send_voice'));
 });

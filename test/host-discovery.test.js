@@ -68,15 +68,20 @@ test('发现全集：插件工具 + 能力挂载的宿主工具 + 全局视图',
   assert.equal(byName.mcp__fs__read.control, 'global');
 });
 
-test('可见性：能力关掉后对应工具不可见，插件工具按 deny/allow/能力判定', () => {
-  const discovery = createDiscovery({ ctx: fakeCtx([]), runtime: fakeRuntime(() => ({
-    tools: { capabilities: { workspace: false, web: true, memory: false, stickers: false, vision: false, skills: false, shell: false }, deny: ['qqbot_send_sticker'] },
+test('可见性：能力与业务开关关掉后对应工具不可见，未登记第三方默认拒绝', () => {
+  const discovery = createDiscovery({ ctx: fakeCtx(['mcp__ext__run']), runtime: fakeRuntime(() => ({
+    memory: { enabled: false },
+    stickers: { enabled: false },
+    tools: { capabilities: { workspace: false, web: true, vision: false, skills: false, shell: false }, deny: ['qqbot_send_card'] },
   })) });
   const visible = discovery.visibleNames({ profileId: 'p1' });
   assert.ok(!visible.includes('read'), 'workspace 关闭后 read 不可见');
   assert.ok(visible.includes('web_search'), 'web 开启应可见');
-  assert.ok(!visible.includes('memory_save'), 'memory 关闭后不可见');
-  assert.ok(!visible.includes('qqbot_send_sticker'), '显式 deny 优先');
+  assert.ok(!visible.includes('memory_save'), 'memory.enabled=false 后不可见');
+  assert.ok(!visible.includes('qqbot_send_sticker'), 'stickers.enabled=false 后不可见');
+  assert.ok(visible.includes('qqbot_send_file'), 'qqbot_send_file 已与 stickers 解绑，仍可见');
+  assert.ok(!visible.includes('qqbot_send_card'), '显式 deny 优先');
+  assert.ok(!visible.includes('mcp__ext__run'), '未登记第三方工具默认拒绝');
 });
 
 test('技能快照：refresh 后可同步读取', async () => {

@@ -136,15 +136,19 @@ test('默认能力下注册全部 QQ 工具（send_file/send_card/quote_reply/de
   assert.ok(rig.botCtx.effects[0].label.includes('qqbot-buddy.tool:'));
 });
 
-test('能力关闭：stickers=false 只跳过发送/表情工具，vision=false 跳过看图', async () => {
+test('能力/业务开关关闭：stickers.enabled=false 跳过表情包但保留 qqbot_send_file，vision=false 跳过看图', async () => {
   const settings = {
-    tools: { capabilities: { workspace: true, web: true, memory: true, stickers: false, vision: false, skills: false, imagegen: false } },
+    stickers: { enabled: false },
+    tools: { capabilities: { workspace: true, web: true, vision: false, skills: false, imagegen: false } },
   };
   const rig = createRig({ runtime: createRuntime({ withStickers: true }) });
   await run(rig, settings);
   const names = rig.botCtx.definitions.map((item) => item.name);
-  // qqbot_enable 是元工具：force 注册（否则被动工具没有点亮入口），能力关闭不影响它
-  assert.deepEqual(names.sort(), ['qqbot_enable', 'qqbot_quote_reply', 'qqbot_send_card'].sort());
+  // qqbot_send_file / qqbot_send_image 已从表情包解绑，关表情包仍保留发文件/发图能力
+  assert.deepEqual(
+    names.sort(),
+    ['qqbot_enable', 'qqbot_quote_reply', 'qqbot_send_card', 'qqbot_send_file', 'qqbot_send_image'].sort(),
+  );
 });
 
 test('deny/allow 列表对插件工具同样生效（deny 优先）', async () => {
@@ -180,37 +184,38 @@ test('agentCtx.tools 不可用时不抛错，返回空结果', async () => {
   const result = await factory({ agentCtx: {}, agent: {}, runtime: createBotRuntime(), settings: baseSettings, peer: 'c2c:U1', botId: 'bot-1' });
   assert.deepEqual(result, { registered: [], skipped: [] });
 });
-test('语音能力：默认关不注册 qqbot_speak；开启 voice 且 tts 已装配才注册', async () => {
-  // 1) 默认能力（voice=false）：即便 runtime.tts 已装配也不注册
+test('语音能力：由 voice.enabled 单源控制；默认关不注册，开启且 tts 已装配才注册', async () => {
+  // 1) 默认（voice.enabled=false）：即便 runtime.tts 已装配也不注册
   const rig = createRig({ runtime: createRuntime({ withTts: true }) });
   await run(rig);
   let names = rig.botCtx.definitions.map((item) => item.name);
-  assert.ok(!names.includes('qqbot_speak'), 'voice 能力默认关闭，不应注册 qqbot_speak');
+  assert.ok(!names.includes('qqbot_speak'), 'voice.enabled 默认关闭，不应注册 qqbot_speak');
 
-  // 2) 显式开启 voice 能力 + tts 可用 -> 注册
+  // 2) 显式开启 voice.enabled + tts 可用 -> 注册
   const voiceOn = {
-    tools: { capabilities: { ...baseSettings.tools.capabilities, voice: true } },
+    voice: { enabled: true },
+    tools: { capabilities: { ...baseSettings.tools.capabilities } },
   };
   const rig2 = createRig({ runtime: createRuntime({ withTts: true }) });
   await run(rig2, voiceOn);
   names = rig2.botCtx.definitions.map((item) => item.name);
-  assert.ok(names.includes('qqbot_speak'), '开启 voice 后应注册 qqbot_speak');
+  assert.ok(names.includes('qqbot_speak'), '开启 voice.enabled 后应注册 qqbot_speak');
   const speak = rig2.botCtx.definitions.find((item) => item.name === 'qqbot_speak');
   assert.equal(typeof speak.execute, 'function');
   // 兼容别名：模型常把语音工具猜成 qqbot_send_voice，注册成同一实现，避免 unknown tool
-  assert.ok(names.includes('qqbot_send_voice'), '开启 voice 后应同时注册兼容别名 qqbot_send_voice');
+  assert.ok(names.includes('qqbot_send_voice'), '开启 voice.enabled 后应同时注册兼容别名 qqbot_send_voice');
   const voiceAlias = rig2.botCtx.definitions.find((item) => item.name === 'qqbot_send_voice');
   assert.equal(voiceAlias.execute, speak.execute, '别名必须复用 qqbot_speak 的 execute');
 
-  // 3) 能力开了但 tts 未装配 -> 依赖缺失降级不注册
+  // 3) 业务开关开了但 tts 未装配 -> 依赖缺失降级不注册
   const rig3 = createRig({ runtime: createRuntime({ withTts: false }) });
   const result3 = await run(rig3, voiceOn);
   names = rig3.botCtx.definitions.map((item) => item.name);
   assert.ok(!names.includes('qqbot_speak'), 'tts 缺失时应降级不注册');
-  assert.ok(!result3.skipped.includes('qqbot_speak'), '能力已开启，不属于「能力关闭跳过」');
+  assert.ok(!result3.skipped.includes('qqbot_speak'), '业务已开启，不属于「策略关闭跳过」');
 });
 
-test('数据类工具：memory/kb/members 已装配时注册 memory_* / knowledge_* / member_*', async () => {
+test('数据类工具：memory/kb/members 各自受 *.enabled 业务总闸单源控制', async () => {
   const rig = createRig({ runtime: createRuntime({ withStickers: true, withData: true }) });
   await run(rig);
   const names = rig.botCtx.definitions.map((item) => item.name);
@@ -221,14 +226,17 @@ test('数据类工具：memory/kb/members 已装配时注册 memory_* / knowledg
   ]) {
     assert.ok(names.includes(expected), '缺少数据工具: ' + expected);
   }
-  // memory 能力关闭时 memory_* 跳过，但 knowledge/member 仍注册
+  // memory.enabled=false 时 memory_* 跳过，kb/members 仍注册；关闭 kb/members 同样各自跳过
   const settings = {
-    tools: { capabilities: { workspace: true, web: true, memory: false, stickers: true, vision: true, skills: false, imagegen: false } },
+    memory: { enabled: false },
+    kb: { enabled: false },
+    members: { enabled: true },
+    tools: { capabilities: { workspace: true, web: true, vision: true, skills: false, imagegen: false } },
   };
   const rig2 = createRig({ runtime: createRuntime({ withData: true }) });
   await run(rig2, settings);
   const names2 = rig2.botCtx.definitions.map((item) => item.name);
   assert.ok(!names2.includes('memory_save'));
-  assert.ok(names2.includes('knowledge_search'));
+  assert.ok(!names2.includes('knowledge_search'));
   assert.ok(names2.includes('member_lookup'));
 });

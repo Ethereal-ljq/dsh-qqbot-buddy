@@ -10,8 +10,8 @@ import {
 } from '../lib/tools/activation.js';
 
 test('matchGroups：只认用户原话里的触发词', () => {
-  // 能力默认关闭时组不可点亮（生图/语音默认关），测试显式打开
-  const on = { tools: { capabilities: { imagegen: true, voice: true } } };
+  // 能力默认关闭时组不可点亮（生图/语音默认关），测试显式打开（voice 由 voice.enabled 单源控制）
+  const on = { voice: { enabled: true }, tools: { capabilities: { imagegen: true } } };
   assert.deepEqual(matchGroups('帮我画一张猫', on), ['imagegen']);
   assert.deepEqual(matchGroups('发条语音给我', on), ['voice']);
   assert.deepEqual(matchGroups('今天中午吃什么', on), []);
@@ -19,7 +19,7 @@ test('matchGroups：只认用户原话里的触发词', () => {
   assert.deepEqual(matchGroups(null, on), []);
   assert.deepEqual(matchGroups('帮我画一张猫', {}), [], '能力关闭时不要点亮');
   // 一句话命中多个组
-  const both = matchGroups('生成一张图然后发个语音', { tools: { capabilities: { imagegen: true, voice: true } } });
+  const both = matchGroups('生成一张图然后发个语音', on);
   assert.ok(both.includes('imagegen'));
   assert.ok(both.includes('voice'));
 });
@@ -59,16 +59,25 @@ test('setActivation 覆盖、addActivation 累加，activationOf 返回快照', 
   assert.deepEqual(activationOf({}, 'p'), { groups: [], tools: [] }, '未知 runtime 返回空快照');
 });
 
-test('策略判定：白名单显式放行可越过能力开关（2026-11-14 修复）', () => {
-  // 默认拒绝 + 白名单放行 = 可用；激活路由/分组可用性必须与 isToolAllowed 一致
-  const override = { tools: { mode: 'allow', allow: ['qqbot_speak', 'qqbot_send_voice'], capabilities: { voice: false } } };
-  assert.equal(groupAvailable({ settings: override, groupId: 'voice' }), true, '白名单越过能力开关');
-  assert.deepEqual(matchGroups('用语音说一句', override), ['voice'], '触发词也要能点亮它');
-  // 能力开但白名单没放行 → 不可用（白名单模式下以列表为准）
-  const denied = { tools: { mode: 'allow', allow: ['qqbot_send_file'], capabilities: { voice: true } } };
+test('策略判定：宿主能力可被白名单覆盖；业务总闸关闭时白名单不可越权复活', () => {
+  // 宿主能力（imagegen）：白名单显式放行可覆盖 capabilities.imagegen=false
+  const hostOverride = { tools: { mode: 'allow', allow: ['generate_image'], capabilities: { imagegen: false } } };
+  assert.equal(groupAvailable({ settings: hostOverride, groupId: 'imagegen' }), true, '白名单可覆盖宿主能力开关');
+  assert.deepEqual(matchGroups('帮我画一张猫', hostOverride), ['imagegen'], '触发词也要能点亮它');
+
+  // 业务直驱功能（voice）：voice.enabled=false 硬短路，白名单不能越权复活已关闭的业务功能
+  const voiceBlocked = { voice: { enabled: false }, tools: { mode: 'allow', allow: ['qqbot_speak', 'qqbot_send_voice'] } };
+  assert.equal(groupAvailable({ settings: voiceBlocked, groupId: 'voice' }), false, '业务总闸关闭时不可用');
+  assert.deepEqual(matchGroups('用语音说一句', voiceBlocked), []);
+
+  // 业务开启 + 白名单放行 → 可用
+  const voiceAllowed = { voice: { enabled: true }, tools: { mode: 'allow', allow: ['qqbot_speak'] } };
+  assert.equal(groupAvailable({ settings: voiceAllowed, groupId: 'voice' }), true);
+  assert.deepEqual(matchGroups('用语音说一句', voiceAllowed), ['voice']);
+
+  // 业务开但白名单没放行 → 不可用（白名单模式下以列表为准）
+  const denied = { voice: { enabled: true }, tools: { mode: 'allow', allow: ['qqbot_send_file'] } };
   assert.equal(groupAvailable({ settings: denied, groupId: 'voice' }), false, '不在白名单就是不可用');
-  // 能力关 + 白名单为空 → 仍按能力开关拒绝
-  assert.equal(groupAvailable({ settings: { tools: { capabilities: { voice: false } } }, groupId: 'voice' }), false);
 });
 
 test('粘滞激活（2026-11-14）：会话内只增不减，只有重置才清空', () => {
@@ -83,8 +92,8 @@ test('粘滞激活（2026-11-14）：会话内只增不减，只有重置才清�
   assert.deepEqual(activationOf(runtime, 'p').groups, [], '/new 或会话释放才清空');
 });
 
-test('listGroups：按能力开关算可用性', () => {
-  const groups = listGroups({ tools: { capabilities: { imagegen: false, voice: true } } });
+test('listGroups：按能力/业务开关算可用性', () => {
+  const groups = listGroups({ voice: { enabled: true }, tools: { capabilities: { imagegen: false } } });
   const byId = Object.fromEntries(groups.map((item) => [item.id, item]));
   assert.equal(byId.imagegen.available, false);
   assert.equal(byId.voice.available, true);

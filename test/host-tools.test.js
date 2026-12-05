@@ -39,10 +39,10 @@ test('默认能力：workspace/web/memory/stickers/vision 开，skills/imagegen 
   assert.ok(!plan.allowSet.has('bash'), '命令执行(shell)默认关闭');
 });
 
-test('能力开关：关 workspace 后文件工具全部不可见', () => {
+test('能力开关：关 workspace 与 memory.enabled 后对应工具不可见', () => {
   const view = viewOf(['read', 'write', 'web_search', 'memory_save']);
   const discovered = collectDiscovered(view);
-  const plan = computePolicy({ settings: { tools: { capabilities: { workspace: false, web: true, memory: false } } }, discovered });
+  const plan = computePolicy({ settings: { memory: { enabled: false }, tools: { capabilities: { workspace: false, web: true } } }, discovered });
   assert.deepEqual(plan.allow, ['web_search']);
 });
 

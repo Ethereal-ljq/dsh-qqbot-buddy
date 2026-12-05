@@ -287,6 +287,14 @@ export function normToolTiers(raw: unknown): Record<string, ToolTier> {
   return out;
 }
 
+function normToolPolicyCode(raw: string): ToolItem['policyCode'] {
+  if (raw === 'allowed' || raw === 'denied' || raw === 'feature_disabled'
+    || raw === 'capability_disabled' || raw === 'not_in_allowlist' || raw === 'unclassified_default_deny') {
+    return raw;
+  }
+  return undefined;
+}
+
 function normToolItem(raw: unknown): ToolItem {
   const r = rec(raw);
   const tierRaw = str(val(r, 'tier'));
@@ -306,6 +314,9 @@ function normToolItem(raw: unknown): ToolItem {
     declared: val(r, 'declared') === undefined || val(r, 'declared') === null ? null : bool(val(r, 'declared')),
     indexed: val(r, 'indexed') === undefined || val(r, 'indexed') === null ? null : bool(val(r, 'indexed')),
     reason: val(r, 'reason') === undefined ? undefined : str(val(r, 'reason')),
+    policyCode: normToolPolicyCode(str(val(r, 'policyCode'))),
+    policyFeature: val(r, 'policyFeature') === undefined || val(r, 'policyFeature') === null || val(r, 'policyFeature') === '' ? null : str(val(r, 'policyFeature')),
+    policyLocked: bool(val(r, 'policyLocked'), false),
     aliasOf: val(r, 'aliasOf') === undefined || val(r, 'aliasOf') === null || val(r, 'aliasOf') === '' ? null : str(val(r, 'aliasOf')),
     related: Array.isArray(val(r, 'related')) ? (val(r, 'related') as unknown[]).map((name) => str(name)).filter((name) => name !== '') : undefined,
     force: bool(val(r, 'force'), false),
@@ -325,6 +336,7 @@ function normToolGroups(raw: unknown): ToolGroup[] {
       label: str(val(r, 'label')),
       capability: val(r, 'capability') === undefined || val(r, 'capability') === null ? null : str(val(r, 'capability')),
       tools: strings(val(r, 'tools')),
+      available: val(r, 'available') === undefined ? undefined : bool(val(r, 'available')),
     };
   }).filter((group) => group.id !== '');
 }

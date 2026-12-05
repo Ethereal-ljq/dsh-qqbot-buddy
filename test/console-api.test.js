@@ -353,11 +353,12 @@ test('tools 三态：按配置档算出「已声明 / 索引中 / 不可用」',
   // 能力默认关闭（shell）：不可用 + 真实原因
   assert.equal(byName.get('bash').state, 'disabled');
   assert.match(byName.get('bash').reason, /未开启/);
-  // 无能力归属的第三方工具：全局注册即声明
-  assert.equal(byName.get('custom').state, 'declared');
-  assert.equal(tools.data.stateSummary.declared, 2);
+  // 未登记的第三方工具：默认拒绝（需显式放行），兑现「默认拒绝新插件」安全承诺
+  assert.equal(byName.get('custom').state, 'disabled');
+  assert.equal(byName.get('custom').policyCode, 'unclassified_default_deny');
+  assert.equal(tools.data.stateSummary.declared, 1);
   assert.equal(tools.data.stateSummary.indexed, 1);
-  assert.equal(tools.data.stateSummary.disabled, 1);
+  assert.equal(tools.data.stateSummary.disabled, 2);
   assert.ok(tools.data.preset && tools.data.preset.id.startsWith('qqbot-buddy'));
 });
 

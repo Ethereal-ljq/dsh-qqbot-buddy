@@ -300,6 +300,12 @@ export interface ToolItem {
   indexed?: boolean | null;
   /** 不可用/未声明的原因（tooltip 用）。 */
   reason?: string;
+  /** 结构化策略裁决码（与执行层 / /tools 同源） */
+  policyCode?: 'allowed' | 'denied' | 'feature_disabled' | 'capability_disabled' | 'not_in_allowlist' | 'unclassified_default_deny';
+  /** 对应的业务直驱能力名（voice/stickers/memory/messages/kb/members） */
+  policyFeature?: string | null;
+  /** 业务功能总闸关闭时锁定放行操作（白名单不可越权复活） */
+  policyLocked?: boolean;
   /** 兼容别名指向的正名（如 qqbot_send_image → qqbot_send_file） */
   aliasOf?: string | null;
   /** 与本工具共享权限的名字集合（正名 + 别名） */
@@ -322,6 +328,7 @@ export interface ToolGroup {
   label: string;
   capability: string | null;
   tools: string[];
+  available?: boolean;
 }
 
 export type ToolState = 'declared' | 'indexed' | 'disabled' | 'unknown';

@@ -5,12 +5,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  FEATURE_CAPABILITIES,
+  HOST_CAPABILITY_KEYS,
   CAPABILITY_TOOLS,
   CAPABILITY_BOUNDARIES,
   DEFAULT_CAPABILITIES,
   PLUGIN_TOOL_CAPABILITIES,
   PLUGIN_TOOL_NAMES,
   resolveCapabilities,
+  toolPolicyDecision,
   isPluginToolEnabled,
   enabledPluginTools,
   ACTIVATION_GROUPS,
@@ -35,50 +38,85 @@ test('能力 key 与主配置 schema 的 tools.capabilities 文档一致', () =>
   assert.equal(item.type, 'json');
   assert.deepEqual(Object.keys(CAPABILITY_TOOLS).sort(), Object.keys(DEFAULT_CAPABILITIES).sort(), '映射与默认值必须覆盖同一集合');
   assert.deepEqual(CAPABILITY_TOOLS.voice, [], 'voice 没有宿主全局工具（只有插件工具 qqbot_speak）');
-  // schema 的 help 里列出了可用能力 id：catalog 必须全部覆盖，避免控制台显示的能力没有实现
-  for (const capability of Object.keys(CAPABILITY_TOOLS)) {
-    assert.ok(String(item.help).includes('"' + capability + '"'), 'schema help 缺少能力描述: ' + capability);
+  // schema 的 tools.capabilities help 只列纯宿主/外部能力；业务能力由各自 *.enabled 单源控制
+  for (const capability of HOST_CAPABILITY_KEYS) {
+    assert.ok(String(item.help).includes('"' + capability + '"'), 'schema help 缺少宿主能力描述: ' + capability);
+  }
+  for (const feature of Object.keys(FEATURE_CAPABILITIES)) {
+    assert.ok(!String(item.help).includes('"' + feature + '"'), '业务直驱能力不应重复列在 tools.capabilities JSON 示例里: ' + feature);
   }
 });
 
-test('插件工具能力归属齐全（发送/表情/看图）', () => {
+test('插件工具能力归属齐全（qqbot_send_file 已从表情包解绑；数据工具全量接入业务总闸）', () => {
   for (const name of PLUGIN_TOOL_NAMES) {
     assert.ok(Object.prototype.hasOwnProperty.call(PLUGIN_TOOL_CAPABILITIES, name));
   }
-  assert.equal(PLUGIN_TOOL_CAPABILITIES.qqbot_send_file, 'stickers');
+  assert.equal(PLUGIN_TOOL_CAPABILITIES.qqbot_send_file, null, 'qqbot_send_file 与表情包解绑，属基础 QQ 发送能力');
+  assert.equal(PLUGIN_TOOL_CAPABILITIES.qqbot_send_image, null, 'qqbot_send_image 跟随 qqbot_send_file 解绑');
   assert.equal(PLUGIN_TOOL_CAPABILITIES.qqbot_sticker_save, 'stickers');
   assert.equal(PLUGIN_TOOL_CAPABILITIES.qqbot_send_sticker, 'stickers');
   assert.equal(PLUGIN_TOOL_CAPABILITIES.qqbot_describe_image, 'vision');
   assert.equal(PLUGIN_TOOL_CAPABILITIES.qqbot_speak, 'voice');
+  assert.equal(PLUGIN_TOOL_CAPABILITIES.knowledge_search, 'kb');
+  assert.equal(PLUGIN_TOOL_CAPABILITIES.member_lookup, 'members');
   assert.equal(PLUGIN_TOOL_CAPABILITIES.qqbot_send_card, null, '卡片工具与能力开关无关');
   assert.equal(PLUGIN_TOOL_CAPABILITIES.qqbot_quote_reply, null);
 });
 
-test('语音能力：默认关闭、qqbot_speak 归属 voice、边界文案存在', () => {
+test('语音能力：由 voice.enabled 单源控制，忽略旧 tools.capabilities.voice', () => {
   assert.equal(DEFAULT_CAPABILITIES.voice, false, '语音合成默认关闭（会产生费用/文件落盘）');
   assert.equal(resolveCapabilities({}).voice, false);
   assert.equal(PLUGIN_TOOL_CAPABILITIES.qqbot_speak, 'voice');
   assert.equal(isPluginToolEnabled({ settings: {}, name: 'qqbot_speak' }), false, '默认不注册 qqbot_speak');
   assert.equal(
     isPluginToolEnabled({ settings: { tools: { capabilities: { voice: true } } }, name: 'qqbot_speak' }),
+    false,
+    '旧 tools.capabilities.voice=true 不应绕过 voice.enabled',
+  );
+  assert.equal(
+    isPluginToolEnabled({ settings: { voice: { enabled: true } }, name: 'qqbot_speak' }),
     true,
-    '显式开启 voice 能力后应注册',
+    '显式开启 voice.enabled 后应注册',
   );
   assert.ok(String(CAPABILITY_BOUNDARIES.voice || '').includes('qqbot_speak'), '能力边界应提示 qqbot_speak 的用法');
 });
 
-test('resolveCapabilities：默认值 + 局部覆盖，非法值忽略', () => {
+test('resolveCapabilities：宿主能力读 tools.capabilities，业务能力单源读 *.enabled，非法值忽略', () => {
   assert.deepEqual(resolveCapabilities({}), DEFAULT_CAPABILITIES);
-  const caps = resolveCapabilities({ tools: { capabilities: { vision: false, stickers: true, imagegen: 'yes' } } });
+  const caps = resolveCapabilities({
+    stickers: { enabled: false },
+    voice: { enabled: true },
+    kb: { enabled: false },
+    members: { enabled: false },
+    tools: { capabilities: { vision: false, stickers: true, voice: false, imagegen: 'yes', jobs: false } },
+  });
   assert.equal(caps.vision, false);
-  assert.equal(caps.stickers, true);
+  assert.equal(caps.jobs, false);
+  assert.equal(caps.stickers, false, '业务开关 stickers.enabled 覆盖旧 capabilities.stickers');
+  assert.equal(caps.voice, true, '业务开关 voice.enabled 覆盖旧 capabilities.voice');
+  assert.equal(caps.kb, false);
+  assert.equal(caps.members, false);
   assert.equal(caps.imagegen, false, '非布尔值应被忽略并回落默认');
   assert.equal(caps.workspace, true);
 });
 
-test('isPluginToolEnabled：allow 非空时只放行列表内；空 allow 回退能力开关；deny 优先', () => {
-  const whitelist = { tools: { capabilities: { stickers: false, vision: true, memory: false }, deny: ['qqbot_send_card'], allow: ['qqbot_sticker_save'] } };
-  assert.equal(isPluginToolEnabled({ settings: whitelist, name: 'qqbot_sticker_save' }), true, '显式 allow 可越过能力开关');
+test('toolPolicyDecision / isPluginToolEnabled：三层短路（deny > 业务开关 > allow/默认拒绝 > 宿主能力）', () => {
+  // 业务开关关闭时，白名单不能越权复活
+  const featureOff = {
+    stickers: { enabled: false },
+    memory: { enabled: false },
+    tools: { mode: 'allow', allow: ['qqbot_sticker_save', 'qqbot_describe_image'], capabilities: { vision: false } },
+  };
+  assert.equal(toolPolicyDecision({ settings: featureOff, name: 'qqbot_sticker_save' }).code, 'feature_disabled');
+  assert.equal(isPluginToolEnabled({ settings: featureOff, name: 'qqbot_sticker_save' }), false, '业务总闸关闭时白名单不能越权');
+  assert.equal(isPluginToolEnabled({ settings: featureOff, name: 'qqbot_describe_image' }), true, '宿主能力 vision 仍可被显式 allow 覆盖');
+
+  const whitelist = {
+    stickers: { enabled: true },
+    memory: { enabled: false },
+    tools: { capabilities: { vision: true }, deny: ['qqbot_send_card'], allow: ['qqbot_sticker_save'] },
+  };
+  assert.equal(isPluginToolEnabled({ settings: whitelist, name: 'qqbot_sticker_save' }), true);
   assert.equal(isPluginToolEnabled({ settings: whitelist, name: 'qqbot_send_file' }), false, '不在白名单 -> 不注册');
   assert.equal(isPluginToolEnabled({ settings: whitelist, name: 'qqbot_send_card' }), false, 'deny 永远优先');
   assert.equal(isPluginToolEnabled({ settings: whitelist, name: 'qqbot_describe_image' }), false, '白名单外的工具即使能力开启也隐藏');
@@ -90,19 +128,33 @@ test('isPluginToolEnabled：allow 非空时只放行列表内；空 allow 回退
     '白名单非空时插件工具只留列表内（含共享权限的别名）',
   );
 
-  const capabilityOnly = { tools: { capabilities: { stickers: false, vision: true, memory: false }, deny: ['qqbot_send_card'] } };
+  // 空 allow（默认拒绝态）：关闭 stickers/memory 不影响 qqbot_send_file/qqbot_send_image
+  const capabilityOnly = {
+    stickers: { enabled: false },
+    memory: { enabled: false },
+    tools: { capabilities: { vision: true }, deny: ['qqbot_send_card'] },
+  };
   assert.equal(isPluginToolEnabled({ settings: capabilityOnly, name: 'qqbot_sticker_save' }), false);
+  assert.equal(isPluginToolEnabled({ settings: capabilityOnly, name: 'qqbot_send_file' }), true, '关表情包不影响 qqbot_send_file');
   assert.equal(isPluginToolEnabled({ settings: capabilityOnly, name: 'qqbot_describe_image' }), true, 'vision 开启');
   assert.deepEqual(
     enabledPluginTools(capabilityOnly).sort(),
     [
+      'qqbot_send_file', 'qqbot_send_image',
       'qqbot_describe_image', 'qqbot_quote_reply', 'qqbot_enable',
       'knowledge_read', 'knowledge_save', 'knowledge_search', 'member_lookup', 'member_note',
-      // messages 能力默认开 -> 历史检索工具注册
       'chat_history_search', 'chat_history_recent',
     ].sort(),
-    '空 allow 回退能力开关：memory 能力关闭 -> memory_* 跳过；knowledge/member 无独立能力开关 -> 保留',
   );
+
+  // 未登记的第三方/MCP 及 3 个未归属宿主全局工具默认拒绝
+  for (const name of ['mcp__ext__run', 'canvas_state', 'view_canvas', 'working_directory']) {
+    const decision = toolPolicyDecision({ settings: {}, name });
+    assert.equal(decision.allowed, false, name + ' 默认策略下必须默认拒绝');
+    assert.equal(decision.code, 'unclassified_default_deny');
+  }
+  assert.equal(toolPolicyDecision({ settings: { tools: { mode: 'allow', allow: ['canvas_state'] } }, name: 'canvas_state' }).allowed, true);
+  assert.equal(toolPolicyDecision({ settings: { tools: { mode: 'deny' } }, name: 'mcp__ext__run' }).allowed, true);
 });
 
 test('工具档位：插件工具全部登记；默认主动集很小，生图/语音/卡片/文件/命令是被动', () => {
