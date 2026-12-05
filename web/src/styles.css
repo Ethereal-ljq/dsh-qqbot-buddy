@@ -1989,6 +1989,27 @@ button.mode-card:focus-visible { outline: 2px solid var(--accent); outline-offse
 .tool-acc-item:last-child {
   border-bottom: 0;
 }
+.skill-acc-items-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 0 5px;
+  font-size: 11px;
+  color: var(--ink-3);
+  border-bottom: 1px solid var(--hairline);
+}
+.skill-acc-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.skill-acc-item:last-child {
+  border-bottom: 0;
+}
 .tool-acc-item-main {
   display: flex;
   flex-direction: column;

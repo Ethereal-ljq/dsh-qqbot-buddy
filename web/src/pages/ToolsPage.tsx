@@ -45,6 +45,27 @@ const TIER_LABEL: Record<ToolTier, string> = {
   cold: '冷备',
 };
 
+const SKILL_LAYER_META: Record<string, { label: string; desc: string; rank: number }> = {
+  'project-dsh': { label: '项目级 · DSH 技能', desc: '<workspace>/.dsh/skills（优先级最高，同名覆盖全局）', rank: 100 },
+  'project-agents': { label: '项目级 · Agents 技能', desc: '<workspace>/.agents/skills（工作区通用技能）', rank: 200 },
+  custom: { label: '自定义目录技能', desc: '显式挂载的自定义技能目录', rank: 300 },
+  'user-dsh': { label: '用户全局 · DSH 技能', desc: '~/.dsh/skills（本机 DSH 全局技能）', rank: 400 },
+  'user-agents': { label: '用户全局 · Agents 技能', desc: '~/.agents/skills（本机跨 Agent 共享技能）', rank: 500 },
+  builtin: { label: '宿主内置技能', desc: 'DSH 宿主随包提供的内置技能', rank: 600 },
+  plugin: { label: '插件内置技能', desc: '已安装插件自带的技能', rank: 650 },
+};
+
+function skillLayerOf(source: string) {
+  const key = (source || 'skill').trim().toLowerCase() || 'skill';
+  if (SKILL_LAYER_META[key]) return { id: key, ...SKILL_LAYER_META[key] };
+  return {
+    id: key,
+    label: key === 'skill' ? '默认技能目录' : '其他来源 · ' + source,
+    desc: '宿主或第三方 provider 注册的技能',
+    rank: 900,
+  };
+}
+
 function relatedNamesOf(item: ToolItem): string[] {
   if (Array.isArray(item.related) && item.related.length > 0) return item.related;
   return [item.name];
@@ -141,6 +162,8 @@ export function ToolsPage() {
   const [filter, setFilter] = useState('');
   const [toolFilter, setToolFilter] = useState<ToolFilter>('all');
   const [toolView, setToolView] = useState<ToolView>('cards');
+  const [skillView, setSkillView] = useState<ToolView>('cards');
+  const [skillFilter, setSkillFilter] = useState('');
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [moreOpen, setMoreOpen] = useState(false);
   const [pathInput, setPathInput] = useState('');
@@ -368,6 +391,7 @@ export function ToolsPage() {
       setDiscoveryNote(note);
       notify(removed.length > 0 ? 'info' : 'ok', note);
       tools.reload();
+      skills.reload();
     } catch (err) {
       const error = toApiError(err);
       notify('error', '刷新发现失败：' + error.message);
@@ -432,15 +456,65 @@ export function ToolsPage() {
     }
   };
 
+  const isSkillChecked = (name: string) => {
+    if (!skillsDraft) return false;
+    if (skillsDraft.mode === 'all' || skillAllowFallback) return true;
+    return skillsDraft.allow.includes(name);
+  };
+
   const toggleSkill = (name: string) => {
+    const allNames = (skills.data?.items ?? []).map((item) => item.name);
     setSkillsDraft((prev) => {
       if (!prev) return prev;
+      // 处于「全部可见」或「空白名单回退全放行」时，取消勾选某一项应切为白名单并保留其余项
+      if (prev.mode === 'all' || prev.allow.length === 0) {
+        return { mode: 'allow', allow: allNames.filter((item) => item !== name) };
+      }
       const current = new Set(prev.allow);
       if (current.has(name)) current.delete(name);
       else current.add(name);
       return { ...prev, allow: [...current] };
     });
   };
+
+  const toggleSkillLayer = (layerItems: SkillItem[], enableAll: boolean) => {
+    const allNames = (skills.data?.items ?? []).map((item) => item.name);
+    const layerNames = new Set(layerItems.map((item) => item.name));
+    setSkillsDraft((prev) => {
+      if (!prev) return prev;
+      const base = prev.mode === 'all' || prev.allow.length === 0 ? new Set(allNames) : new Set(prev.allow);
+      for (const name of layerNames) {
+        if (enableAll) base.add(name);
+        else base.delete(name);
+      }
+      return { mode: 'allow', allow: [...base] };
+    });
+  };
+
+  const resetSkillsDraft = () => {
+    if (skills.data) setSkillsDraft(cloneValue(skills.data.policy));
+  };
+
+  const skillKeyword = skillFilter.trim().toLowerCase();
+  const filteredSkills = useMemo(() => {
+    const list = skills.data?.items ?? [];
+    if (skillKeyword === '') return list;
+    return list.filter((item) => [item.name, item.source || '', item.description || '']
+      .some((field) => field.toLowerCase().includes(skillKeyword)));
+  }, [skills.data, skillKeyword]);
+
+  const skillGroups = useMemo(() => {
+    const map = new Map<string, { id: string; label: string; desc: string; rank: number; items: SkillItem[] }>();
+    for (const item of filteredSkills) {
+      const meta = skillLayerOf(item.source || 'skill');
+      const existing = map.get(meta.id);
+      if (existing) existing.items.push(item);
+      else map.set(meta.id, { ...meta, items: [item] });
+    }
+    return [...map.values()]
+      .sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label))
+      .map((group) => ({ ...group, items: [...group.items].sort((a, b) => a.name.localeCompare(b.name)) }));
+  }, [filteredSkills]);
 
   const saveSkills = async () => {
     if (!profileId || !skillsDraft) return;
@@ -1377,14 +1451,38 @@ export function ToolsPage() {
           {tools.data?.note ? <p className="panel-note">{tools.data.note}</p> : null}
         </>
       ) : tab === 'skills' ? (
-        <section className="panel">
-          <header className="panel-head">
-            <div>
-              <h2 className="panel-title">技能目录</h2>
-              <p className="panel-desc">按配置档过滤模型侧技能目录；改动在创建新会话时生效。</p>
+        <>
+          <div className={'tools-sticky-bar' + (skillsDirty ? ' is-dirty' : '')}>
+            <div className="tools-sticky-left">
+              <select
+                className="input select-compact"
+                value={profileId}
+                aria-label="技能策略配置档"
+                onChange={(event) => setProfileId(event.target.value)}
+              >
+                {profiles.map((profile) => (
+                  <option key={profile.id} value={profile.id}>
+                    {profile.name}{profile.isDefault ? '（默认）' : ''}
+                  </option>
+                ))}
+              </select>
+              <div className="segmented" role="group" aria-label="技能视图切换">
+                <button type="button" className={'seg-btn' + (skillView === 'cards' ? ' active' : '')} onClick={() => setSkillView('cards')}>分层列表</button>
+                <button type="button" className={'seg-btn' + (skillView === 'list' ? ' active' : '')} onClick={() => setSkillView('list')}>平铺列表</button>
+              </div>
+              <label className="toolbar-search">
+                <span className="search-icon" aria-hidden="true">⌕</span>
+                <input
+                  className="input search-input"
+                  placeholder="搜索技能名或说明"
+                  value={skillFilter}
+                  onChange={(event) => setSkillFilter(event.target.value)}
+                />
+              </label>
             </div>
-            <div className="panel-tools">
-              <div className="segmented">
+
+            <div className="tools-sticky-right">
+              <div className="segmented" role="group" aria-label="技能可见策略">
                 <button
                   type="button"
                   className={'seg-btn' + (skillsDraft?.mode === 'all' ? ' active' : '')}
@@ -1402,6 +1500,15 @@ export function ToolsPage() {
                   仅白名单
                 </button>
               </div>
+              <button type="button" className="btn btn-sm btn-ghost" disabled={discovering} onClick={() => void rediscover()}>
+                {discovering ? '刷新中…' : '刷新发现'}
+              </button>
+              {skillsDirty ? (
+                <>
+                  <span className="dirty-flag">未保存</span>
+                  <button type="button" className="btn btn-sm btn-ghost" disabled={savingSkills} onClick={resetSkillsDraft}>放弃</button>
+                </>
+              ) : null}
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
@@ -1411,43 +1518,166 @@ export function ToolsPage() {
                 {savingSkills ? '保存中…' : skillsDirty ? '保存策略' : '已保存'}
               </button>
             </div>
-          </header>
-          <div className="panel-body flush">
-            {skills.error?.unimplemented ? (
-              <div className="panel-pad">
-                <EmptyState
-                  tone="pending"
-                  title="技能清单尚未装配"
-                  description="技能 provider 接入后，这里会列出宿主的技能注册表并支持白名单。"
-                  endpoint="GET /api/skills?profile=…"
+          </div>
+
+          {skills.error?.unimplemented ? (
+            <section className="panel"><div className="panel-pad">
+              <EmptyState
+                tone="pending"
+                title="技能清单尚未装配"
+                description="技能 provider 接入后，这里会列出宿主的技能注册表并支持白名单。"
+                endpoint="GET /api/skills?profile=…"
+              />
+            </div></section>
+          ) : skills.error ? (
+            <section className="panel"><div className="panel-pad">
+              <ErrorNote error={skills.error} onRetry={skills.reload} />
+            </div></section>
+          ) : skillView === 'cards' ? (
+            <section className="panel">
+              <header className="panel-head">
+                <div className="panel-head-main">
+                  <h2 className="panel-title">技能目录（按层级优先级排列）</h2>
+                  <span className="panel-sub">项目级同名技能优先覆盖用户全局；改动在新建会话时生效</span>
+                </div>
+                <span className="muted mono" style={{ fontSize: 11.5 }}>
+                  {skillGroups.length} 层 · {filteredSkills.length} 项
+                </span>
+              </header>
+              {skills.loading && !skills.data ? (
+                <div className="panel-pad"><span className="skeleton skeleton-block" /></div>
+              ) : skillGroups.length === 0 ? (
+                <div className="panel-pad">
+                  <EmptyState
+                    compact
+                    title={skillKeyword ? '没有匹配的技能' : '没有技能'}
+                    description={skillKeyword ? '换个关键词试试。' : '宿主注册技能后会出现。'}
+                  />
+                </div>
+              ) : (
+                <div className="tool-acc-list">
+                  {skillGroups.map((group) => {
+                    const cardKey = 'skill:' + group.id;
+                    const isOpen = expandedCards[cardKey] !== undefined
+                      ? Boolean(expandedCards[cardKey])
+                      : (skillKeyword !== '' || skillGroups.length <= 2);
+                    const allowedInGroup = group.items.filter((item) => isSkillChecked(item.name)).length;
+                    const allSelected = allowedInGroup === group.items.length && group.items.length > 0;
+                    return (
+                      <div className="tool-acc-group" key={group.id}>
+                        <div
+                          className={'tool-acc-row' + (isOpen ? ' is-open' : '')}
+                          role="button"
+                          tabIndex={0}
+                          aria-expanded={isOpen}
+                          onClick={() => toggleExpand(cardKey)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault();
+                              toggleExpand(cardKey);
+                            }
+                          }}
+                        >
+                          <span className="tool-acc-chevron" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+                          <div className="tool-acc-main">
+                            <div className="tool-acc-title-row">
+                              <span className="tool-acc-title">{group.label}</span>
+                              <span className="tag mono">{group.id}</span>
+                            </div>
+                            <span className="tool-acc-desc">{group.desc}</span>
+                          </div>
+                          <div className="tool-acc-right" onClick={(event) => event.stopPropagation()}>
+                            <span className="tool-acc-count mono" title="当前允许 / 本层总数">
+                              {allowedInGroup}/{group.items.length} 项
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              disabled={!skillsDraft}
+                              onClick={() => toggleSkillLayer(group.items, !allSelected)}
+                            >
+                              {allSelected ? '取消本层' : '全选本层'}
+                            </button>
+                          </div>
+                        </div>
+                        {isOpen ? (
+                          <div className="tool-acc-body">
+                            <div className="tool-acc-items">
+                              <div className="skill-acc-items-head">
+                                <span>技能名与说明</span>
+                                <span style={{ textAlign: 'center' }}>允许</span>
+                              </div>
+                              {group.items.map((item) => (
+                                <div className="skill-acc-item" key={item.name}>
+                                  <div className="tool-acc-item-main">
+                                    <div className="tool-acc-item-name">
+                                      <span className="mono">{item.name}</span>
+                                    </div>
+                                    {item.description ? (
+                                      <span className="tool-acc-item-hint">{truncate(item.description, 140)}</span>
+                                    ) : null}
+                                  </div>
+                                  <div className="tool-acc-item-check">
+                                    <label className="check">
+                                      <input
+                                        type="checkbox"
+                                        checked={isSkillChecked(item.name)}
+                                        disabled={!skillsDraft}
+                                        onChange={() => toggleSkill(item.name)}
+                                        aria-label={'允许技能 ' + item.name}
+                                      />
+                                      <span className="check-box" aria-hidden="true" />
+                                    </label>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="table-foot-inner" style={{ padding: '10px 16px', borderTop: '1px solid var(--hairline)' }}>
+                <span className="muted">
+                  策略：{skillsDraft?.mode === 'all' ? '全部可见' : '仅白名单'}
+                  {skillsDraft?.mode === 'all'
+                    ? ''
+                    : (skillAllowFallback
+                      ? ' · 白名单为空 → 全部技能可用'
+                      : ' · 允许 ' + (skillsDraft?.allow.length ?? 0) + ' 个')}
+                  {' · '}清单 {skills.data?.items.length ?? 0} 项
+                </span>
+              </div>
+            </section>
+          ) : (
+            <section className="panel">
+              <div className="panel-body flush">
+                <DataTable
+                  columns={skillColumns}
+                  rows={filteredSkills}
+                  rowKey={(item) => item.name}
+                  loading={skills.loading}
+                  empty={<EmptyState compact title={skillKeyword ? '没有匹配的技能' : '没有技能'} description={skillKeyword ? '换个关键词试试。' : '宿主注册技能后会出现。'} />}
+                  footer={(
+                    <div className="table-foot-inner">
+                      <span className="muted">
+                        策略：{skillsDraft?.mode === 'all' ? '全部可见' : '仅白名单'}
+                        {skillsDraft?.mode === 'all'
+                          ? ''
+                          : (skillAllowFallback
+                            ? ' · 白名单为空 → 全部技能可用'
+                            : ' · 允许 ' + (skillsDraft?.allow.length ?? 0) + ' 个')}
+                        {' · '}清单 {skills.data?.items.length ?? 0} 项
+                      </span>
+                    </div>
+                  )}
                 />
               </div>
-            ) : skills.error ? (
-              <div className="panel-pad"><ErrorNote error={skills.error} onRetry={skills.reload} /></div>
-            ) : (
-              <DataTable
-                columns={skillColumns}
-                rows={skills.data?.items ?? []}
-                rowKey={(item) => item.name}
-                loading={skills.loading}
-                empty={<EmptyState compact title="没有技能" description="宿主注册技能后会出现。" />}
-                footer={(
-                  <div className="table-foot-inner">
-                    <span className="muted">
-                      策略：{skillsDraft?.mode === 'all' ? '全部可见' : '仅白名单'}
-                      {skillsDraft?.mode === 'all'
-                        ? ''
-                        : (skillAllowFallback
-                          ? ' · 白名单为空 → 全部技能可用'
-                          : ' · 允许 ' + (skillsDraft?.allow.length ?? 0) + ' 个')}
-                      {' · '}清单 {skills.data?.items.length ?? 0} 项
-                    </span>
-                  </div>
-                )}
-              />
-            )}
-          </div>
-        </section>
+            </section>
+          )}
+        </>
       ) : (
         <section className="panel">
           <header className="panel-head">
