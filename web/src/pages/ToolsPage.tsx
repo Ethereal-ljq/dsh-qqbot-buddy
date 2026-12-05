@@ -498,11 +498,31 @@ export function ToolsPage() {
     const externalItems = allItems.filter((item) => !assigned.has(item.name));
     const filteredExternal = externalItems.filter(matchesSearch);
 
+    // 按 MCP 服务名自动动态分组（mcp__<server>__*），其余归入未分类外部兜底组
+    const mcpMap = new Map<string, ToolItem[]>();
+    const otherExternalItems: ToolItem[] = [];
+    for (const item of filteredExternal) {
+      const mcpMatch = item.name.match(/^mcp__([^_][^]*?)__/i);
+      if (mcpMatch && mcpMatch[1]) {
+        const server = mcpMatch[1];
+        const bucket = mcpMap.get(server) ?? [];
+        bucket.push(item);
+        mcpMap.set(server, bucket);
+      } else {
+        otherExternalItems.push(item);
+      }
+    }
+    const mcpGroups = [...mcpMap.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([server, items]) => ({ server, items }));
+
     return {
       hostCaps,
       featureCards,
       coreItems: filteredCore,
       externalItems: filteredExternal,
+      mcpGroups,
+      otherExternalItems,
       byName,
     };
   }, [tools.data, keyword]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -563,27 +583,37 @@ export function ToolsPage() {
   };
 
   const renderToolDetailRows = (items: ToolItem[]) => {
-    if (items.length === 0) return <span className="muted" style={{ fontSize: 11.5 }}>当前无匹配工具</span>;
-    return items.map((item) => {
-      const tier = effectiveTier(item, toolsDraft);
-      const hint = item.usageHint || item.description || '';
-      return (
-        <div className="cap-tool-row" key={item.name}>
-          <div className="cap-tool-main">
-            <div className="cap-tool-name">
-              <span className="mono">{item.name}</span>
-              {item.aliasOf ? <span className="tag">别名 → {item.aliasOf}</span> : null}
-              {tier === 'cold' ? <span className="tag tag-cold">冷备</span> : null}
-              {item.classified === false ? <span className="tag">未分类</span> : null}
-            </div>
-            {hint ? <span className="cap-tool-hint">{truncate(hint, 96)}</span> : null}
-          </div>
-          <StateCell item={item} />
-          {renderTierSelect(item)}
-          {renderPolicyCheckbox(item)}
+    if (items.length === 0) return <div className="tool-acc-empty muted">当前无匹配工具</div>;
+    return (
+      <div className="tool-acc-items">
+        <div className="tool-acc-items-head">
+          <span>工具名与说明</span>
+          <span>装配状态</span>
+          <span>档位</span>
+          <span style={{ textAlign: 'center' }}>{toolsDraft?.mode === 'deny' ? '屏蔽' : '放行'}</span>
         </div>
-      );
-    });
+        {items.map((item) => {
+          const tier = effectiveTier(item, toolsDraft);
+          const hint = item.usageHint || item.description || '';
+          return (
+            <div className="tool-acc-item" key={item.name}>
+              <div className="tool-acc-item-main">
+                <div className="tool-acc-item-name">
+                  <span className="mono">{item.name}</span>
+                  {item.aliasOf ? <span className="tag">别名 → {item.aliasOf}</span> : null}
+                  {tier === 'cold' ? <span className="tag tag-cold">冷备</span> : null}
+                  {item.classified === false ? <span className="tag">未分类</span> : null}
+                </div>
+                {hint ? <span className="tool-acc-item-hint">{truncate(hint, 110)}</span> : null}
+              </div>
+              <StateCell item={item} />
+              {renderTierSelect(item)}
+              <div className="tool-acc-item-check">{renderPolicyCheckbox(item)}</div>
+            </div>
+          );
+        })}
+      </div>
+    );
   };
 
   const toolColumns: Array<Column<ToolItem>> = [
@@ -676,6 +706,62 @@ export function ToolsPage() {
   const wsEnabled = Boolean(toolsDraft?.capabilities?.workspace_read || toolsDraft?.capabilities?.workspace_write);
   const wsGuard = toolsDraft?.workspace ?? tools.data?.workspaceGuard ?? { scope: 'session' as WorkspaceScope, allowedPaths: [] };
 
+  const renderWorkspaceGuardBar = () => {
+    if (!wsEnabled) return null;
+    return (
+      <div className="ws-guard-bar">
+        <div className="ws-guard-head">
+          <div className="ws-guard-title-wrap">
+            <span className="ws-guard-title">工作区路径围栏</span>
+            <span className="tool-acc-desc">限制文件读写目录边界，防止越界访问宿主机；开放群聊建议保持「仅当前会话工作区」</span>
+          </div>
+          <div className="segmented" role="group" aria-label="工作区路径范围">
+            {([
+              ['session', '仅当前会话工作区'],
+              ['paths', '会话 + 指定目录'],
+              ['unrestricted', '不限路径'],
+            ] as Array<[WorkspaceScope, string]>).map(([scopeId, label]) => (
+              <button
+                key={scopeId}
+                type="button"
+                className={'seg-btn' + (wsGuard.scope === scopeId ? ' active' : '')}
+                onClick={() => setWorkspaceScope(scopeId)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {wsGuard.scope === 'paths' ? (
+          <div className="ws-guard-paths">
+            <div className="ws-paths-row">
+              {wsGuard.allowedPaths.length === 0 ? (
+                <span className="muted" style={{ fontSize: 11.5 }}>暂未添加额外目录（当前仅限会话工作区）</span>
+              ) : wsGuard.allowedPaths.map((dir) => (
+                <span className="ws-path-chip" key={dir}>
+                  <span>{dir}</span>
+                  <button type="button" onClick={() => removeWorkspacePath(dir)} aria-label={'移除目录 ' + dir}>×</button>
+                </span>
+              ))}
+            </div>
+            <div className="ws-path-add">
+              <input
+                className="input"
+                placeholder="输入允许访问的目录路径，如 /home/qiqi/docs 或 ~/notes"
+                value={pathInput}
+                onChange={(event) => setPathInput(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addWorkspacePath(); } }}
+              />
+              <button type="button" className="btn btn-sm btn-ghost" onClick={addWorkspacePath}>添加目录</button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  const countActiveIn = (items: ToolItem[]) => items.filter((item) => item.state !== 'disabled').length;
+
   const cardsBody = () => {
     if (tools.loading && !tools.data) {
       return <div className="panel"><div className="panel-pad"><span className="skeleton skeleton-block" /></div></div>;
@@ -687,233 +773,290 @@ export function ToolsPage() {
       return <div className="panel"><div className="panel-pad"><span className="skeleton skeleton-block" /></div></div>;
     }
 
+    const hasWorkspaceRows = groupedSections.hostCaps.some(({ meta }) => meta.id === 'workspace_read' || meta.id === 'workspace_write');
+    const lastWorkspaceIdx = groupedSections.hostCaps.reduce(
+      (acc, { meta }, idx) => (meta.id === 'workspace_read' || meta.id === 'workspace_write' ? idx : acc),
+      -1,
+    );
+    const hasExternal = groupedSections.mcpGroups.length > 0 || groupedSections.otherExternalItems.length > 0;
+
     return (
-      <>
-        {/* 区块 A：宿主/外部能力开关 */}
-        <section className="cap-section">
-          <div className="cap-section-head">
-            <h2 className="cap-section-title">宿主与外部能力</h2>
-            <span className="cap-section-sub">直接拨动开关并点击顶部「保存策略」，无需去设置页手写 JSON</span>
-          </div>
-          <div className="cap-grid">
-            {groupedSections.hostCaps.map(({ meta, items, groupId }) => {
-              const enabled = toolsDraft.capabilities?.[meta.id] ?? meta.enabled;
-              const cardKey = 'host:' + meta.id;
-              const isOpen = Boolean(expandedCards[cardKey]) || keyword !== '';
-              const groupOverride = groupId ? (toolsDraft.tiers?.[groupId] ?? '') : '';
-              return (
-                <div className={'cap-card' + (enabled ? '' : ' is-off')} key={meta.id}>
-                  <div className="cap-card-head">
-                    <div className="cap-card-info">
-                      <div className="cap-card-title-row">
-                        <span className="cap-card-title">{meta.label}</span>
-                        <span className="tag mono tool-group-id">{meta.id}</span>
-                        {riskBadge(meta.risk)}
-                      </div>
-                      <span className="cap-card-desc">{meta.desc}</span>
-                    </div>
-                    <div className="cap-card-controls">
-                      <label className="cap-switch" title={enabled ? '点击关闭该能力' : '点击开启该能力'}>
-                        <input
-                          type="checkbox"
-                          checked={enabled}
-                          onChange={(event) => toggleHostCap(meta.id, event.target.checked)}
-                          aria-label={'能力开关 ' + meta.label}
-                        />
-                        <span className="cap-switch-track" />
-                      </label>
-                    </div>
-                  </div>
-                  <div className="cap-card-meta">
-                    <div className="cap-card-pills">
-                      {items.map((item) => {
-                        const t = effectiveTier(item, toolsDraft);
-                        return (
-                          <span
-                            key={item.name}
-                            className={'tag mono' + (t === 'cold' ? ' tag-cold' : t === 'passive' ? ' tag-passive' : '')}
-                            title={TIER_LABEL[t] + (item.usageHint ? ' · ' + item.usageHint : '')}
-                          >
-                            {item.name}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  </div>
-                  <div className="cap-card-footer">
-                    {groupId ? (
-                      <select
-                        className="input select-compact"
-                        value={groupOverride}
-                        disabled={!toolsDraft}
-                        aria-label={'组档位 ' + groupId}
-                        onChange={(event) => setTierOverride(groupId, event.target.value as '' | ToolTier)}
-                      >
-                        <option value="">组档位：跟随默认</option>
-                        <option value="active">整组常驻</option>
-                        <option value="passive">整组按需</option>
-                        <option value="cold">整组冷备</option>
-                      </select>
-                    ) : <span />}
-                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => toggleExpand(cardKey)}>
-                      {isOpen ? '收起明细' : '展开明细（' + items.length + '）'}
-                    </button>
-                  </div>
-                  {isOpen ? <div className="cap-card-detail">{renderToolDetailRows(items)}</div> : null}
-                </div>
-              );
-            })}
-          </div>
-
-          {/* 工作区路径围栏：开启只读或写入时展示 */}
-          {wsEnabled ? (
-            <div className="ws-guard-card">
-              <div className="ws-guard-head">
-                <div>
-                  <strong style={{ fontSize: 12.5 }}>工作区路径围栏（防越界读/写宿主机文件）</strong>
-                  <div className="cap-card-desc">限制 read / write / edit / glob / grep / apply_patch 可访问的目录边界；开放群聊务必保持「仅当前会话工作区」。</div>
-                </div>
-                <div className="segmented" role="group" aria-label="工作区路径范围">
-                  {([
-                    ['session', '仅当前会话工作区'],
-                    ['paths', '会话 + 指定目录'],
-                    ['unrestricted', '不限路径（私聊运维）'],
-                  ] as Array<[WorkspaceScope, string]>).map(([scopeId, label]) => (
-                    <button
-                      key={scopeId}
-                      type="button"
-                      className={'seg-btn' + (wsGuard.scope === scopeId ? ' active' : '')}
-                      onClick={() => setWorkspaceScope(scopeId)}
+      <div className="tool-acc-stack">
+        {/* 面板 1：宿主与外部能力 */}
+        {groupedSections.hostCaps.length > 0 ? (
+          <section className="panel">
+            <header className="panel-head">
+              <div className="panel-head-main">
+                <h2 className="panel-title">宿主与外部能力</h2>
+                <span className="panel-sub">直接拨动右侧开关并点击「保存策略」，点击行可展开调整单个工具放行与档位</span>
+              </div>
+              <span className="muted mono" style={{ fontSize: 11.5 }}>{groupedSections.hostCaps.length} 组</span>
+            </header>
+            <div className="tool-acc-list">
+              {groupedSections.hostCaps.map(({ meta, items, groupId }, idx) => {
+                const enabled = toolsDraft.capabilities?.[meta.id] ?? meta.enabled;
+                const cardKey = 'host:' + meta.id;
+                const isOpen = Boolean(expandedCards[cardKey]) || keyword !== '';
+                const groupOverride = groupId ? (toolsDraft.tiers?.[groupId] ?? '') : '';
+                const activeCount = countActiveIn(items);
+                return (
+                  <div className={'tool-acc-group' + (enabled ? '' : ' is-off')} key={meta.id}>
+                    <div
+                      className={'tool-acc-row' + (isOpen ? ' is-open' : '')}
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isOpen}
+                      onClick={() => toggleExpand(cardKey)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          toggleExpand(cardKey);
+                        }
+                      }}
                     >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {wsGuard.scope === 'paths' ? (
-                <>
-                  <div className="ws-paths-row">
-                    {wsGuard.allowedPaths.length === 0 ? (
-                      <span className="muted" style={{ fontSize: 11.5 }}>暂未添加额外目录（当前仅限会话工作区）</span>
-                    ) : wsGuard.allowedPaths.map((dir) => (
-                      <span className="ws-path-chip" key={dir}>
-                        <span>{dir}</span>
-                        <button type="button" onClick={() => removeWorkspacePath(dir)} aria-label={'移除目录 ' + dir}>×</button>
-                      </span>
-                    ))}
-                  </div>
-                  <div className="ws-path-add">
-                    <input
-                      className="input"
-                      placeholder="输入允许访问的目录路径，如 /home/qiqi/docs 或 ~/notes"
-                      value={pathInput}
-                      onChange={(event) => setPathInput(event.target.value)}
-                      onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addWorkspacePath(); } }}
-                    />
-                    <button type="button" className="btn btn-sm btn-ghost" onClick={addWorkspacePath}>添加目录</button>
-                  </div>
-                </>
-              ) : null}
-            </div>
-          ) : null}
-        </section>
-
-        {/* 区块 B：QQ 核心与业务功能工具 */}
-        <section className="cap-section">
-          <div className="cap-section-head">
-            <h2 className="cap-section-title">QQ 基础与业务功能工具</h2>
-            <span className="cap-section-sub">业务工具受各自功能总闸单源控制，关闭总闸后白名单不可越权放行</span>
-          </div>
-          <div className="cap-grid">
-            {groupedSections.coreItems.length > 0 ? (
-              <div className="cap-card">
-                <div className="cap-card-head">
-                  <div className="cap-card-info">
-                    <div className="cap-card-title-row">
-                      <span className="cap-card-title">QQ 基础发送与元工具</span>
-                      <span className="badge ok">始终可用</span>
-                    </div>
-                    <span className="cap-card-desc">发图/发文件、引用回复、卡片与按需装载入口（与表情包功能解绑）</span>
-                  </div>
-                </div>
-                <div className="cap-card-meta">
-                  <div className="cap-card-pills">
-                    {groupedSections.coreItems.map((item) => (
-                      <span className={'tag mono' + (effectiveTier(item, toolsDraft) === 'passive' ? ' tag-passive' : '')} key={item.name}>
-                        {item.name}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-                <div className="cap-card-footer">
-                  <span className="muted" style={{ fontSize: 11 }}>{groupedSections.coreItems.length} 个工具</span>
-                  <button type="button" className="btn btn-sm btn-ghost" onClick={() => toggleExpand('qq:core')}>
-                    {expandedCards['qq:core'] || keyword !== '' ? '收起明细' : '展开明细'}
-                  </button>
-                </div>
-                {expandedCards['qq:core'] || keyword !== '' ? (
-                  <div className="cap-card-detail">{renderToolDetailRows(groupedSections.coreItems)}</div>
-                ) : null}
-              </div>
-            ) : null}
-
-            {groupedSections.featureCards.map(({ meta, items }) => {
-              const cardKey = 'feat:' + meta.id;
-              const isOpen = Boolean(expandedCards[cardKey]) || keyword !== '';
-              return (
-                <div className={'cap-card' + (meta.enabled ? '' : ' is-off')} key={meta.id}>
-                  <div className="cap-card-head">
-                    <div className="cap-card-info">
-                      <div className="cap-card-title-row">
-                        <span className="cap-card-title">{meta.label}</span>
-                        <span className={'badge ' + (meta.enabled ? 'ok' : 'danger')}>
-                          {meta.enabled ? '总闸已开启' : '功能未启用'}
-                        </span>
+                      <span className="tool-acc-chevron" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+                      <div className="tool-acc-main">
+                        <div className="tool-acc-title-row">
+                          <span className="tool-acc-title">{meta.label}</span>
+                          {riskBadge(meta.risk)}
+                        </div>
+                        <span className="tool-acc-desc">{meta.desc}</span>
                       </div>
-                      <span className="cap-card-desc">由配置档「{meta.label}」功能总开关控制</span>
-                    </div>
-                    <div className="cap-card-controls">
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost"
-                        onClick={() => navigate('/settings')}
-                        title={'前往配置档修改「' + meta.label + '」总开关'}
-                      >
-                        去设置 →
-                      </button>
-                    </div>
-                  </div>
-                  <div className="cap-card-meta">
-                    <div className="cap-card-pills">
-                      {items.map((item) => (
-                        <span className={'tag mono' + (effectiveTier(item, toolsDraft) === 'passive' ? ' tag-passive' : '')} key={item.name}>
-                          {item.name}
+                      <div className="tool-acc-right" onClick={(event) => event.stopPropagation()}>
+                        <span className="tool-acc-count mono" title="当前可用 / 组内总数">
+                          {activeCount}/{items.length} 项
                         </span>
-                      ))}
+                        <label className="cap-switch" title={enabled ? '点击关闭该能力' : '点击开启该能力'}>
+                          <input
+                            type="checkbox"
+                            checked={enabled}
+                            onChange={(event) => toggleHostCap(meta.id, event.target.checked)}
+                            aria-label={'能力开关 ' + meta.label}
+                          />
+                          <span className="cap-switch-track" />
+                        </label>
+                      </div>
                     </div>
+                    {isOpen ? (
+                      <div className="tool-acc-body">
+                        <div className="tool-acc-body-bar">
+                          <span className="muted mono" style={{ fontSize: 11 }}>能力 ID：{meta.id}</span>
+                          {groupId ? (
+                            <select
+                              className="input select-compact"
+                              value={groupOverride}
+                              disabled={!toolsDraft}
+                              aria-label={'组档位 ' + groupId}
+                              onChange={(event) => setTierOverride(groupId, event.target.value as '' | ToolTier)}
+                            >
+                              <option value="">整组档位：跟随默认</option>
+                              <option value="active">整组常驻</option>
+                              <option value="passive">整组按需</option>
+                              <option value="cold">整组冷备</option>
+                            </select>
+                          ) : null}
+                        </div>
+                        {renderToolDetailRows(items)}
+                      </div>
+                    ) : null}
+                    {idx === lastWorkspaceIdx ? renderWorkspaceGuardBar() : null}
                   </div>
-                  <div className="cap-card-footer">
-                    <span className="muted" style={{ fontSize: 11 }}>{items.length} 个工具</span>
-                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => toggleExpand(cardKey)}>
-                      {isOpen ? '收起明细' : '展开明细'}
-                    </button>
-                  </div>
-                  {isOpen ? <div className="cap-card-detail">{renderToolDetailRows(items)}</div> : null}
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* 区块 C：外部 / MCP 工具（默认拒绝） */}
-        {groupedSections.externalItems.length > 0 ? (
-          <section className="cap-section">
-            <div className="cap-section-head">
-              <h2 className="cap-section-title">外部插件与 MCP 工具（{groupedSections.externalItems.length}）</h2>
-              <span className="cap-section-sub">默认拒绝：新安装的第三方/MCP 工具不会自动进入 QQ 会话，需在此勾选放行</span>
+                );
+              })}
+              {!hasWorkspaceRows ? renderWorkspaceGuardBar() : null}
             </div>
-            <div className="cap-card">
-              <div className="cap-card-detail">{renderToolDetailRows(groupedSections.externalItems)}</div>
+          </section>
+        ) : null}
+
+        {/* 面板 2：QQ 基础与业务功能工具 */}
+        {groupedSections.coreItems.length > 0 || groupedSections.featureCards.length > 0 ? (
+          <section className="panel">
+            <header className="panel-head">
+              <div className="panel-head-main">
+                <h2 className="panel-title">QQ 基础与业务功能</h2>
+                <span className="panel-sub">业务工具由配置档各自功能总闸单源控制，关闭总闸后白名单不可越权放行</span>
+              </div>
+              <span className="muted mono" style={{ fontSize: 11.5 }}>
+                {(groupedSections.coreItems.length > 0 ? 1 : 0) + groupedSections.featureCards.length} 组
+              </span>
+            </header>
+            <div className="tool-acc-list">
+              {groupedSections.coreItems.length > 0 ? (() => {
+                const isOpen = Boolean(expandedCards['qq:core']) || keyword !== '';
+                const activeCount = countActiveIn(groupedSections.coreItems);
+                return (
+                  <div className="tool-acc-group">
+                    <div
+                      className={'tool-acc-row' + (isOpen ? ' is-open' : '')}
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isOpen}
+                      onClick={() => toggleExpand('qq:core')}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          toggleExpand('qq:core');
+                        }
+                      }}
+                    >
+                      <span className="tool-acc-chevron" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+                      <div className="tool-acc-main">
+                        <div className="tool-acc-title-row">
+                          <span className="tool-acc-title">QQ 基础发送与元工具</span>
+                        </div>
+                        <span className="tool-acc-desc">发图/发文件、引用回复、卡片与按需装载入口（与表情包功能解绑）</span>
+                      </div>
+                      <div className="tool-acc-right" onClick={(event) => event.stopPropagation()}>
+                        <span className="tool-acc-count mono">{activeCount}/{groupedSections.coreItems.length} 项</span>
+                        <span className="tool-acc-state is-on">基础能力</span>
+                      </div>
+                    </div>
+                    {isOpen ? (
+                      <div className="tool-acc-body">{renderToolDetailRows(groupedSections.coreItems)}</div>
+                    ) : null}
+                  </div>
+                );
+              })() : null}
+
+              {groupedSections.featureCards.map(({ meta, items }) => {
+                const cardKey = 'feat:' + meta.id;
+                const isOpen = Boolean(expandedCards[cardKey]) || keyword !== '';
+                const activeCount = countActiveIn(items);
+                return (
+                  <div className={'tool-acc-group' + (meta.enabled ? '' : ' is-off')} key={meta.id}>
+                    <div
+                      className={'tool-acc-row' + (isOpen ? ' is-open' : '')}
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isOpen}
+                      onClick={() => toggleExpand(cardKey)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          toggleExpand(cardKey);
+                        }
+                      }}
+                    >
+                      <span className="tool-acc-chevron" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+                      <div className="tool-acc-main">
+                        <div className="tool-acc-title-row">
+                          <span className="tool-acc-title">{meta.label}</span>
+                        </div>
+                        <span className="tool-acc-desc">受配置档「{meta.label}」总开关单源控制</span>
+                      </div>
+                      <div className="tool-acc-right" onClick={(event) => event.stopPropagation()}>
+                        <span className="tool-acc-count mono">{activeCount}/{items.length} 项</span>
+                        <span className={'tool-acc-state' + (meta.enabled ? ' is-on' : ' is-off')}>
+                          {meta.enabled ? '已启用' : '未启用'}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => navigate('/settings')}
+                          title={'前往配置档修改「' + meta.label + '」总开关'}
+                        >
+                          去设置 →
+                        </button>
+                      </div>
+                    </div>
+                    {isOpen ? (
+                      <div className="tool-acc-body">{renderToolDetailRows(items)}</div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ) : null}
+
+        {/* 面板 3：MCP 与外部插件工具（按 mcp__<server> 自动动态分组 + 未分类兜底） */}
+        {hasExternal ? (
+          <section className="panel">
+            <header className="panel-head">
+              <div className="panel-head-main">
+                <h2 className="panel-title">MCP 与外部工具</h2>
+                <span className="panel-sub">默认拒绝：新装 MCP 或第三方工具会自动出现在这里，需勾选放行后才能进入 QQ 会话</span>
+              </div>
+              <span className="muted mono" style={{ fontSize: 11.5 }}>{groupedSections.externalItems.length} 项</span>
+            </header>
+            <div className="tool-acc-list">
+              {groupedSections.mcpGroups.map(({ server, items }) => {
+                const cardKey = 'mcp:' + server;
+                const isOpen = Boolean(expandedCards[cardKey]) || keyword !== '';
+                const activeCount = countActiveIn(items);
+                const pendingCount = items.filter((item) => item.policyCode === 'unclassified_default_deny').length;
+                return (
+                  <div className="tool-acc-group" key={cardKey}>
+                    <div
+                      className={'tool-acc-row' + (isOpen ? ' is-open' : '')}
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isOpen}
+                      onClick={() => toggleExpand(cardKey)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          toggleExpand(cardKey);
+                        }
+                      }}
+                    >
+                      <span className="tool-acc-chevron" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+                      <div className="tool-acc-main">
+                        <div className="tool-acc-title-row">
+                          <span className="tool-acc-title">MCP · {server}</span>
+                          {pendingCount > 0 ? <span className="badge warn">待审核 {pendingCount}</span> : null}
+                        </div>
+                        <span className="tool-acc-desc">自动识别的 MCP 服务工具集</span>
+                      </div>
+                      <div className="tool-acc-right" onClick={(event) => event.stopPropagation()}>
+                        <span className="tool-acc-count mono">已放行 {activeCount}/{items.length}</span>
+                      </div>
+                    </div>
+                    {isOpen ? (
+                      <div className="tool-acc-body">{renderToolDetailRows(items)}</div>
+                    ) : null}
+                  </div>
+                );
+              })}
+
+              {groupedSections.otherExternalItems.length > 0 ? (() => {
+                const cardKey = 'ext:other';
+                const isOpen = expandedCards[cardKey] !== undefined ? Boolean(expandedCards[cardKey]) : true;
+                const activeCount = countActiveIn(groupedSections.otherExternalItems);
+                const pendingCount = groupedSections.otherExternalItems.filter((item) => item.policyCode === 'unclassified_default_deny').length;
+                return (
+                  <div className="tool-acc-group">
+                    <div
+                      className={'tool-acc-row' + (isOpen ? ' is-open' : '')}
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isOpen}
+                      onClick={() => toggleExpand(cardKey)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          toggleExpand(cardKey);
+                        }
+                      }}
+                    >
+                      <span className="tool-acc-chevron" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+                      <div className="tool-acc-main">
+                        <div className="tool-acc-title-row">
+                          <span className="tool-acc-title">其他外部与未分类工具</span>
+                          {pendingCount > 0 ? <span className="badge warn">待审核 {pendingCount}</span> : null}
+                        </div>
+                        <span className="tool-acc-desc">宿主新增或第三方插件注册的工具会自动落入此组（默认拒绝）</span>
+                      </div>
+                      <div className="tool-acc-right" onClick={(event) => event.stopPropagation()}>
+                        <span className="tool-acc-count mono">已放行 {activeCount}/{groupedSections.otherExternalItems.length}</span>
+                      </div>
+                    </div>
+                    {isOpen ? (
+                      <div className="tool-acc-body">{renderToolDetailRows(groupedSections.otherExternalItems)}</div>
+                    ) : null}
+                  </div>
+                );
+              })() : null}
             </div>
           </section>
         ) : null}
@@ -938,7 +1081,7 @@ export function ToolsPage() {
             </div>
           </details>
         ) : null}
-      </>
+      </div>
     );
   };
 
@@ -1047,7 +1190,7 @@ export function ToolsPage() {
     <div className="page">
       <PageHeader
         title="工具与技能"
-        description="按能力卡片管理宿主开关、工作区路径围栏与三档声明策略；默认拒绝未登记外部工具与宿主 Web 专属工具。"
+        description="按分组列表管理宿主开关、工作区路径围栏与三档声明策略；默认拒绝未登记外部工具与宿主 Web 专属工具。"
         actions={(
           tools.data?.preset ? (
             <span className="mono tag tool-preset" title="装配期由 agent preset 决定常驻工具集">
@@ -1128,7 +1271,7 @@ export function ToolsPage() {
                 ))}
               </select>
               <div className="segmented" role="group" aria-label="视图切换">
-                <button type="button" className={'seg-btn' + (toolView === 'cards' ? ' active' : '')} onClick={() => setToolView('cards')}>分组卡片</button>
+                <button type="button" className={'seg-btn' + (toolView === 'cards' ? ' active' : '')} onClick={() => setToolView('cards')}>分组列表</button>
                 <button type="button" className={'seg-btn' + (toolView === 'list' ? ' active' : '')} onClick={() => setToolView('list')}>平铺列表</button>
               </div>
               <label className="toolbar-search">
