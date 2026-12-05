@@ -72,9 +72,19 @@ test('isToolAllowed：allow 非空时只放行列表内；空 allow 回退能力
 });
 
 test('工具指引只列可见工具', () => {
-  const guide = buildToolGuide([{ name: 'qqbot_send_file' }, { name: 'memory_save' }]);
+  const guide = buildToolGuide([
+    { name: 'qqbot_send_file' },
+    { name: 'qqbot_quote_reply' },
+    { name: 'qqbot_send_sticker' },
+    { name: 'qqbot_send_card' },
+    { name: 'memory_save' },
+  ]);
   assert.match(guide, /qqbot_send_file/);
+  assert.match(guide, /qqbot_quote_reply/, '工具指引应补齐 qqbot_quote_reply');
+  assert.match(guide, /qqbot_send_sticker/, '工具指引应补齐 qqbot_send_sticker');
   assert.match(guide, /memory_save/);
+  assert.doesNotMatch(guide, /需要图文卡片时用 qqbot_send_card/, '已去除与工具描述重复的冗余句');
+  assert.doesNotMatch(guide, /值得长期记住的信息用 memory_save 写入/, '已去除与工具描述重复的冗余句');
   assert.doesNotMatch(guide, /web_search/);
   assert.equal(buildToolGuide([]), '');
   // 数据类工具在场时要明确「SQLite 权威，别翻 v1 json」

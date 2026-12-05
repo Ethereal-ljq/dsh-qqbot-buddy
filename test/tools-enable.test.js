@@ -70,6 +70,18 @@ test('qqbot_enable：直接点名工具 / 组内工具名归一（拆分分组 +
   assert.deepEqual(byCold.tools, ['job_kill']);
   assert.match(byCold.message, /job_kill\(/);
   assert.ok(activationOf(runtime, 'group:1').tools.includes('job_kill'));
+
+  // 阶段 4：下线别名 Schema 后，qqbot_enable 仍把别名归一到正名（qqbot_send_image -> qqbot_send_file）
+  const aliasVoice = makeTool({
+    getSettings: () => ({ voice: { enabled: true } }),
+    knownTools: () => new Set(['qqbot_speak', 'qqbot_send_file']),
+  });
+  const byAliasVoice = await aliasVoice.tool.execute({ capability: 'qqbot_send_voice' }, { agent: {} });
+  assert.equal(byAliasVoice.ok, true, 'qqbot_enable 传旧别名 qqbot_send_voice 应归一到 voice 组');
+  assert.deepEqual(byAliasVoice.groups, ['voice']);
+  const byAliasImg = await aliasVoice.tool.execute({ tools: ['qqbot_send_image'] }, { agent: {} });
+  assert.equal(byAliasImg.ok, true, 'qqbot_enable 传旧别名 qqbot_send_image 应归一到 qqbot_send_file');
+  assert.deepEqual(byAliasImg.tools, ['qqbot_send_file']);
 });
 
 test('qqbot_enable：能力未开启时不谎报成功（2026-11-14 契约）', async () => {

@@ -65,6 +65,10 @@ test('预览：空 query 时不召回记忆/知识；能力关闭时工具指引
   const names = visibleToolNames({ tools: { capabilities: { workspace: false, web: false } } });
   assert.ok(!names.includes('web_search'));
   assert.ok(!names.includes('read'));
+  // 阶段 4：不再把已下线别名的名字算进预览可见工具
+  assert.ok(!names.includes('qqbot_send_image'));
+  assert.ok(!names.includes('qqbot_send_voice'));
+  assert.ok(names.includes('qqbot_send_file'));
 });
 
 /** 构一个最小 live 环境：systemPrompt.assemble + 一个会话。 */
@@ -96,7 +100,10 @@ test('实时预览：返回真实段（含遮蔽段标记）、渲染文本与�
       { name: 'app:web-surface', text: '' },
     ],
     variables: { qqbot_persona: '你是鱼鱼' },
-    tools: [{ name: 'web_search' }, { name: 'generate_image' }],
+    tools: [
+      { name: 'web_search', description: 'Search the web', parameters: { type: 'object', properties: { query: { type: 'string' } } } },
+      { name: 'generate_image', description: 'Generate image', parameters: { type: 'object', properties: { prompt: { type: 'string' } } } },
+    ],
     contexts: [{ name: 'working-directory:current' }],
   });
   const out = await buildLivePromptPreview({ host: live.host, rootCtx: live.rootCtx, botId: 'bot-1', peer: 'group:1' });
@@ -112,6 +119,12 @@ test('实时预览：返回真实段（含遮蔽段标记）、渲染文本与�
   assert.ok(out.text.includes('你是鱼鱼'));
   assert.deepEqual(out.tools.map((tool) => tool.name), ['web_search', 'generate_image']);
   assert.equal(out.tools.find((tool) => tool.name === 'generate_image').tier, 'passive');
+  // 阶段 4：实时预览给出逐工具 Schema 字符数、工具总计与占比
+  const expectedToolChars = out.tools.reduce((sum, tool) => sum + tool.schemaChars, 0);
+  assert.ok(expectedToolChars > 100, '每个声明工具应统计 JSON Schema 字符数');
+  assert.equal(out.toolChars, expectedToolChars);
+  assert.equal(out.totalChars, out.chars + expectedToolChars);
+  assert.ok(out.toolCharsRatio > 0 && out.toolCharsRatio <= 100);
   assert.deepEqual(out.activation.groups, ['imagegen']);
   assert.ok(out.notes.some((note) => note.includes('遮蔽')));
 });

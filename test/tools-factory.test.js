@@ -144,11 +144,12 @@ test('能力/业务开关关闭：stickers.enabled=false 跳过表情包但保�
   const rig = createRig({ runtime: createRuntime({ withStickers: true }) });
   await run(rig, settings);
   const names = rig.botCtx.definitions.map((item) => item.name);
-  // qqbot_send_file / qqbot_send_image 已从表情包解绑，关表情包仍保留发文件/发图能力
+  // qqbot_send_file 已从表情包解绑，关表情包仍保留发文件/发图能力；阶段 4 起不再默认注册兼容别名 Schema
   assert.deepEqual(
     names.sort(),
-    ['qqbot_enable', 'qqbot_quote_reply', 'qqbot_send_card', 'qqbot_send_file', 'qqbot_send_image'].sort(),
+    ['qqbot_enable', 'qqbot_quote_reply', 'qqbot_send_card', 'qqbot_send_file'].sort(),
   );
+  assert.ok(!names.includes('qqbot_send_image'), '不再默认注册兼容别名 qqbot_send_image Schema');
 });
 
 test('deny/allow 列表对插件工具同样生效（deny 优先）', async () => {
@@ -202,10 +203,8 @@ test('语音能力：由 voice.enabled 单源控制；默认关不注册，开�
   assert.ok(names.includes('qqbot_speak'), '开启 voice.enabled 后应注册 qqbot_speak');
   const speak = rig2.botCtx.definitions.find((item) => item.name === 'qqbot_speak');
   assert.equal(typeof speak.execute, 'function');
-  // 兼容别名：模型常把语音工具猜成 qqbot_send_voice，注册成同一实现，避免 unknown tool
-  assert.ok(names.includes('qqbot_send_voice'), '开启 voice.enabled 后应同时注册兼容别名 qqbot_send_voice');
-  const voiceAlias = rig2.botCtx.definitions.find((item) => item.name === 'qqbot_send_voice');
-  assert.equal(voiceAlias.execute, speak.execute, '别名必须复用 qqbot_speak 的 execute');
+  // 阶段 4：下线常驻/默认别名 Schema（节省每轮字符开销），不再注册 qqbot_send_voice 定义
+  assert.ok(!names.includes('qqbot_send_voice'), '不再默认注册兼容别名 qqbot_send_voice Schema');
 
   // 3) 业务开关开了但 tts 未装配 -> 依赖缺失降级不注册
   const rig3 = createRig({ runtime: createRuntime({ withTts: false }) });

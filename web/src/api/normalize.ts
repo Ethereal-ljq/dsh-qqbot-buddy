@@ -537,14 +537,19 @@ export function normPromptPreview(raw: unknown): PromptPreview {
   const tools: PromptTool[] = list(val(r, 'tools')).map((entry) => {
     const item = rec(entry);
     const tier = str(val(item, 'tier'));
+    const schemaRaw = val(item, 'schemaChars', 'schema_chars');
     const value: PromptTool = {
       name: str(val(item, 'name')),
-      tier: tier === 'active' ? 'active' : tier === 'passive' ? 'passive' : '',
+      tier: tier === 'active' || tier === 'passive' || tier === 'cold' ? tier : '',
+      schemaChars: schemaRaw === undefined ? undefined : num(schemaRaw),
     };
     return value;
   }).filter((item) => item.name !== '');
   const activationRaw = rec(val(r, 'activation'));
   const contextSections = list(val(r, 'contextSections', 'context_sections')).map(normPromptSection);
+  const toolCharsRaw = val(r, 'toolChars', 'tool_chars');
+  const totalCharsRaw = val(r, 'totalChars', 'total_chars');
+  const toolCharsRatioRaw = val(r, 'toolCharsRatio', 'tool_chars_ratio');
   return {
     ok: bool(val(r, 'ok'), true),
     source: str(val(r, 'source'), 'composed'),
@@ -559,6 +564,9 @@ export function normPromptPreview(raw: unknown): PromptPreview {
     toolNames: strings(val(r, 'toolNames', 'tool_names')),
     skillNames: strings(val(r, 'skillNames', 'skill_names')),
     chars: val(r, 'chars') === undefined ? undefined : num(val(r, 'chars')),
+    toolChars: toolCharsRaw === undefined ? undefined : num(toolCharsRaw),
+    totalChars: totalCharsRaw === undefined ? undefined : num(totalCharsRaw),
+    toolCharsRatio: toolCharsRatioRaw === undefined ? undefined : num(toolCharsRatioRaw),
     tools,
     contexts: strings(val(r, 'contexts')),
     variables: strings(val(r, 'variables')),
@@ -584,6 +592,8 @@ export function normToolSessions(raw: unknown): ToolSessionsPayload {
       declared: strings(val(item, 'declared')),
       passiveDeclared: strings(val(item, 'passiveDeclared', 'passive_declared')),
       promptChars: num(val(item, 'promptChars', 'prompt_chars')),
+      toolChars: val(item, 'toolChars', 'tool_chars') === undefined ? undefined : num(val(item, 'toolChars', 'tool_chars')),
+      totalChars: val(item, 'totalChars', 'total_chars') === undefined ? undefined : num(val(item, 'totalChars', 'total_chars')),
       sections: val(item, 'sections') === undefined ? undefined : num(val(item, 'sections')),
       error: val(item, 'error') === undefined ? undefined : str(val(item, 'error')),
     };

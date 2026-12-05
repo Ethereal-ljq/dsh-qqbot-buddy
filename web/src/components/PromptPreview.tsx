@@ -73,8 +73,14 @@ export function PromptPreview({ botId, profileId, profileName, hasUnsavedChanges
   const data = preview.data;
   const isLive = data?.source === 'live';
   const fullChars = data ? (typeof data.chars === 'number' ? data.chars : Array.from(data.text).length) : 0;
+  const toolChars = isLive && typeof data?.toolChars === 'number' ? data.toolChars : 0;
+  const totalChars = isLive && typeof data?.totalChars === 'number' ? data.totalChars : fullChars + toolChars;
+  const toolCharsRatio = isLive && typeof data?.toolCharsRatio === 'number'
+    ? data.toolCharsRatio
+    : (totalChars > 0 ? Math.round((toolChars / totalChars) * 1000) / 10 : 0);
   const shadowCount = data ? data.sections.filter((section) => section.kind === 'host' && section.empty).length : 0;
   const declaredTools = data?.tools ?? [];
+  const sortedDeclaredTools = [...declaredTools].sort((a, b) => (b.schemaChars || 0) - (a.schemaChars || 0) || a.name.localeCompare(b.name));
   const contextSections = data?.contextSections ?? [];
   const peerPlaceholder = scope === 'group' ? 'qq:group:123456（可选）' : 'qq:c2c:OPENID（可选）';
 
@@ -158,14 +164,22 @@ export function PromptPreview({ botId, profileId, profileName, hasUnsavedChanges
         <>
           <div className="preview-meta">
             <Badge tone={isLive ? 'ok' : 'info'} mono>{isLive ? '实时 assembly' : '模拟拼合'}</Badge>
-            <span className="mono">{data.sections.length} 段 · {fullChars} 字符</span>
-            <span className="mono">
-              {isLive ? '声明工具 ' + declaredTools.length : '工具 ' + data.toolNames.length}
-            </span>
+            <span className="mono">{data.sections.length} 段 · 提示词 {fullChars} 字符</span>
             {isLive ? (
-              <span className="mono">已遮蔽 {shadowCount} 段</span>
+              <>
+                <span className="mono">
+                  声明工具 {declaredTools.length} · Schema {toolChars} 字符
+                </span>
+                <span className="mono">
+                  固定总计 {totalChars} 字符（工具占 {toolCharsRatio}%）
+                </span>
+                <span className="mono">已遮蔽 {shadowCount} 段</span>
+              </>
             ) : (
-              <span className="mono">技能 {data.skillNames.length}</span>
+              <>
+                <span className="mono">工具 {data.toolNames.length}</span>
+                <span className="mono">技能 {data.skillNames.length}</span>
+              </>
             )}
             <span className="muted">配置档：{profileName}</span>
             <span className="muted mono">{scope === 'group' ? '群聊' : '私聊'}{appliedPeer ? ' · ' + appliedPeer : ''}</span>
@@ -267,18 +281,31 @@ export function PromptPreview({ botId, profileId, profileName, hasUnsavedChanges
           <div className="preview-chips">
             {isLive ? (
               <div className="preview-chip-group">
-                <h3 className="preview-subtitle">本次声明的工具（{declaredTools.length}）</h3>
-                {declaredTools.length > 0 ? (
+                <h3 className="preview-subtitle">
+                  本次声明的工具（{declaredTools.length} · Schema 共 {toolChars} 字符，按体积降序）
+                </h3>
+                {sortedDeclaredTools.length > 0 ? (
                   <div className="tag-list">
-                    {declaredTools.map((tool) => (
-                      <span className={'tag mono' + (tool.tier === 'passive' ? ' tag-passive' : '')} key={tool.name} title={tool.tier === 'passive' ? '被动工具（已激活）' : '常驻工具'}>
-                        {tool.name}
-                      </span>
-                    ))}
+                    {sortedDeclaredTools.map((tool) => {
+                      const tierClass = tool.tier === 'passive' ? ' tag-passive' : (tool.tier === 'cold' ? ' tag-cold' : '');
+                      const tierTitle = tool.tier === 'passive'
+                        ? '按需工具（已激活）'
+                        : (tool.tier === 'cold' ? '冷置工具（显式点名激活）' : '常驻工具');
+                      return (
+                        <span
+                          className={'tag mono' + tierClass}
+                          key={tool.name}
+                          title={tierTitle + (typeof tool.schemaChars === 'number' ? ' · Schema ' + tool.schemaChars + ' 字符' : '')}
+                        >
+                          {tool.name}
+                          {typeof tool.schemaChars === 'number' && tool.schemaChars > 0 ? ' · ' + tool.schemaChars : ''}
+                        </span>
+                      );
+                    })}
                   </div>
                 ) : <p className="muted">无（全部工具都被策略隐藏）</p>}
                 <p className="muted preview-inline-note">
-                  被动工具未激活时不会出现在这里；用户点名或 qqbot_enable 点亮后才会声明。
+                  被动工具未激活时不会出现在这里；数字为该工具实际发给模型的 JSON Schema 字符数。
                 </p>
               </div>
             ) : (

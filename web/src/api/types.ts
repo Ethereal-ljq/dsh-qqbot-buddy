@@ -579,6 +579,10 @@ export interface ToolSession {
   passiveDeclared: string[];
   /** 系统提示词字符数 */
   promptChars: number;
+  /** 声明工具 Schema 总字符数 */
+  toolChars?: number;
+  /** 固定总计字符数（提示词 + 工具 Schema） */
+  totalChars?: number;
   sections?: number;
   error?: string;
 }
@@ -624,6 +628,7 @@ export interface PromptSection {
 export interface PromptTool {
   name: string;
   tier?: ToolTier | '';
+  schemaChars?: number;
 }
 
 export interface PromptActivation {
@@ -644,8 +649,14 @@ export interface PromptPreview {
   notes: string[];
   toolNames: string[];
   skillNames: string[];
-  /** 渲染后字符数（live 预览）。 */
+  /** 渲染后字符数（live 预览，仅系统提示词段）。 */
   chars?: number;
+  /** live 预览：本次声明工具的 JSON Schema 总字符数。 */
+  toolChars?: number;
+  /** live 预览：固定总开销（系统提示词 + 工具 Schema）。 */
+  totalChars?: number;
+  /** live 预览：工具 Schema 在固定总开销中的占比（百分比，0-100）。 */
+  toolCharsRatio?: number;
   /** live 预览：本次真正声明的工具（被动未激活的不在内）。 */
   tools?: PromptTool[];
   /** 运行时上下文快照（user 角色）：记忆/知识/群友/时间，不进系统提示词前缀。 */

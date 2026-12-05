@@ -1369,9 +1369,14 @@ export function ToolsPage() {
                     },
                     {
                       key: 'prompt',
-                      title: '提示词',
-                      width: '110px',
-                      render: (item) => <span className="mono">{item.promptChars} 字符</span>,
+                      title: '提示词 / Schema',
+                      width: '175px',
+                      render: (item) => (
+                        <span className="mono">
+                          {item.promptChars}
+                          {typeof item.toolChars === 'number' && item.toolChars > 0 ? ' + ' + item.toolChars : ''} 字符
+                        </span>
+                      ),
                     },
                     {
                       key: 'error',

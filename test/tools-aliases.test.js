@@ -68,7 +68,7 @@ test('别名跟随业务开关与白名单/黑名单（qqbot_send_image 已随 q
   assert.ok(enabledPluginTools(voiceOn).includes('qqbot_send_voice'));
 });
 
-test('工具指引：反臆造规则常驻，语音可见时点名 qqbot_speak 与兼容别名', () => {
+test('工具指引：反臆造规则常驻，语音可见时点名 qqbot_speak 并防误猜 qqbot_send_voice', () => {
   const guide = buildToolGuide([{ name: 'qqbot_send_file' }, { name: 'memory_save' }]);
   assert.match(guide, /【工具调用规则】/);
   assert.match(guide, /不要臆造或改写工具名/);
@@ -77,7 +77,7 @@ test('工具指引：反臆造规则常驻，语音可见时点名 qqbot_speak �
 
   const voiceGuide = buildToolGuide([{ name: 'qqbot_speak' }]);
   assert.match(voiceGuide, /qqbot_speak/);
-  assert.match(voiceGuide, /qqbot_send_voice 只是兼容别名/);
+  assert.match(voiceGuide, /不要猜成 qqbot_send_voice/);
   // 空清单仍然返回空串（不注入任何提示）
   assert.equal(buildToolGuide([]), '');
 });
