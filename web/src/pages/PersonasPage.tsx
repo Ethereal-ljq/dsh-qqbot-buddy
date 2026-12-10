@@ -26,7 +26,7 @@ import { useApi } from '../state/useApi';
 const CONTENT_PLACEHOLDER = '你是群里的「小助手」，语气轻松、回答简短。\n遇到不确定的问题先查知识库，不要编造。';
 
 export function PersonasPage() {
-  const { botId, bots, bot, notify } = useApp();
+  const { botId, bots, bot, profiles, activeProfile, notify } = useApp();
   const personas = useApi((signal) => (botId ? api.listPersonas(botId, signal) : Promise.resolve([])), [botId]);
   const [filter, setFilter] = useState('');
   const [drawer, setDrawer] = useState<{ mode: 'create' | 'edit'; persona: Persona | null } | null>(null);
@@ -45,6 +45,30 @@ export function PersonasPage() {
       [persona.name, persona.content].some((field) => field.toLowerCase().includes(keyword)),
     );
   }, [personas.data, filter]);
+
+  // 检查各配置档的 persona.activeCardId 是否指向已删除/不存在的人格卡
+  const personaById = useMemo(() => new Map((personas.data ?? []).map((p) => [p.id, p])), [personas.data]);
+  const readActiveCardId = (profileData: Record<string, unknown> | undefined): string => {
+    const sec = profileData?.persona;
+    if (sec && typeof sec === 'object' && !Array.isArray(sec)) {
+      const id = (sec as Record<string, unknown>).activeCardId;
+      return typeof id === 'string' ? id.trim() : '';
+    }
+    return '';
+  };
+  const brokenBindings = useMemo(() => {
+    if (!personas.data) return [];
+    const list: Array<{ profileId: string; profileName: string; cardId: string }> = [];
+    for (const profile of profiles) {
+      const cid = readActiveCardId(profile.data);
+      if (cid && !personaById.has(cid)) {
+        list.push({ profileId: profile.id, profileName: profile.name, cardId: cid });
+      }
+    }
+    return list;
+  }, [profiles, personas.data, personaById]);
+  const activeProfileCardId = readActiveCardId(activeProfile?.data);
+  const activeProfileCard = activeProfileCardId ? personaById.get(activeProfileCardId) ?? null : null;
 
   const openCreate = () => {
     setForm({ name: '', content: '' });
@@ -202,10 +226,58 @@ export function PersonasPage() {
       <div className="hint-strip">
         <span className="hint-label">生效链路</span>
         <span className="hint-text">
-          Profile 设置项 persona.activeCardId → 命中的人格卡内容进入提示段；留空则读取 bot 目录下的 persona.md。
+          {activeProfile ? (
+            <>
+              默认配置档「{activeProfile.name}」：
+              {activeProfileCardId
+                ? (activeProfileCard
+                  ? <>绑定人格卡 <strong>{activeProfileCard.name}</strong></>
+                  : <Badge tone="danger">引用的卡 {activeProfileCardId} 不存在</Badge>)
+                : '未指定 activeCardId（回退读取 bot 目录 persona.md）'}
+              。
+            </>
+          ) : 'Profile 设置项 persona.activeCardId → 命中的人格卡内容进入提示段；留空则读取 bot 目录下的 persona.md。'}
         </span>
-        <button type="button" className="link-btn" onClick={() => navigate('/profiles')}>去配置档页设置</button>
+        <div className="row-actions">
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={() => navigate('/profiles?group=dialog&section=persona')}
+          >
+            人设与提示设置 →
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={() => navigate('/profiles?editor=preview')}
+          >
+            提示词预览 →
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={() => navigate('/models?tab=llm')}
+          >
+            对话模型 →
+          </button>
+        </div>
       </div>
+
+      {brokenBindings.length > 0 ? (
+        <div className="note note-error" role="alert">
+          <span className="note-title">检测到 {brokenBindings.length} 份配置档引用了不存在的人格卡</span>
+          <span className="note-text">
+            {brokenBindings.map((b) => '「' + b.profileName + '」(' + b.cardId + ')').join('、')}，请前往对应配置档重新选择生效人格卡或清空回退 persona.md。
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => navigate('/profiles?profile=' + encodeURIComponent(brokenBindings[0].profileId) + '&group=dialog&section=persona')}
+          >
+            去修复配置档 →
+          </button>
+        </div>
+      ) : null}
 
       <section className="panel">
         <header className="panel-head">

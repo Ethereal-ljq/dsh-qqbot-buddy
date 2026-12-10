@@ -33,8 +33,7 @@ export const ROUTES: RouteDef[] = [
   { path: '/personas', label: '人格卡', group: '数据', scope: 'bot' },
   { path: '/stickers', label: '表情包', group: '数据', scope: 'bot' },
   { path: '/system', label: '系统设置', group: '系统', scope: 'global' },
-  { path: '/logs', label: '运行日志', group: '系统', scope: 'filter' },
-  { path: '/audit', label: '审计日志', group: '系统', scope: 'filter' },
+  { path: '/logs', label: '日志与诊断', group: '系统', scope: 'filter' },
 ];
 
 export interface NavGroup {

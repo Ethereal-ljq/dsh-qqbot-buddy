@@ -52,11 +52,36 @@ export function ProfilesPage() {
   const [deleteTarget, setDeleteTarget] = useState<Profile | null>(null);
   const [deleting, setDeleting] = useState(false);
   /** 编辑区顶栏 tab：schema group id / '__raw__' / 'preview'。 */
-  const [editorTab, setEditorTab] = useState<string>('');
+  const [editorTab, setEditorTab] = useState<string>(() => {
+    const q = currentQuery();
+    if (q.get('editor') === 'preview') return 'preview';
+    return q.get('group') || '';
+  });
+  const [targetSection, setTargetSection] = useState<string>(() => currentQuery().get('section') || '');
+  const [targetProfileId, setTargetProfileId] = useState<string>(() => currentQuery().get('profile') || '');
 
   const [viewMode, setViewMode] = useState<'profiles' | 'defaults'>(() => (
     currentQuery().get('tab') === 'defaults' ? 'defaults' : 'profiles'
   ));
+
+  // 响应其他页带查询参数跳入配置档（?group=data&section=memory / ?editor=preview / ?tab=defaults / ?profile=id）
+  useEffect(() => {
+    const onHash = () => {
+      const q = currentQuery();
+      setViewMode(q.get('tab') === 'defaults' ? 'defaults' : 'profiles');
+      const nextProfile = q.get('profile') || '';
+      if (nextProfile) setTargetProfileId(nextProfile);
+      const nextSection = q.get('section') || '';
+      setTargetSection(nextSection);
+      if (q.get('editor') === 'preview') {
+        setEditorTab('preview');
+      } else if (q.get('group')) {
+        setEditorTab(q.get('group') || '');
+      }
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
@@ -142,6 +167,14 @@ export function ProfilesPage() {
   }, [dirty, schema.data, groupBySection]);
 
   useEffect(() => {
+    // 若 URL 仅传了 ?section=memory 等，自动定位到其所属分组
+    if (targetSection && editorTab !== 'preview') {
+      const resolvedGroup = groupBySection.get(targetSection);
+      if (resolvedGroup && resolvedGroup !== editorTab) {
+        setEditorTab(resolvedGroup);
+        return;
+      }
+    }
     if (editorTab === 'preview') return;
     if (profileGroups.some((group) => group.id === editorTab)) return;
     // schema 未就绪时停在原始 JSON；加载完成后自动切到第一个组
@@ -150,16 +183,34 @@ export function ProfilesPage() {
       return;
     }
     setEditorTab(profileGroups[0]?.id ?? '__raw__');
-  }, [profileGroups, editorTab, schemaReady]);
+  }, [profileGroups, editorTab, schemaReady, targetSection, groupBySection]);
+
+  // 深链指定了 ?section=... 时，等待分组表单渲染后滚到对应分节
+  useEffect(() => {
+    if (!targetSection || editorTab === 'preview' || !schemaReady) return;
+    const timer = window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>('[data-section-id="' + targetSection + '"]');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        setTargetSection('');
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [targetSection, editorTab, schemaReady, selectedId]);
 
   useEffect(() => {
     if (profiles.length === 0) {
       if (selectedId !== '') setSelectedId('');
       return;
     }
+    if (targetProfileId && profiles.some((profile) => profile.id === targetProfileId)) {
+      if (selectedId !== targetProfileId) setSelectedId(targetProfileId);
+      setTargetProfileId('');
+      return;
+    }
     if (selectedId && profiles.some((profile) => profile.id === selectedId)) return;
     setSelectedId(activeProfile?.id ?? profiles[0].id);
-  }, [profiles, selectedId, activeProfile]);
+  }, [profiles, selectedId, activeProfile, targetProfileId]);
 
   useEffect(() => {
     if (!selected) {
@@ -478,7 +529,7 @@ export function ProfilesPage() {
                       <p className="muted">正在加载设置 schema…</p>
                     ) : schemaData ? (
                       activeGroup.sections.map((section) => (
-                        <section className="schema-section" key={section.id}>
+                        <section className="schema-section" key={section.id} data-section-id={section.id}>
                           <header className="schema-section-head">
                             <h3 className="schema-section-title">{section.label}</h3>
                             {section.desc ? <p className="schema-section-desc">{section.desc}</p> : null}

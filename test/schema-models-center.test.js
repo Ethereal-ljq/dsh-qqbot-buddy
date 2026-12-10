@@ -117,7 +117,7 @@ test('voice.defaultProvider 只属于 global 层', () => {
 
 test('模型类型插槽：ready 项有 settingsSection，planned 项有扩展点说明', () => {
   const payload = slotsPayload();
-  assert.deepEqual(payload.ready, ['llm', 'vision', 'voice', 'asr']);
+  assert.deepEqual(payload.ready, ['llm', 'vision', 'voice', 'asr', 'embedding']);
   assert.ok(payload.planned.includes('imagegen'));
   const sectionIds = new Set(SECTIONS.map((section) => section.id));
   for (const slot of MODEL_SLOTS) {

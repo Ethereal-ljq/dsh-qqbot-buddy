@@ -7,7 +7,6 @@ import { Layout } from './components/Layout';
 import { Mark } from './components/Mark';
 import { ToastHost } from './components/Toast';
 import { EmptyState } from './components/EmptyState';
-import { AuditPage } from './pages/AuditPage';
 import { BotsPage } from './pages/BotsPage';
 import { KnowledgePage } from './pages/KnowledgePage';
 import { LoginPage } from './pages/LoginPage';
@@ -75,7 +74,8 @@ function renderRoute(path: string) {
     case '/stickers': return <StickersPage />;
     case '/system': return <SystemPage />;
     case '/logs': return <LogsPage />;
-    case '/audit': return <AuditPage />;
+    // 审计日志已并入「日志与诊断 → 变更审计」，旧链接自动重定向
+    case '/audit': return <Redirect to="/logs?tab=audit" />;
     default: return <NotFound path={path} />;
   }
 }

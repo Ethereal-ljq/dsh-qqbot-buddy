@@ -60,6 +60,8 @@ test('memories/health：直读 job_state，按 updated_at 倒序并归一字段'
     lastReason: '',
     lastFacts: 2,
     failureCount: 0,
+    pendingMessages: 0,
+    totalMessages: 0,
     updatedAt: 2000,
   });
 

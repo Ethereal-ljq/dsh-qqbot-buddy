@@ -188,8 +188,8 @@ export function OverviewPage() {
         description="控制台与机器人运行状态、配置规模与最近动态。快照在 SSE 事件到达时自动刷新。"
         actions={(
           <div className="row-actions">
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/logs')}>运行日志</button>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/audit')}>审计日志</button>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/logs')}>日志与诊断</button>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/logs?tab=audit')}>变更审计</button>
           </div>
         )}
       />
@@ -205,8 +205,8 @@ export function OverviewPage() {
       {sysInfo.data && sysInfo.data.accessDenied.length > 0 ? (
         <div className="note note-warn">
           <span className="note-title">有 {sysInfo.data.accessDenied.length} 个未放行的 openid 被拦截</span>
-          <span className="note-text">可以在「运行日志 → 访问拦截」核对身份并一键加入白名单。</span>
-          <button type="button" className="btn btn-sm" onClick={() => navigate('/logs?tab=denied')}>去处理 →</button>
+          <span className="note-text">可以在「日志与诊断 → 拦截与诊断」核对身份并一键加入白名单。</span>
+          <button type="button" className="btn btn-sm" onClick={() => navigate('/logs?tab=diag')}>去处理 →</button>
         </div>
       ) : null}
 

@@ -133,7 +133,7 @@ test('GET /api/models/slots：模型类型插槽含 ready 与 planned', async ()
     assert.ok(Array.isArray(res.data.slots));
     const ids = res.data.slots.map((slot) => slot.id);
     assert.deepEqual(ids.slice(0, 3), ['llm', 'vision', 'voice']);
-    assert.deepEqual(res.data.ready, ['llm', 'vision', 'voice', 'asr']);
+    assert.deepEqual(res.data.ready, ['llm', 'vision', 'voice', 'asr', 'embedding']);
     assert.ok(res.data.planned.length >= 1, '至少要有一个预留插槽');
     for (const slot of res.data.slots) {
       assert.equal(typeof slot.label, 'string');

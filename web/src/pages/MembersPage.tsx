@@ -16,6 +16,7 @@ import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { Field } from '../components/Field';
 import { PageHeader } from '../components/PageHeader';
+import { Badge } from '../components/Status';
 import { fmtTimeSmart, prettyJson } from '../lib/format';
 import { navigate } from '../router';
 import { useApp } from '../state/AppContext';
@@ -33,6 +34,8 @@ const EMPTY_FORM: MemberForm = { openid: '', nickname: '', note: '', profileText
 export function MembersPage() {
   const { botId, bots, bot, notify } = useApp();
   const members = useApi((signal) => (botId ? api.listMembers(botId, {}, signal) : Promise.resolve([])), [botId]);
+  const relationPrompt = useApi((signal) => (botId ? api.memberRelationPrompt(botId, signal) : Promise.resolve(null)), [botId]);
+  const [relationPromptOpen, setRelationPromptOpen] = useState(false);
   const [filter, setFilter] = useState('');
   const [drawer, setDrawer] = useState<{ mode: 'create' | 'edit'; member: Member | null } | null>(null);
   const [form, setForm] = useState<MemberForm>(EMPTY_FORM);
@@ -226,8 +229,46 @@ export function MembersPage() {
       />
 
       <div className="hint-strip">
-        <span className="hint-label">隐私</span>
-        <span className="hint-text">群友库按 bot 隔离，仅用于注入 prompt 变量；删除会从库中移除，不影响 QQ 侧数据。</span>
+        <span className="hint-label">注入与关系</span>
+        <span className="hint-text">
+          群友库按 bot 隔离，仅向 prompt 懒加载发言人与被提到的人；
+          {relationPrompt.data ? (
+            <>
+              每日关系增量评估：<Badge tone={relationPrompt.data.enabled ? 'ok' : 'idle'}>{relationPrompt.data.enabled ? '已启用' : '未启用'}</Badge>
+              {relationPrompt.data.chatRoute ? <>（模型 <code className="inline-code mono">{relationPrompt.data.chatRoute.provider + '/' + relationPrompt.data.chatRoute.model}</code>）</> : null}。
+            </>
+          ) : '删除只从库中移除，不影响 QQ 侧数据。'}
+        </span>
+        <div className="row-actions">
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={() => setRelationPromptOpen(true)}
+          >
+            关系评估提示词
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={() => navigate('/profiles?group=data&section=members')}
+          >
+            群友注入设置 →
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={() => navigate('/profiles?group=daily&section=relation')}
+          >
+            关系增量设置 →
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={() => navigate('/profiles?editor=preview')}
+          >
+            提示词预览 →
+          </button>
+        </div>
       </div>
 
       <section className="panel">
@@ -336,6 +377,82 @@ export function MembersPage() {
           </Field>
           {formError ? <p className="field-error" role="alert">{formError}</p> : null}
         </div>
+      </Drawer>
+
+      <Drawer
+        open={relationPromptOpen}
+        title="群友关系增量评估提示词"
+        subtitle="每日按互动调整群友关系档位（-2..2）时发给旁路 LLM 的真实提示词与防刷分规则。"
+        onClose={() => setRelationPromptOpen(false)}
+        footer={(
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => { setRelationPromptOpen(false); navigate('/profiles?group=daily&section=relation'); }}
+            >
+              去调整关系增量设置 →
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => { setRelationPromptOpen(false); navigate('/models?tab=llm'); }}
+            >
+              对话模型 →
+            </button>
+            {relationPrompt.data ? (
+              <CopyButton text={relationPrompt.data.prompt} label="复制提示词" />
+            ) : null}
+          </>
+        )}
+      >
+        {relationPrompt.loading && !relationPrompt.data ? (
+          <p className="muted">正在读取关系评估提示词…</p>
+        ) : relationPrompt.error ? (
+          <ErrorNote error={relationPrompt.error} onRetry={relationPrompt.reload} />
+        ) : relationPrompt.data ? (
+          <div className="sys-stack">
+            <dl className="kv">
+              <div className="kv-row">
+                <dt>功能状态</dt>
+                <dd>
+                  <Badge tone={relationPrompt.data.enabled ? 'ok' : 'idle'}>
+                    {relationPrompt.data.enabled ? '已启用' : '未启用'}
+                  </Badge>
+                  {' '}
+                  <Badge tone="idle">
+                    {relationPrompt.data.allowManual ? '允许调整人工备注群友' : '默认保护人工备注群友'}
+                  </Badge>
+                </dd>
+              </div>
+              <div className="kv-row">
+                <dt>使用模型</dt>
+                <dd className="mono">
+                  {relationPrompt.data.chatRoute
+                    ? relationPrompt.data.chatRoute.provider + '/' + relationPrompt.data.chatRoute.model + '（复用对话模型）'
+                    : '未配置（请在「模型 → LLM」设置 provider 与 model）'}
+                </dd>
+              </div>
+              <div className="kv-row">
+                <dt>防刷分约束</dt>
+                <dd className="mono">
+                  档位 {relationPrompt.data.rules.levelMin}..{relationPrompt.data.rules.levelMax} ·
+                  冷却 {relationPrompt.data.rules.cooldownDays} 天 ·
+                  单周上限 ±{relationPrompt.data.rules.weekCap} ·
+                  单日最多改 {relationPrompt.data.rules.maxChanges} 人 ·
+                  至少 {relationPrompt.data.rules.minSpeakerMessages} 条发言
+                </dd>
+              </div>
+            </dl>
+            <div className="form-stack">
+              <div className="preview-full-head">
+                <h3 className="subsection-title">评估提示词模板</h3>
+                <CopyButton text={relationPrompt.data.prompt} label="复制模板" />
+              </div>
+              <pre className="prompt-section-text mono">{relationPrompt.data.prompt}</pre>
+            </div>
+          </div>
+        ) : null}
       </Drawer>
 
       <ConfirmDialog

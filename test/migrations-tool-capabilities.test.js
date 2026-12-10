@@ -18,6 +18,8 @@ import { createConfigStore } from '../lib/core/config/store.js';
 
 function openDbAtVersion(file, targetVersion) {
   const db = new DatabaseSync(file);
+  db.exec('PRAGMA journal_mode = WAL');
+  db.exec('PRAGMA foreign_keys = ON');
   const steps = MIGRATIONS.filter((m) => m.version <= targetVersion).sort((a, b) => a.version - b.version);
   for (const step of steps) {
     db.exec('BEGIN');
@@ -150,7 +152,7 @@ test('SQLite v13 → v14 迁移：同时清洗 profiles 与 settings(defaults)�
 
     assert.equal(schemaVersion(db), 13);
     migrate(db);
-    assert.equal(schemaVersion(db), 14);
+    assert.ok(schemaVersion(db) >= 14);
 
     // 校验已迁移的 profile
     const prf = JSON.parse(db.prepare('SELECT data FROM profiles WHERE id = ?').get('prf_1').data);
@@ -184,7 +186,7 @@ test('SQLite v13 → v14 迁移：同时清洗 profiles 与 settings(defaults)�
 
     // 再次执行 migrate 幂等
     migrate(db);
-    assert.equal(schemaVersion(db), 14);
+    assert.ok(schemaVersion(db) >= 14);
     assert.equal(JSON.parse(db.prepare('SELECT data FROM profiles WHERE id = ?').get('prf_3').data).tools.deny, undefined);
 
     db.close();

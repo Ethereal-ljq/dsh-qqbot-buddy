@@ -9,18 +9,18 @@
  */
 import type {
   KbDocDetail,
-  AuditEntry, Binding, Bot, BotInput, Health, IngestResult, KbDoc, KbHit, LlmCatalog, Member, MemberInput,
-  Memory, MemoryHit, MemorySaveResult, ModelSlotsPayload, Persona, PersonaInput, Profile, PromptPreview,
-  PromptPreviewInput, SchemaPayload, SessionInfo, SettingsPayload, SkillPolicy, SkillsPayload, StateSnapshot,
+  AuditEntry, JobRunEntry, Binding, Bot, BotInput, Health, IngestResult, KbDoc, KbHit, LlmCatalog, Member, MemberInput, MemberRelationPromptInfo,
+  Memory, MemoryConsolidateResult, MemoryEpisode, MemoryHit, MemoryMaintenanceStatus, MemoryPromptInfo, MemorySaveResult, ModelSlotsPayload, Persona, PersonaInput, Profile, PromptPreview,
+  PromptPreviewInput, SchemaPayload, SessionInfo, SettingsPayload, SkillPolicy, SkillsPayload, SleepCleanupResult, StateSnapshot,
   SystemInfo, SystemSettingsPayload, DirListing, SystemDefaultsPayload, ApplyDefaultsResult, BackupInfo, ImportSnapshotResult, DataDirMigrationResult,
   Sticker, StickerInput, StickerQuota, ToolPolicy, ToolSessionsPayload, ToolsPayload, TtsAudioList, TtsKindsPayload, TtsProvider,
-  TtsProviderInput, TtsProviderList, TtsPrepareResult, TtsTestResult,
+  TtsProviderInput, TtsProviderList, TtsPrepareResult, TtsTestResult, VectorBackfillResult,
   ReportTemplateInstallInput, ReportTemplateInstallResult, ReportTemplateMood, ReportTemplatePreview,
   ReportTemplatesPayload,
 } from './types';
 import {
   normAudit, normBinding, normBot, normHealth, normIngest, normKbDoc, normKbHit, normLlmCatalog, normMember,
-  normMemory, normMemoryHit, normModelSlots, normPersona, normProfile, normPromptPreview, normSchema, normSettings,
+  normMemory, normMemoryEpisode, normMemoryHit, normModelSlots, normPersona, normProfile, normPromptPreview, normSchema, normSettings,
   normSkills, normState, normSticker, normStickerQuota, normToolSessions, normTools, normTtsAudioList, normTtsKinds, normTtsProvider,
   normTtsProviderList, normTtsPrepareResult, normTtsTestResult,
   normReportTemplateInstall, normReportTemplatePreview, normReportTemplates,
@@ -347,16 +347,34 @@ export const api = {
   // 记忆（bot 级共享；写操作走真实内核，近似去重）
   async listMemories(
     botId: string,
-    options: { peer?: string; kind?: string; limit?: number; offset?: number } = {},
+    options: { peer?: string; kind?: string; includeArchived?: boolean; limit?: number; offset?: number } = {},
     signal?: AbortSignal,
   ): Promise<Memory[]> {
     const raw = await request<unknown>('/memories', {
-      query: { bot: botId, peer: options.peer, kind: options.kind, limit: options.limit, offset: options.offset },
+      query: {
+        bot: botId,
+        peer: options.peer,
+        kind: options.kind,
+        includeArchived: options.includeArchived ? '1' : undefined,
+        limit: options.limit,
+        offset: options.offset,
+      },
       signal,
     });
     return (Array.isArray(raw) ? raw : []).map(normMemory);
   },
-  async createMemory(input: { botId: string; text: string; peer?: string; kind?: string; tags?: string[]; source?: string }): Promise<MemorySaveResult> {
+  async listMemoryEpisodes(
+    botId: string,
+    options: { peer?: string; limit?: number; offset?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<MemoryEpisode[]> {
+    const raw = await request<unknown>('/memories/episodes', {
+      query: { bot: botId, peer: options.peer, limit: options.limit, offset: options.offset },
+      signal,
+    });
+    return (Array.isArray(raw) ? raw : []).map(normMemoryEpisode);
+  },
+  async createMemory(input: { botId: string; text: string; peer?: string; kind?: string; tags?: string[]; source?: string; importance?: number }): Promise<MemorySaveResult> {
     const raw = await request<Record<string, unknown>>('/memories', { method: 'POST', body: input });
     return {
       ...normMemory(raw),
@@ -364,10 +382,42 @@ export const api = {
       deduped: raw?.deduped === undefined ? undefined : Boolean(raw.deduped),
     };
   },
-  async updateMemory(id: number, botId: string, patch: { text?: string; kind?: string; tags?: string[] }): Promise<Memory> {
+  async updateMemory(id: number, botId: string, patch: { text?: string; kind?: string; tags?: string[]; importance?: number }): Promise<Memory> {
     if (!botId) throw new Error('缺少记忆所属的机器人');
     const raw = await request<unknown>('/memories/' + id, { method: 'PUT', query: { botId }, body: patch });
     return normMemory(raw);
+  },
+  async restoreMemory(id: number, botId: string): Promise<Memory> {
+    if (!botId) throw new Error('缺少记忆所属的机器人');
+    const raw = await request<unknown>('/memories/' + id + '/restore', { method: 'POST', query: { botId }, body: {} });
+    return normMemory(raw);
+  },
+  async consolidateMemories(input: {
+    botId: string;
+    dryRun?: boolean;
+    threshold?: number;
+    applyPlan?: Array<{
+      keepId: number;
+      keepUpdatedAt?: number;
+      duplicates: Array<{ id: number; updatedAt?: number }>;
+    }>;
+  }): Promise<MemoryConsolidateResult> {
+    return request<MemoryConsolidateResult>('/memories/consolidate', { method: 'POST', body: input });
+  },
+  async memoryMaintenance(botId: string, signal?: AbortSignal): Promise<MemoryMaintenanceStatus> {
+    return request<MemoryMaintenanceStatus>('/memories/maintenance', { query: { bot: botId || undefined }, signal });
+  },
+  async memoryPrompt(botId: string, signal?: AbortSignal): Promise<MemoryPromptInfo> {
+    return request<MemoryPromptInfo>('/memories/prompt', { query: { bot: botId || undefined }, signal });
+  },
+  async runSleepCleanup(botId: string): Promise<SleepCleanupResult> {
+    return request<SleepCleanupResult>('/memories/sleep-cleanup', { method: 'POST', body: { botId } });
+  },
+  async runMemoryBackfill(botId: string, limit = 64): Promise<VectorBackfillResult> {
+    return request<VectorBackfillResult>('/memories/backfill', { method: 'POST', body: { botId, limit } });
+  },
+  async testEmbeddingModel(input: { profileId?: string; baseUrl?: string; apiKey?: string; model?: string; dimensions?: number; timeoutMs?: number } = {}): Promise<{ ok: boolean; model: string; dims: number; latencyMs: number }> {
+    return request('/models/embedding/test', { method: 'POST', body: input });
   },
   async deleteMemory(id: number, botId: string): Promise<{ ok: boolean; id: number }> {
     if (!botId) throw new Error('缺少记忆所属的机器人');
@@ -398,6 +448,9 @@ export const api = {
   },
   async deleteMember(id: number, botId: string): Promise<{ ok: boolean; id: number }> {
     return request('/members/' + id, { method: 'DELETE', query: { bot: botId } });
+  },
+  async memberRelationPrompt(botId: string, signal?: AbortSignal): Promise<MemberRelationPromptInfo> {
+    return request<MemberRelationPromptInfo>('/members/relation-prompt', { query: { bot: botId || undefined }, signal });
   },
 
   // 人格卡（同 bot 唯一 active；激活会同步 persona.md）
@@ -495,10 +548,27 @@ export const api = {
     return request('/reports/templates/' + encodeURIComponent(name), { method: 'DELETE' });
   },
 
-  // 审计
+  // 审计与后台任务流水
   async listAudit(limit = 100, signal?: AbortSignal, botId?: string): Promise<AuditEntry[]> {
     const raw = await request<unknown>('/audit', { query: { limit, bot: botId || undefined }, signal });
     return (Array.isArray(raw) ? raw : []).map(normAudit);
+  },
+  async listJobRuns(
+    params: { botId?: string; job?: string; peer?: string; outcome?: string; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<JobRunEntry[]> {
+    const raw = await request<unknown>('/logs/jobs', {
+      query: {
+        bot: params.botId || undefined,
+        job: params.job || undefined,
+        peer: params.peer || undefined,
+        outcome: params.outcome || undefined,
+        limit: params.limit ?? 120,
+      },
+      signal,
+    });
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((item): item is JobRunEntry => Boolean(item && typeof item === 'object'));
   },
 
   // 系统设置（系统 → 系统设置）

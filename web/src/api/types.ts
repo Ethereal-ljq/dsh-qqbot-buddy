@@ -491,8 +491,45 @@ export interface Memory {
   text: string;
   tags?: string[] | string | null;
   source?: string | null;
+  subjectId?: string | null;
+  scope?: string;
+  importance?: number;
+  expiresAt?: number | null;
+  lastRecalledAt?: number | null;
+  recallCount?: number;
+  archivedAt?: number | null;
   createdAt?: number;
   updatedAt?: number;
+}
+
+/** GET /api/memories/episodes 返回项（L1 近期情景摘要）。 */
+export interface MemoryEpisode {
+  id: number;
+  botId?: string;
+  peer: string;
+  summary: string;
+  topics: string[];
+  msgFromId?: number | null;
+  msgToId?: number | null;
+  createdAt?: number;
+  expiresAt?: number | null;
+}
+
+/** POST /api/memories/consolidate 返回结果。 */
+export interface MemoryConsolidateResult {
+  ok: boolean;
+  dryRun: boolean;
+  scanned: number;
+  clusterCount: number;
+  archivedCount: number;
+  clusters: Array<{
+    peer: string | null;
+    keepId: number;
+    keepText: string;
+    keepUpdatedAt?: number;
+    archiveIds: number[];
+    duplicates: Array<{ id: number; text: string; similarity: number; updatedAt?: number }>;
+  }>;
 }
 
 /** POST /api/memories/search 返回项：实体 + 检索元数据。 */
@@ -956,4 +993,142 @@ export interface ReportTemplateInstallResult {
   files: number;
   bytes: number;
 }
+
+/** GET /api/logs/jobs 返回项（持久化后台任务运行流水）。 */
+export interface JobRunEntry {
+  id: number;
+  at: number;
+  job: string;
+  botId: string;
+  peer: string;
+  trigger: string;
+  outcome: string;
+  reason: string;
+  durationMs: number;
+  summary: Record<string, unknown>;
+}
+
+/** 结构化审计详情中的单条字段变更。 */
+export interface AuditChangeItem {
+  field: string;
+  before: unknown;
+  after: unknown;
+}
+
+/** 结构化审计 detail JSON 约定（兼容旧纯文本记录）。 */
+export interface StructuredAuditDetail {
+  target?: string;
+  summary?: string;
+  changes?: AuditChangeItem[];
+  truncated?: boolean;
+  totalChanges?: number;
+}
+
+/** 模型路由简写（provider + model）。 */
+export interface ModelRouteRef {
+  provider: string;
+  model: string;
+}
+
+/** 记忆提炼生效配置摘要（GET /api/memories/maintenance 与 /api/memories/prompt 共用）。 */
+export interface MemoryCollectConfigView {
+  enabled: boolean;
+  autoExtractEvery: number;
+  recallChars: number;
+  recallTopK: number;
+  dedicatedRoute: ModelRouteRef | null;
+  chatRoute: ModelRouteRef | null;
+  effectiveRoute: ModelRouteRef | null;
+  routeSource: 'dedicated' | 'chat-model' | 'session-fallback';
+}
+
+/** GET /api/memories/maintenance 返回体（睡眠整理 + 向量增强状态 + 提炼配置摘要）。 */
+export interface MemoryMaintenanceStatus {
+  botId: string;
+  collectConfig?: MemoryCollectConfigView;
+  sleepCleanup: {
+    staleDays: number;
+    maxImportance: number;
+    activeEpisodes: number;
+    archivedMemories: number;
+    pending: {
+      expiredEpisodes: number;
+      expiredMemories: number;
+      staleCandidates: number;
+      total: number;
+    };
+    lastRun: JobRunEntry | null;
+  };
+  embedding: {
+    enabled: boolean;
+    configured: boolean;
+    model: string;
+    baseUrl: string;
+    dimensions: number;
+    spaceKey: string;
+    activeMemories: number;
+    embeddedCount: number;
+    pendingCount: number;
+    totalStoredVectors: number;
+    lastRun: JobRunEntry | null;
+  };
+}
+
+/** POST /api/memories/sleep-cleanup 返回体。 */
+export interface SleepCleanupResult {
+  ok: boolean;
+  expiredEpisodes: number;
+  expiredMemories: number;
+  archivedStale: number;
+  total: number;
+  durationMs: number;
+}
+
+/** POST /api/memories/backfill 返回体。 */
+export interface VectorBackfillResult {
+  ok: boolean;
+  embedded: number;
+  pending?: number;
+  model?: string;
+  spaceKey?: string;
+  dims?: number;
+  skipped?: string;
+  error?: string;
+}
+
+/** GET /api/memories/prompt 返回体（只读展示记忆提炼提示词与限制）。 */
+export interface MemoryPromptInfo {
+  botId: string;
+  systemPrompt: string;
+  userPromptTemplate: string;
+  limits: {
+    transcriptMaxChars: number;
+    transcriptDbMessages: number;
+    maxFacts: number;
+    maxTokens: number;
+    maxHardTokens: number;
+    timeoutMs: number;
+    defaultAutoEvery: number;
+  };
+  collectConfig: MemoryCollectConfigView;
+}
+
+/** GET /api/members/relation-prompt 返回体（只读展示群友关系增量评估提示词与规则）。 */
+export interface MemberRelationPromptInfo {
+  botId: string;
+  enabled: boolean;
+  allowManual: boolean;
+  chatRoute: ModelRouteRef | null;
+  rules: {
+    levelMin: number;
+    levelMax: number;
+    cooldownDays: number;
+    weekCap: number;
+    maxChanges: number;
+    minSpeakerMessages: number;
+  };
+  prompt: string;
+}
+
+
 

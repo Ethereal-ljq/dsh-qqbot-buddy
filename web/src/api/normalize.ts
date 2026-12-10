@@ -8,7 +8,7 @@
  */
 import type {
   AuditEntry, Binding, Bot, BotRuntime, ConsoleInfo, Health, IngestResult, KbDoc, KbHit,
-  Member, Memory, Persona, Profile, SchemaGroup, SchemaItem, SchemaPayload, SchemaSection, SettingsPayload,
+  Member, Memory, MemoryEpisode, Persona, Profile, SchemaGroup, SchemaItem, SchemaPayload, SchemaSection, SettingsPayload,
   SkillItem, SkillPolicy, SkillsPayload, StateSnapshot, Sticker, StickerQuota, ToolGroup, ToolItem, ToolPolicy,
   FeatureCapabilityItem, HiddenHostToolItem, HostCapabilityItem, WorkspaceGuardPolicy, WorkspaceScope,
   StalePolicyEntry, ToolState, ToolStateSummary, ToolTier, ToolsPayload, ToolsPresetInfo, ToolSessionsPayload, MemoryHit,
@@ -634,8 +634,32 @@ export function normMemory(raw: unknown): Memory {
     text: str(val(r, 'text')),
     tags: (val(r, 'tags') as Memory['tags']) ?? null,
     source: val(r, 'source') === undefined || val(r, 'source') === null ? null : str(val(r, 'source')),
+    subjectId: val(r, 'subjectId', 'subject_id') === undefined || val(r, 'subjectId', 'subject_id') === null ? null : str(val(r, 'subjectId', 'subject_id')),
+    scope: val(r, 'scope') === undefined ? undefined : str(val(r, 'scope')),
+    importance: val(r, 'importance') === undefined ? undefined : num(val(r, 'importance')),
+    expiresAt: val(r, 'expiresAt', 'expires_at') === undefined || val(r, 'expiresAt', 'expires_at') === null ? null : num(val(r, 'expiresAt', 'expires_at')),
+    lastRecalledAt: val(r, 'lastRecalledAt', 'last_recalled_at') === undefined || val(r, 'lastRecalledAt', 'last_recalled_at') === null ? null : num(val(r, 'lastRecalledAt', 'last_recalled_at')),
+    recallCount: val(r, 'recallCount', 'recall_count') === undefined ? undefined : num(val(r, 'recallCount', 'recall_count')),
+    archivedAt: val(r, 'archivedAt', 'archived_at') === undefined || val(r, 'archivedAt', 'archived_at') === null ? null : num(val(r, 'archivedAt', 'archived_at')),
     createdAt: val(r, 'createdAt') === undefined ? undefined : num(val(r, 'createdAt')),
     updatedAt: val(r, 'updatedAt') === undefined ? undefined : num(val(r, 'updatedAt')),
+  };
+}
+
+export function normMemoryEpisode(raw: unknown): MemoryEpisode {
+  const r = rec(raw);
+  const rawTopics = val(r, 'topics');
+  const topics = Array.isArray(rawTopics) ? rawTopics.map(String) : [];
+  return {
+    id: num(val(r, 'id')),
+    botId: val(r, 'botId', 'bot_id') === undefined ? undefined : str(val(r, 'botId', 'bot_id')),
+    peer: str(val(r, 'peer')),
+    summary: str(val(r, 'summary')),
+    topics,
+    msgFromId: val(r, 'msgFromId', 'msg_from_id') === undefined || val(r, 'msgFromId', 'msg_from_id') === null ? null : num(val(r, 'msgFromId', 'msg_from_id')),
+    msgToId: val(r, 'msgToId', 'msg_to_id') === undefined || val(r, 'msgToId', 'msg_to_id') === null ? null : num(val(r, 'msgToId', 'msg_to_id')),
+    createdAt: val(r, 'createdAt', 'created_at') === undefined ? undefined : num(val(r, 'createdAt', 'created_at')),
+    expiresAt: val(r, 'expiresAt', 'expires_at') === undefined || val(r, 'expiresAt', 'expires_at') === null ? null : num(val(r, 'expiresAt', 'expires_at')),
   };
 }
 

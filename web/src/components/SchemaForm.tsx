@@ -14,7 +14,7 @@ import { getPath } from '../lib/objects';
 import { prettyJson } from '../lib/format';
 import { Field } from './Field';
 
-type Widget = 'switch' | 'radio' | 'select' | 'number' | 'text' | 'textarea' | 'tags' | 'json';
+type Widget = 'switch' | 'radio' | 'select' | 'number' | 'text' | 'password' | 'textarea' | 'tags' | 'json';
 
 // ── optionsFrom 动态候选 ─────────────────────────────────────
 // 设置项只声明候选来源（llmProviders/llmModels/ttsProviders），具体 list 由这些
@@ -163,7 +163,7 @@ function optionsOf(item: SchemaItem): Array<{ value: string; label: string }> {
 
 function resolveWidget(item: SchemaItem): Widget {
   const explicit = (item.widget || '').toLowerCase();
-  if (['switch', 'radio', 'select', 'number', 'text', 'textarea', 'tags', 'json'].includes(explicit)) {
+  if (['switch', 'radio', 'select', 'number', 'text', 'password', 'textarea', 'tags', 'json'].includes(explicit)) {
     return explicit as Widget;
   }
   switch ((item.type || '').toLowerCase()) {
@@ -405,6 +405,21 @@ function WidgetInput({ item, widget, id, value, onChange, disabled, optionsRevis
 
   if (widget === 'json') {
     return <JsonInput id={id} value={value} disabled={disabled} onChange={onChange} />;
+  }
+
+  if (widget === 'password') {
+    return (
+      <input
+        id={id}
+        type="password"
+        autoComplete="off"
+        className="input mono"
+        value={typeof value === 'string' ? value : value === undefined || value === null ? '' : String(value)}
+        placeholder="留空保持不变"
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    );
   }
 
   return (

@@ -1,21 +1,24 @@
 /**
- * pages/LogsPage —— 系统 → 运行日志与诊断。
+ * pages/LogsPage —— 系统 → 日志与诊断（统一中心）。
  *
- * 收编所有实时/临时/排障类可观测信息：
- *  1. 实时事件流（SSE /api/events，支持按类型/机器人/关键词筛选与展开完整 JSON）
- *  2. QQ 入站调试（真正网关收到的原始 payload 与处理后文本双栏对照，配合页头一键切换日志级别）
- *  3. 访问拦截记录（accessPolicy 内存环形缓冲 + 一键加白）
- *  4. 环境与诊断（版本、路径、运行环境与脱敏诊断信息复制）
+ * 将原有的「运行日志」与「审计日志」整合为单一入口，按排查心智组织为 5 个 Tab：
+ *  1. 后台任务（持久化 job_runs：记忆提炼 / 向量回填 / 睡眠整理历史流水，回溯为什么未写入）
+ *  2. 变更审计（持久化 audit：登录 / 配置 / 数据变更留痕，支持结构化变更前后 Diff）
+ *  3. 实时事件（SSE /api/events 内存流）
+ *  4. QQ 入站调试（网关原始 payload vs 处理后文本双栏对照）
+ *  5. 拦截与诊断（访问拦截内存记录 + 一键加白 + 运行环境诊断）
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { api, toApiError } from '../api/client';
 import type { SseEvent, SystemInfo, SystemSettingsPayload } from '../api/types';
+import { AuditPanel } from '../components/AuditPanel';
 import { CopyButton } from '../components/CopyButton';
 import { Drawer } from '../components/Drawer';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
+import { JobRunsPanel } from '../components/JobRunsPanel';
 import { PageHeader } from '../components/PageHeader';
 import { Badge, StatusDot, type Tone } from '../components/Status';
 import { Tabs } from '../components/Tabs';
@@ -25,7 +28,7 @@ import { currentQuery, navigate } from '../router';
 import { useApp, type InboundTrace } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
-type LogTab = 'events' | 'inbound' | 'denied' | 'diag';
+type LogTab = 'jobs' | 'audit' | 'events' | 'inbound' | 'diag';
 type LogLevel = 'error' | 'warn' | 'info' | 'debug';
 type OutcomeFilter = 'all' | 'delivered' | 'skipped' | 'command' | 'blocked';
 
@@ -74,10 +77,12 @@ function Kv({ label, children, mono = false }: { label: string; children: ReactN
   );
 }
 
-function initialTab(): LogTab {
+function parseTabFromQuery(): LogTab {
   const value = currentQuery().get('tab');
-  if (value === 'events' || value === 'inbound' || value === 'denied' || value === 'diag') return value;
-  return 'events';
+  if (value === 'jobs' || value === 'audit' || value === 'events' || value === 'inbound' || value === 'diag') return value;
+  // 兼容旧链接 /logs?tab=denied
+  if (value === 'denied') return 'diag';
+  return 'jobs';
 }
 
 function InboundTraceCard({
@@ -188,7 +193,9 @@ export function LogsPage() {
     botId, bots, sse, events, clearEvents, inboundTraces, clearInboundTraces, notify,
   } = useApp();
 
-  const [tab, setTab] = useState<LogTab>(initialTab);
+  const [tab, setTab] = useState<LogTab>(parseTabFromQuery);
+  const [queryJob, setQueryJob] = useState(() => currentQuery().get('job') || '');
+  const [queryPeer, setQueryPeer] = useState(() => currentQuery().get('peer') || '');
   const [eventKind, setEventKind] = useState<string>('all');
   const [keyword, setKeyword] = useState('');
   const [inboundFilter, setInboundFilter] = useState<OutcomeFilter>('all');
@@ -196,6 +203,18 @@ export function LogsPage() {
   const [selectedEvent, setSelectedEvent] = useState<SseEvent | null>(null);
   const [savingLevel, setSavingLevel] = useState(false);
   const [busyKey, setBusyKey] = useState('');
+
+  // 响应同页 hash 查询参数切换（例如从 /audit 重定向或其它页带 ?tab=...&peer=... 跳转）
+  useEffect(() => {
+    const onHash = () => {
+      const q = currentQuery();
+      if (q.has('tab')) setTab(parseTabFromQuery());
+      setQueryJob(q.get('job') || '');
+      setQueryPeer(q.get('peer') || '');
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
 
   const info = useApi((signal) => api.systemInfo(signal), []);
   const settings = useApi((signal) => api.systemSettings(signal), []);
@@ -305,17 +324,20 @@ export function LogsPage() {
   };
 
   const tabs = [
-    { id: 'events', label: '实时事件流', count: filteredEvents.length },
+    { id: 'jobs', label: '后台任务' },
+    { id: 'audit', label: '变更审计' },
+    { id: 'events', label: '实时事件', count: filteredEvents.length },
     { id: 'inbound', label: 'QQ 入站调试', count: filteredTraces.length },
-    { id: 'denied', label: '访问拦截', count: deniedList.length },
-    { id: 'diag', label: '环境与诊断' },
+    { id: 'diag', label: '拦截与诊断', count: deniedList.length > 0 ? deniedList.length : undefined },
   ];
+
+  const retainDays = systemInfo?.deploy?.auditRetainDays;
 
   return (
     <div className="page">
       <PageHeader
-        title="运行日志"
-        description="实时事件流、QQ 网关原始报文与处理后文本对照、访问拦截记录与运行环境诊断；日志级别切换即时生效。"
+        title="日志与诊断"
+        description="统一查看持久化后台任务流水（记忆提炼/回填/整理）、配置与数据变更审计（含前后 Diff）、实时事件流、入站报文对照与运行诊断。"
         meta={(
           <span className="cell-inline">
             <StatusDot tone={sse === 'live' ? 'ok' : sse === 'connecting' ? 'warn' : 'danger'} pulse={sse === 'live'} />
@@ -347,6 +369,14 @@ export function LogsPage() {
       <div className="sys-tabs">
         <Tabs items={tabs} value={tab} onChange={(id) => setTab(id as LogTab)} />
       </div>
+
+      {tab === 'jobs' ? (
+        <JobRunsPanel initialJob={queryJob} initialPeer={queryPeer} retainDays={retainDays} />
+      ) : null}
+
+      {tab === 'audit' ? (
+        <AuditPanel retainDays={retainDays} />
+      ) : null}
 
       {tab === 'events' ? (
         <section className="panel">
@@ -506,7 +536,7 @@ export function LogsPage() {
         </div>
       ) : null}
 
-      {tab === 'denied' ? (
+      {tab === 'diag' ? (
         <div className="sys-stack">
           <section className="panel">
             <header className="panel-head">
@@ -556,11 +586,7 @@ export function LogsPage() {
               )}
             </div>
           </section>
-        </div>
-      ) : null}
 
-      {tab === 'diag' ? (
-        <div className="sys-stack">
           <section className="panel">
             <header className="panel-head">
               <div>

@@ -2695,3 +2695,71 @@ button.mode-card:focus-visible { outline: 2px solid var(--accent); outline-offse
   .inbound-compare { grid-template-columns: 1fr; }
   .inbound-pane + .inbound-pane { border-left: 0; border-top: 1px solid var(--hairline); }
 }
+
+/* ── 审计 Diff 表格与后台任务流水明细 ───────────────────────── */
+.audit-diff-wrap {
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--panel);
+}
+.audit-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--hairline);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.audit-diff-list {
+  display: flex;
+  flex-direction: column;
+}
+.audit-diff-row {
+  padding: 10px 12px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.audit-diff-row:first-child { border-top: 0; }
+.audit-diff-field {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  word-break: break-all;
+}
+.audit-diff-vals {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.audit-diff-box {
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.audit-diff-before {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.audit-diff-after {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.audit-diff-tag {
+  display: block;
+  font-size: 11px;
+  opacity: 0.8;
+  margin-bottom: 2px;
+}
+@media (max-width: 720px) {
+  .audit-diff-vals { grid-template-columns: 1fr; }
+}

@@ -29,7 +29,7 @@ import { Badge } from '../components/Status';
 import { Tabs } from '../components/Tabs';
 import { fmtBytes, prettyJson } from '../lib/format';
 import { getPath, pathsToPatch } from '../lib/objects';
-import { navigate } from '../router';
+import { currentQuery, navigate } from '../router';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
@@ -101,8 +101,18 @@ export function ModelsPage() {
 
   const [selectedId, setSelectedId] = useState('');
   const [pendingSelectId, setPendingSelectId] = useState<string | null>(null);
-  const [tab, setTab] = useState('');
+  const [tab, setTab] = useState(() => currentQuery().get('tab') || '');
   const [dirty, setDirty] = useState<Record<string, unknown>>({});
+
+  // 支持从其他页深链进入指定模型 tab（例如 #/models?tab=embedding / #/models?tab=llm）
+  useEffect(() => {
+    const onHash = () => {
+      const next = currentQuery().get('tab');
+      if (next) setTab(next);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
   const [saving, setSaving] = useState(false);
   /** optionsFrom 候选缓存失效版本：供应商 CRUD 后 +1，驱动 SchemaForm 重新拉取。 */
   const [optionsRevision, setOptionsRevision] = useState(0);
@@ -932,6 +942,29 @@ export function ModelsPage() {
     </>
   ) : null;
 
+  const [testingEmbedding, setTestingEmbedding] = useState(false);
+
+  const runEmbeddingTest = async () => {
+    setTestingEmbedding(true);
+    try {
+      const mergedVal = (key: string) => (key in dirty ? dirty[key] : getPath(selected?.data ?? {}, key));
+      const rawKey = String(mergedVal('embedding.apiKey') ?? '');
+      const res = await api.testEmbeddingModel({
+        profileId: selected?.id || undefined,
+        baseUrl: String(mergedVal('embedding.baseUrl') ?? ''),
+        apiKey: rawKey && rawKey !== '********' ? rawKey : undefined,
+        model: String(mergedVal('embedding.model') ?? ''),
+        dimensions: Number(mergedVal('embedding.dimensions') ?? 0) || undefined,
+        timeoutMs: Number(mergedVal('embedding.timeoutMs') ?? 15000) || undefined,
+      });
+      notify('ok', 'Embedding 连通成功：' + res.model + '（' + res.dims + ' 维，' + res.latencyMs + 'ms）');
+    } catch (err) {
+      notify('error', 'Embedding 测试失败：' + toApiError(err).message);
+    } finally {
+      setTestingEmbedding(false);
+    }
+  };
+
   const genericContent = currentTab ? (
     <>
       <div className="hint-strip">
@@ -946,6 +979,18 @@ export function ModelsPage() {
               这是 model-slots 注册的扩展类型，表单来自 settings schema 的「{currentTab.section}」分节；新增类型无需改前端。
             </p>
           </div>
+          {currentTab.id === 'embedding' ? (
+            <div className="panel-tools">
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={testingEmbedding}
+                onClick={() => void runEmbeddingTest()}
+              >
+                {testingEmbedding ? '测试中…' : '测试连通性'}
+              </button>
+            </div>
+          ) : null}
         </header>
         <div className="panel-body">{renderSchemaSection(currentTab.section)}</div>
         {saveBarFor(currentTab.section)}
