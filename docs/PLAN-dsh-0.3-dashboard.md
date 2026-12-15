@@ -1,6 +1,6 @@
 # Buddy 1.1.0 升级计划
 
-[新会话从这里开始](../HANDOFF.md) · 2026-12-13 · 开发线 v2 · 基线 c2a686a 加当前工作区 · 当前预览候选 1.1.0-alpha.1（未发布）
+[新会话从这里开始](../HANDOFF.md) · 2026-12-13 · 开发线 v2 · 基线 c2a686a 加当前工作区 · 首个预览 1.1.0-alpha.1（已发布至 next）
 
 [开工单](PLAN-dsh-0.3-kickoff.md) · [宿主验收](PLAN-dsh-0.3-readiness.md) · [上下文管理](PLAN-context-1.1.md) · [定时任务](PLAN-scheduled-tasks.md) · [Dashboard 设计](PLAN-dashboard-neon.md)
 

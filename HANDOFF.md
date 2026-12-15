@@ -1,8 +1,8 @@
 # Buddy 1.1.0 新会话交接
 
-2026-12-15 · 分支 `v2` · 基线 `c2a686a` · 当前阶段 **1.1.0-alpha.1 本地验收通过，待提交**
+2026-12-15 · 分支 `v2` · 基线 `c2a686a` · 当前阶段 **1.1.0-alpha.1 已发布至 npm next**
 
-**当前进度** [首个预览包验收](docs/PLAN-dsh-0.3-readiness.md#首个预览包验收)通过。DSH RC.2 新装 68/68，同一摘要的归档升级、重启及独立旧库备份回退通过。归档、报告及拟提交清单见本机交接。未提交、推送、打标签或发布。
+**当前进度** [首个预览包验收](docs/PLAN-dsh-0.3-readiness.md#首个预览包验收)通过。DSH RC.2 新装 68/68，同一摘要的归档升级、重启及独立旧库备份回退通过。GitHub 标签 `v1.1.0-alpha.1` 指向 `e68ce96`。已回读 npm `next`，公开包与验收包逐字节一致，`latest` 保持 `1.0.0-rc.2`。
 
 **前批** [RC 切版前核对](docs/PLAN-dsh-0.3-readiness.md#rc-切版前核对)完成。独立 CLI 确认为 DSH 0.3.0-rc.2，Node 24.22.3。开发预检包的业务代码与前端产物和工作区一致。发布指南已改为复用同一摘要的验收包。
 
@@ -50,7 +50,7 @@
 
 ## 开始前
 
-1. 在同一项目目录执行 `git status --short --untracked-files=all`、`git rev-parse --short HEAD` 和 `git diff --check`。当前成果在工作区，已切版，尚未提交或发布。新文件包括核心模块、测试、计划和前端资源，单看 git diff 会漏掉。保留已有改动和 web/dist 资源替换。
+1. 在同一项目目录执行 `git status --short --untracked-files=all`、`git rev-parse --short HEAD` 和 `git diff --check`。首个预览已提交并发布。保留本机未跟踪文件和后续工作区改动。
 2. 本机环境路径、账号区分、只读状态检查和恢复补丁说明在 `.work/rc1-handoff/LOCAL.md`，仅供本机使用。若文件不存在，先做离线工作。**正式库中的唯一 Bot 是生产账号。** 真实联调只用经维护者核对的专用测试 Bot。不要根据浏览器标签或历史进程号推断在线状态。
 3. 当前适配 **DSH 0.3.0-rc.2**，保留 0.3.0-rc.1 验收基线。停止 DSH alpha.1 回归，0.2 仅作兼容对照。Buddy 目标 1.1.0，首个预览 1.1.0-alpha.1，清单与锁文件已切至该预览版。QQ SDK 已独立升版。配额有限，按小批次补测试、记结果、留下一步。
 
@@ -58,9 +58,9 @@
 
 | 顺序 | 具体任务 | 完成依据 |
 | --- | --- | --- |
-| 1. RC 放行核对 | 复核拟提交清单与已验收包，保留现有领先 origin/v2 的提交 | 获授权后按[发布指南](docs/RELEASE.md)分别处理提交、推送、标签与发布 |
+| 1. RC 放行核对 | 首个预览版发布已完成，后续收集预览反馈 | 保持 latest 不变，下一版本另行决定 |
 | 2. 通信 | 沿用现有专项。实际联调须先协调并复核隔离副本 | 真实平台重投仍待观察，不重复断线取证 |
-| 3. 安装 | 预览候选已完成[全新安装](scripts/verify-standalone-install.mjs)及同包升级 | 发布前核对归档摘要，若变更打包内容再按影响范围复验 |
+| 3. 安装 | 预览候选已完成[全新安装](scripts/verify-standalone-install.mjs)及同包升级 | 已回读公开归档。后续变更按影响范围复验 |
 
 关键入口为 [gateway.js](lib/qq/gateway.js)、[middleware.js](lib/qq/middleware.js)、[outbound.js](lib/qq/outbound.js)、[diagnostics.js](lib/qq/diagnostics.js) 和[传输契约](docs/TRANSPORT-CONTRACT.md)。Buddy 窗口为 10 分钟，每 Bot 最多 2000 条。v21 为摘要增加待核对的宿主事件位置和输入摘要。顺序重启与两个异常退出断点已验，仍不保证并行投递或存储故障下只执行一次。保持送达未知时不盲目补发，Web、Schedule 或未确认归属的输入不得借用 QQ 回复目标。
 

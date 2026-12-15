@@ -6,10 +6,10 @@
 
 | 代码来源 | 状态 | Node.js | DSH |
 | --- | --- | --- | --- |
-| v2 工作区 | `1.1.0-alpha.1` 预览候选，尚未发布 | ≥ 24 | 当前适配 0.3.0-rc.2，保留 rc.1 验收基线，详见[支持矩阵](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/SUPPORT.md) |
+| v2 工作区 | `1.1.0-alpha.1` 已发布至 `@next` | ≥ 24 | 当前适配 0.3.0-rc.2，保留 rc.1 验收基线，详见[支持矩阵](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/SUPPORT.md) |
 | `v1.0.0-rc.2` 标签 | 升级与回退基线 | ≥ 24 | 0.2.2 系列起的 0.2.x |
 
-预览包发布前，`@next` 仍指向此前的构建。下方 npm 命令安装的是已发布构建，具体功能以安装版本为准。升级前请阅读[数据与备份](#数据与备份)。
+安装首个预览版可用 `dsh plugin add dsh-qqbot-buddy@1.1.0-alpha.1`。使用 `@next` 跟随预览通道。升级前请阅读[数据与备份](#数据与备份)。
 
 ## 快速开始
 

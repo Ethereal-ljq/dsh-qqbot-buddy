@@ -1,6 +1,6 @@
 # dsh-qqbot-buddy v2 用户手册
 
-> 适用于 v2 分支的 Buddy `1.1.0-alpha.1` 预览候选。首个预览版尚未发布，旧包功能有差异。见[支持矩阵](SUPPORT.md)和 [DESIGN-v2.md](DESIGN-v2.md)，
+> 适用于 v2 分支的 Buddy `1.1.0-alpha.1` 预览版，已发布至 npm `next`。旧包功能有差异。见[支持矩阵](SUPPORT.md)和 [DESIGN-v2.md](DESIGN-v2.md)，
 > QQ 传输层见 [TRANSPORT-CONTRACT.md](TRANSPORT-CONTRACT.md)，开发细节见仓库 [README](../README.md)。
 
 v2 是 DeepSeek Harness（dsh）的 QQ 机器人插件：把 dsh 的模型与工具接到 QQ，并自带一个独立的
