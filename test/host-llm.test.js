@@ -72,3 +72,52 @@ test('llm 服务缺失与流错误都降级为 ok:false', async () => {
   assert.equal(b.ok, false);
   assert.match(b.error, /boom/);
 });
+
+test('旁路生成按次读取 DSH 默认模型，显式配置只覆盖相应字段', async () => {
+  const { ctx, calls } = fakeCtx();
+  const defaults = { provider: 'host', model: 'a', reasoningEffort: 'high' };
+  ctx.agentDefaultModel = { currentSelection: () => defaults };
+  const one = createOneShot({ ctx });
+  for (const options of [{}, { reasoningEffort: 'low' }, { model: 'b' },
+    { provider: 'custom', model: 'c' }, { provider: 'custom' }]) {
+    await one.generate({ prompt: 'test', ...options });
+  }
+  defaults.model = 'new';
+  await one.generate({ prompt: 'test' });
+  assert.deepEqual(calls.map(c => [c.provider, c.model, c.reasoningEffort]), [
+    ['host', 'a', 'high'], ['host', 'a', 'low'], ['host', 'b', undefined],
+    ['custom', 'c', undefined], ['custom', undefined, undefined], ['host', 'new', 'high'],
+  ]);
+});
+
+test('宿主模型服务读取失败时保留传入的模型配置', async () => {
+  const { ctx, calls } = fakeCtx();
+  ctx.agentDefaultModel = { currentSelection() { throw new Error('unavailable'); } };
+  await createOneShot({ ctx }).generate({ prompt: 'test', model: 'explicit', reasoningEffort: 'low' });
+  assert.equal(calls[0].model, 'explicit');
+  assert.equal(calls[0].reasoningEffort, 'low');
+  assert.equal(calls[0].provider, undefined);
+});
+
+test('手动提炼只读取目标会话，缺少会话时按配置档和 DSH 默认模型解析', async () => {
+  const { resolvePeerModelRoute } = await import('../lib/host/llm.js');
+  const defaults = { provider: 'host', model: 'default' };
+  const profile = { provider: 'profile', model: 'configured' };
+  const previous = { provider: 'previous', model: 'old' };
+  const selected = { provider: 'selected', model: 'active' };
+  const ctx = { agentDefaultModel: { currentSelection: () => defaults } };
+  const session = { requestHeader: () => ({ config: previous }) };
+  let reads = 0;
+  const sessions = new Map([
+    ['group:other', { agent: { session: { requestHeader() { reads++; return { config: previous }; } } } }],
+    ['group:target', { agent: { session, model: { current: () => selected } } }],
+    ['c2c:legacy', { agent: { session } }],
+  ]);
+  assert.deepEqual(resolvePeerModelRoute(ctx, sessions, 'group:target', { model: profile }), selected);
+  assert.deepEqual(resolvePeerModelRoute(ctx, sessions, 'c2c:legacy'), previous);
+  assert.deepEqual(resolvePeerModelRoute(ctx, sessions, 'group:cold', { model: profile }), profile);
+  assert.deepEqual(resolvePeerModelRoute(ctx, sessions, 'console'), defaults);
+  assert.equal(resolvePeerModelRoute(ctx, sessions, 'console', { model: { provider: 'custom' } }), null);
+  assert.equal(resolvePeerModelRoute({}, undefined, 'group:cold'), null);
+  assert.equal(reads, 0);
+});

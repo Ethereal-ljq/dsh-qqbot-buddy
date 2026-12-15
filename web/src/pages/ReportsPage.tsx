@@ -392,6 +392,7 @@ export function ReportsPage() {
         )}
         actions={(
           <>
+            <a className="btn btn-sm" href="#/tasks">返回定时任务</a>
             <button
               type="button"
               className="btn btn-sm"

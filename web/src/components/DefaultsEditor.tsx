@@ -14,6 +14,7 @@ import { ErrorNote } from './ErrorNote';
 import { SchemaForm } from './SchemaForm';
 import { Tabs } from './Tabs';
 import { pathsToPatch } from '../lib/objects';
+import { useDraftGuard } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
@@ -54,6 +55,7 @@ export function DefaultsEditor() {
   );
 
   const dirtyCount = Object.keys(dirty).length;
+  useDraftGuard(dirtyCount > 0, '新建默认模板');
   const values = pathsToPatch({ ...(payload?.values ?? {}), ...dirty });
 
   const onChange = (key: string, value: unknown) => {

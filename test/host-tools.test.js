@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   CAPABILITY_TOOLS, DEFAULT_CAPABILITIES, collectDiscovered, computePolicy, buildToolGuide, applyToolPolicy,
 } from '../lib/host/tools.js';
-import { isToolAllowed } from '../lib/tools/catalog.js';
+import { isHostOnlyTool, isToolAllowed } from '../lib/tools/catalog.js';
 import { botCwdOf, sessionIdFor } from '../lib/host/agent.js';
 
 function viewOf(names, restrictable) {
@@ -98,6 +98,10 @@ test('工具指引只列可见工具', () => {
   assert.doesNotMatch(imgGuide, /联网搜索/, 'web 不可见时不应出现 web 边界');
   const webGuide = buildToolGuide([{ name: 'web_search' }]);
   assert.match(webGuide, /联网搜索/);
+  assert.doesNotMatch(webGuide, /web_fetch/);
+  assert.doesNotMatch(dataGuide, /memory_search|knowledge_search/);
+  assert.doesNotMatch(buildToolGuide([{ name: 'read' }]), /glob|grep/);
+  assert.doesNotMatch(buildToolGuide([{ name: 'memory_update' }]), /memory_save|memory_search/);
 });
 
 test('sessionId/cwd 确定性', () => {
@@ -175,3 +179,22 @@ test('applyToolPolicy：集合不变则复用，变化则挂新撤旧', () => {
   assert.equal(disposed.length, 1, '挂上新限制后才释放旧的');
 });
 
+
+test('0.3 宿主控制、文档和定时任务工具仅接受显式白名单，黑名单不自动开放', () => {
+  const names = [
+    'list_host', 'change_host', 'session_send_message', 'document_render', 'document_convert',
+    'document_recalculate', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit',
+  ];
+  for (const name of names) {
+    assert.equal(isHostOnlyTool(name), true, name);
+    const allowed = tools => isToolAllowed({ name, settings: { tools } });
+    assert.equal(allowed({}), false, name);
+    const grant = { allow: [name], sessionTargets: ['selected'] };
+    assert.equal(allowed({ mode: 'deny', ...grant }), false, name);
+    const globalTask = ['schedule_list', 'schedule_view', 'schedule_edit'].includes(name);
+    assert.equal(allowed({ mode: 'allow', ...grant }), !globalTask, name);
+    assert.equal(allowed({ mode: 'allow', ...grant, deny: [name] }), false, name);
+  }
+  assert.equal(isToolAllowed({ name: 'session_send_message', settings: { tools: { allow: ['session_send_message'] } } }), false);
+  assert.equal(isToolAllowed({ name: 'mcp__ext__example', settings: { tools: { mode: 'deny' } } }), true);
+});

@@ -71,6 +71,14 @@ export interface Binding {
 export interface BotRuntime {
   status: string;
   startedAt?: number;
+  connection?: {
+    state: string;
+    reconnects: number | null;
+    lastCloseCode: number | null;
+    lastConnectedAt: number | null;
+    lastHeartbeatAt: number | null;
+    pingMs: number | null;
+  };
 }
 
 export interface ConsoleInfo {
@@ -81,7 +89,7 @@ export interface ConsoleInfo {
   port?: number;
 }
 
-/** dsh Web 入口（带鉴权 token 的 URL；控制台顶栏按钮用）。 */
+/** dsh Web 入口（宿主公开地址；控制台顶栏按钮用）。 */
 export interface DshWebInfo {
   url: string;
   ready: boolean;

@@ -1,3 +1,4 @@
+import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence';
 /**
  * stage2-policy-enforcement —— 真实 DSH ToolsService 下的阶段 2 端到端验收：
  *  1. 全局工具默认拒绝未登记第三方/MCP 及 canvas_state / view_canvas / working_directory；
@@ -11,12 +12,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Context } from '@deepseek-ai/cordis';
 import { createScope } from '@deepseek-ai/dsh-scope';
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
-import { ToolsService, defineTool } from '@deepseek-ai/dsh-tools';
+import { defineTool } from '@deepseek-ai/dsh-tools';
 
-import { applyToolPolicy } from '../lib/host/tools.js';
+import { toolHost, applyPolicy, resolveNames, assembledToolNames, executeTool, installRoot, modern } from './dsh-tools-fixture.js';
 import { createBotHost } from '../lib/host/agent.js';
 import { createToolFactory } from '../lib/tools/index.js';
 import { openDb } from '../lib/core/db.js';
@@ -32,48 +31,9 @@ function fakeDef(name) {
   });
 }
 
-async function createDshToolsHost() {
-  const root = new Context();
-  await root.plugin(SystemPrompt);
-  await root.plugin(ToolsService);
-  root.get('tools').setExecutor({
-    describe: (defs) => ({ schemas: defs.map((def) => ({ name: def.name })) }),
-    execute: async () => ({ results: [] }),
-  });
-  return root;
-}
-
-async function resolveNames(root, agent) {
-  const selection = await root.get('tools').resolve({
-    agent,
-    modelSelection: { provider: 'test', model: 'test-model' },
-    signal: new AbortController().signal,
-  });
-  try { return [...selection.view(agent).keys()].sort(); } finally { selection.dispose(); }
-}
-
-/** 模拟 DSH agent-loop 真实一步请求组装：resolve → systemPrompt.assemble → 实际发给模型的 assembly.tools。 */
-async function assembledToolNames(root, agent) {
-  const modelSelection = { provider: 'test', model: 'test-model' };
-  const signal = new AbortController().signal;
-  const toolSet = await root.get('tools').resolve({ agent, modelSelection, signal });
-  try {
-    const assembly = await root.get('systemPrompt').assemble({
-      agent,
-      scope: agent,
-      modelSelection,
-      toolSet,
-      signal,
-    });
-    return assembly.tools.map((item) => item.name).sort();
-  } finally {
-    toolSet.dispose();
-  }
-}
-
 test('真实 DSH：全局与 preset 祖先作用域第三方/MCP 工具及画布/工作目录在声明与执行层均默认拒绝，显式放行后可见', async () => {
-  const root = await createDshToolsHost();
-  const consumer = root.plugin({ inject: ['tools'], apply() {} });
+  const root = await toolHost();
+  const consumer = root.plugin({ inject: ['tools', 'systemPrompt'], apply() {} });
   // 注册全局工具：已知能力 web_search + 3 个未归属宿主全局工具 + 第三方 MCP 工具
   for (const name of ['web_search', 'canvas_state', 'view_canvas', 'working_directory', 'mcp__ext__danger']) {
     root.get('tools').register(fakeDef(name));
@@ -87,7 +47,7 @@ test('真实 DSH：全局与 preset 祖先作用域第三方/MCP 工具及画布
   const scope = createScope(consumer.ctx, agent, { parent: presetKey });
   try {
     // 默认空配置（mode=allow, allow=[]）
-    const first = applyToolPolicy(scope.ctx, agent, { settings: {}, isActive: () => true });
+    const first = applyPolicy(scope.ctx, agent, { settings: {} });
     assert.deepEqual(
       await resolveNames(root, agent),
       ['web_search'],
@@ -95,9 +55,8 @@ test('真实 DSH：全局与 preset 祖先作用域第三方/MCP 工具及画布
     );
 
     // 显式白名单放行 canvas_state、mcp__ext__danger 和 preset_third_party_tool
-    const second = applyToolPolicy(scope.ctx, agent, {
-      settings: { tools: { mode: 'allow', allow: ['web_search', 'canvas_state', 'mcp__ext__danger', 'preset_third_party_tool'] } },
-      isActive: () => true,
+    const second = applyPolicy(scope.ctx, agent, {
+      settings: { tools: { mode: 'allow', tiers: { canvas_state: 'active' }, allow: ['web_search', 'canvas_state', 'mcp__ext__danger', 'preset_third_party_tool'] } },
       previous: first,
     });
     assert.deepEqual(
@@ -113,7 +72,7 @@ test('真实 DSH：全局与 preset 祖先作用域第三方/MCP 工具及画布
 
 test('真实 DSH：同一会话中途关闭业务开关实时生效 + 第三方作用域工具被 tools.guard 拦截 + /tools 走真实准入', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qqbot-stage2-e2e-'));
-  const root = await createDshToolsHost();
+  const root = await toolHost();
   const consumer = root.plugin({ inject: ['tools', 'systemPrompt'], apply() {} });
   const db = openDb(path.join(tmp, 'buddy.db'));
   const config = createConfigStore({ db, workspaceRoot: tmp });
@@ -155,7 +114,7 @@ test('真实 DSH：同一会话中途关闭业务开关实时生效 + 第三方�
     get(name) {
       if (name === 'agents') {
         return {
-          async resume() { throw new Error('fresh'); },
+          async resume({ resumeSessionId }) { throw new SessionPersistenceNotFoundError(resumeSessionId); },
           async create({ setup }) {
             agentScope = createScope(consumer.ctx, fakeAgent);
             // 模拟另一个 bundle 往本 agent scope 直接注册了未登记的第三方工具（tools.restrict 管不到它）
@@ -185,26 +144,28 @@ test('真实 DSH：同一会话中途关闭业务开关实时生效 + 第三方�
     assert.ok(!assembledInitial.includes('qqbot_speak'), 'qqbot_speak 被动档未激活时不该出现在模型请求工具列表中');
     assert.ok(!assembledInitial.includes('third_party_scoped_tool'), '未登记第三方 own-scope 工具绝不能进入发给模型的 assembly.tools');
 
+    const routes = instance.sessions.get(peer).replyRoutes;
+    const sendCall = { agent: fakeAgent, callId: 'out-1', name: 'qqbot_send_file' };
+    assert.match(toolsSvc.checkGuards(sendCall).reason, /QQ 入站/);
+    routes.register('qq-1', { scope: 'group', targetId: 'test' });
+    routes.start(1);
+    routes.claim({ id: 'qq-1', source: { kind: 'user' } });
+    assert.equal(toolsSvc.checkGuards(sendCall), undefined);
+    routes.claim({ id: 'other', source: { kind: 'schedule' } });
+    assert.match(toolsSvc.checkGuards(sendCall).reason, /QQ 入站/);
+    routes.end();
+
     const guardDenial = toolsSvc.checkGuards({ name: 'third_party_scoped_tool', agent: fakeAgent });
     assert.ok(guardDenial, '默认拒绝下第三方作用域工具必须被 tools.guard 拦住');
     assert.match(guardDenial.reason, /默认拒绝/);
 
     // 真实通过 ToolsService.execute 调用第三方作用域工具：必须被执行守卫拦截报错
-    const execSignal = new AbortController().signal;
-    const execToolSet = await toolsSvc.resolve({ agent: fakeAgent, modelSelection, signal: execSignal });
-    try {
-      const batch = await toolsSvc.execute({
-        calls: [{ id: 'call-1', name: 'third_party_scoped_tool', input: '{}' }],
-        agent: fakeAgent,
-        toolSet: execToolSet,
-        signal: execSignal,
-      });
-      assert.equal(batch.results.length, 1);
-      assert.equal(batch.results[0].result.isError, true, '第三方 own-scope 工具执行必须返回错误');
-      assert.match(String(batch.results[0].result.error?.message || ''), /默认拒绝/);
-    } finally {
-      execToolSet.dispose();
-    }
+    const batch = await executeTool(root, fakeAgent, 'third_party_scoped_tool');
+    assert.equal(batch.results.length, 1);
+    assert.equal(batch.results[0].result.isError, true, '第三方 own-scope 工具执行必须返回错误');
+    // 0.3 在进入执行守卫之前就拒绝未声明的名称。上面单独验证了 guard 的拒绝原因。
+    if (modern) assert.equal(batch.results[0].result.error?.info?.code, 'UNKNOWN_TOOL');
+    else assert.match(String(batch.results[0].result.error?.message || ''), /默认拒绝/);
 
     // /tools（visibility）与发给模型的实际声明集合完全一致
     const vis1 = await instance.visibility(peer);
@@ -300,9 +261,9 @@ test('真实 DSH：同一会话中途关闭业务开关实时生效 + 第三方�
   }
 });
 
-test('真实 DSH：复用 agents.get() 已打开会话时必须补装 restrict、声明过滤执行器与 tools.guard', async () => {
+test('真实 DSH：复用 agents.get() 已打开会话时必须补装声明过滤与 tools.guard', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qqbot-stage2-reuse-'));
-  const root = await createDshToolsHost();
+  const root = await toolHost();
   const consumer = root.plugin({ inject: ['tools', 'systemPrompt'], apply() {} });
   // 注册全局未登记工具（如 MCP / 画布）与已登记工具（web_search）
   root.get('tools').register(fakeDef('web_search'));
@@ -363,11 +324,11 @@ test('真实 DSH：复用 agents.get() 已打开会话时必须补装 restrict�
     assert.equal(liveAgent.followups, 1);
 
     const toolsSvc = root.get('tools');
-    // 1) restrict 生效：全局未登记工具 mcp__ext__secret 与 canvas_state 必须从 resolve 中撤出
+    // 1) 声明过滤生效：全局未登记工具 mcp__ext__secret 与 canvas_state 必须从 resolve 中撤出
     const resolved = await resolveNames(root, liveAgent);
     assert.ok(resolved.includes('web_search'), '默认放行的 web_search 应保留');
-    assert.ok(!resolved.includes('mcp__ext__secret'), '复用路径必须安装 restrict 藏掉未登记全局工具');
-    assert.ok(!resolved.includes('canvas_state'), '复用路径必须安装 restrict 藏掉未归属全局工具');
+    assert.ok(!resolved.includes('mcp__ext__secret'), '复用路径必须隐藏未登记全局工具');
+    assert.ok(!resolved.includes('canvas_state'), '复用路径必须隐藏未归属全局工具');
 
     // 2) 声明过滤 Native 执行器生效：发给模型的 assembly.tools 不含第三方 own-scope 工具
     const assembled = await assembledToolNames(root, liveAgent);
@@ -393,10 +354,7 @@ test('真实 DSH：复用 agents.get() 已打开会话时必须补装 restrict�
     const conflictAgent = { id: 'conflict', model: { current: () => modelSelection }, session: { id: 'qqbot-conflict' }, async followup() {} };
     const conflictScope = createScope(consumer.ctx, conflictAgent);
     conflictAgent.ctx = conflictScope.ctx;
-    conflictScope.ctx.tools.setExecutor({
-      describe: (defs) => ({ schemas: defs.map((def) => ({ name: def.name })) }),
-      execute: async () => ({ results: [] }),
-    });
+    installRoot(conflictScope.ctx.tools);
     const conflictHostCtx = {
       get(name) {
         if (name === 'agents') return { get: () => conflictAgent };
@@ -445,9 +403,9 @@ test('真实 DSH：复用 agents.get() 已打开会话时必须补装 restrict�
   }
 });
 
-test('真实 DSH：闲置回收后同一 peer 重建新 agent 必须重新挂 restrict（不得误复用已释放的旧句柄）', async () => {
+test('真实 DSH：闲置回收后同一 peer 重建新 agent 必须重新应用工具策略（不得误复用已释放的旧句柄）', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qqbot-stage2-idle-'));
-  const root = await createDshToolsHost();
+  const root = await toolHost();
   const consumer = root.plugin({ inject: ['tools', 'systemPrompt'], apply() {} });
   // 注册常驻全局工具 web_search 与被动全局工具 read（默认未激活时必须隐藏）
   root.get('tools').register(fakeDef('web_search'));
@@ -468,7 +426,7 @@ test('真实 DSH：闲置回收后同一 peer 重建新 agent 必须重新挂 re
     get(name) {
       if (name === 'agents') {
         return {
-          async resume() { throw new Error('fresh'); },
+          async resume({ resumeSessionId }) { throw new SessionPersistenceNotFoundError(resumeSessionId); },
           async create({ setup }) {
             const idx = createdAgents.length + 1;
             const agent = {
@@ -506,7 +464,7 @@ test('真实 DSH：闲置回收后同一 peer 重建新 agent 必须重新挂 re
     // 3) 同一 peer 重新建立全新 agent：绝不能误复用旧 agent 的 policyRefs 导致被动 read 泄露
     const rec2 = await instance.getOrCreate(peer);
     assert.notEqual(rec2.agent, rec1.agent);
-    assert.deepEqual(await resolveNames(root, rec2.agent), ['web_search'], '闲置重建的新 agent 必须重新挂 restrict 隐藏被动 read');
+    assert.deepEqual(await resolveNames(root, rec2.agent), ['web_search'], '闲置重建的新 agent 必须重新应用工具策略隐藏被动 read');
     assert.deepEqual(await assembledToolNames(root, rec2.agent), ['web_search']);
 
     await host.disposeAll();

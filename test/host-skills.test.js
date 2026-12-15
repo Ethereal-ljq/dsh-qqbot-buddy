@@ -83,9 +83,14 @@ test('provider：按 agent 作用域的配置档白名单过滤（scope 为空�
       },
     },
   };
-  registerAgentSkillScope(agent, { runtime, botId: 'bot_x', peer: 'group:g1' });
+  const release = registerAgentSkillScope(agent, { runtime, botId: 'bot_x', peer: 'group:g1' });
   const scoped = await provider.list({ scope: agent, cwd: path.join(home, 'workspace') });
   assert.deepEqual(scoped.map((item) => item.name), ['skill-b'], '白名单外的技能必须从 catalog 消失');
   const unscoped = await provider.list({ cwd: path.join(home, 'workspace') });
   assert.equal(unscoped.length, 2, '控制台/根视图仍能看到全部技能');
+  runtime.config.getEffectiveSettings = () => { throw new Error('unavailable'); };
+  assert.deepEqual(await provider.list({ scope: agent }), []);
+  assert.equal(await provider.get(scoped[0], { scope: agent }), undefined);
+  release();
+  assert.equal((await provider.list({ scope: agent })).length, 2);
 });

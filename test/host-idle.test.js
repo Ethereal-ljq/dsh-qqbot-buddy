@@ -40,3 +40,96 @@ test('会话闲置回收：只回收超时且不忙的 peer，DB 会话行保留
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+async function idleFixture(t) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qqbot-activity-'));
+  const ctx = { get: () => undefined, effect: () => () => {}, workspaceRegistry: { archivedSessionIds: [] } };
+  await apply(ctx, { dataDir: tmp, workspaceRoot: tmp, autoStart: false, console: { enabled: false } });
+  const rt = getRuntime();
+  t.after(async () => {
+    await rt.host.disposeAll();
+    rt.db.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const bot = rt.config.createBot({ name: '任务测试' });
+  const instance = rt.host.ensureRuntime(bot.id);
+  const peer = 'group:long';
+  const record = { peer, sessionId: 'long', lastActivity: 1, agent: { followup() {} } };
+  instance.sessions.set(peer, record);
+  return { instance, peer, record, archived: ctx.workspaceRegistry.archivedSessionIds };
+}
+
+test('投递立即返回，准备中及 whenIdle 落定前不能回收，结束后重新计时', async t => {
+  const { instance, peer, record } = await idleFixture(t);
+  const entered = Promise.withResolvers();
+  const prepare = Promise.withResolvers();
+  const idle = Promise.withResolvers();
+  instance.ensureAgentTools = () => { entered.resolve(); return prepare.promise; };
+  record.agent.whenIdle = () => idle.promise;
+  const delivery = instance.followup(peer, { text: 'test' });
+  await entered.promise;
+  assert.equal(await instance.disposeIdleSessions(1000), 0);
+  prepare.resolve();
+  assert.equal((await delivery).ok, true);
+  record.lastActivity = 1;
+  assert.equal(await instance.disposeIdleSessions(1000), 0);
+  idle.resolve();
+  await instance.whenIdle(peer);
+  assert.equal(await instance.disposeIdleSessions(60_000), 0);
+  record.lastActivity = 1;
+  assert.equal(await instance.disposeIdleSessions(1000), 1);
+});
+
+test('并发投递、拒绝和宿主发起的运行不会导致提前回收或永久占用', async t => {
+  const { instance, peer, record } = await idleFixture(t);
+  const idle = Promise.withResolvers();
+  record.agent.whenIdle = () => idle.promise;
+  assert.equal((await instance.followup(peer, { text: 'a' })).ok, true);
+  record.agent.followup = () => { throw new Error('rejected'); };
+  assert.equal((await instance.followup(peer, { text: 'b' })).ok, false);
+  record.lastActivity = 1;
+  assert.equal(await instance.disposeIdleSessions(1000), 0);
+  idle.reject(new Error('driver stopped'));
+  await assert.rejects(instance.whenIdle(peer), /driver stopped/);
+  record.lastActivity = 1;
+  record.agent.status = 'running';
+  assert.equal(await instance.disposeIdleSessions(1000), 0);
+  record.agent.status = 'idle';
+  assert.equal(await instance.disposeIdleSessions(1000), 1);
+});
+
+test('闲置扫描等待 dispose 期间替换的同 peer 会话不能被旧快照移除', async t => {
+  const { instance, peer, record } = await idleFixture(t);
+  const replacement = { lastActivity: Date.now(), sessionId: 'new' };
+  record.handle = { dispose: async () => { instance.sessions.set('other', replacement); } };
+  instance.sessions.set('other', { lastActivity: 1, sessionId: 'old' });
+  assert.equal(await instance.disposeIdleSessions(1000), 1);
+  assert.equal(instance.sessions.get('other'), replacement);
+  assert.ok(!instance.sessions.has(peer));
+});
+
+test('已打开会话投递前复查归档，准备期间被归档时不入箱，解除后复用原会话', async t => {
+  const { instance, peer, record, archived } = await idleFixture(t);
+  let calls = 0;
+  record.agent.followup = () => { calls++; };
+  instance.ensureAgentTools = async () => { archived.push(record.sessionId); };
+  await assert.rejects(instance.followup(peer, { text: 'a' }), { code: 'session_archived' });
+  await assert.rejects(instance.getOrCreate(peer), { code: 'session_archived' });
+  assert.equal(calls, 0);
+  archived.length = 0;
+  instance.ensureAgentTools = async () => {};
+  assert.equal(await instance.getOrCreate(peer), record);
+  assert.equal((await instance.followup(peer, { text: 'b' })).ok, true);
+  assert.equal(calls, 1);
+});
+
+test('带图消息构造失败在入箱前降级，宿主只收到一次原文本', async t => {
+  const { instance, peer, record } = await idleFixture(t);
+  const submitted = [];
+  record.agent.followup = message => submitted.push(message);
+  const result = await instance.followup(peer, {
+    text: '看图', imageBlocks: [{ type: 'image', attachment: { invalid() {} } }],
+  });
+  assert.deepEqual(result, { ok: true, degraded: true });
+  assert.deepEqual(submitted.map(m => m.content), [[{ type: 'text', text: '看图' }]]);
+});

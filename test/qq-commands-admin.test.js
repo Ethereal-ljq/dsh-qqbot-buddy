@@ -558,3 +558,27 @@ test('generateDaily 场景：旧的 1600 预算下推理模型只思考不产出
   assert.ok(mod.REPORT_MAX_TOKENS >= 4096);
   assert.ok(mod.REPORT_MAX_TOKENS_RETRY > mod.REPORT_MAX_TOKENS);
 });
+
+test('/daily 图片发送未获确认时提示核对，不自动补发日报正文', async () => {
+  const result = await handleCommand({
+    name: 'daily', args: '', ctx: { replyTarget: { scope: 'group', targetId: 'G1', msgId: 'M1' } },
+    scope: 'group', peerId: 'G1', botId: 'b1',
+    daily: { async generateNow() { return { ok: true, imagePath: 'fixture.jpg', text: '报告全文' }; } },
+    getMediaSender: () => ({ async sendImage() { throw Object.assign(new Error('timeout'), { code: 'UNKNOWN_DELIVERY' }); } }),
+  });
+  assert.match(result, /可能已送达/);
+  assert.doesNotMatch(result, /报告全文/);
+});
+
+test('/daily 相对日期与定时器使用同一业务时区', async t => {
+  const { getTimezone, setTimezone } = await import('../lib/reports/timezone.js');
+  const previous = getTimezone();
+  t.after(() => setTimezone(previous));
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-31T16:30:00Z') });
+  setTimezone('Asia/Shanghai');
+  assert.equal(parseDailyDay('今天'), '2027-01-01');
+  assert.equal(parseDailyDay('昨天'), '2026-12-31');
+  setTimezone('America/New_York');
+  assert.equal(parseDailyDay('今天'), '2026-12-31');
+  assert.equal(parseDailyDay('前天'), '2026-12-29');
+});

@@ -1,7 +1,7 @@
 /**
  * pages/StickersPage —— 表情包库：路径登记、emotion 标签、hash 去重与当日发送量。
  *
- * 数据源：GET/POST /api/stickers、GET /api/stickers/quota、DELETE /api/stickers/:id?bot=。
+ * 数据源：GET/POST /api/stickers、PUT /api/stickers/:id/meta、GET /api/stickers/quota、DELETE /api/stickers/:id?bot=。
  * 当前是 JSON 注册已有文件（非 multipart 上传）：file 是路径字符串，删除时会尝试删除该文件。
  */
 import { useEffect, useMemo, useState } from 'react';
@@ -17,6 +17,7 @@ import { Field } from '../components/Field';
 import { PageHeader } from '../components/PageHeader';
 import { fmtNumber, fmtTimeSmart, truncate } from '../lib/format';
 import { navigate } from '../router';
+import { useDrawerDraft } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
@@ -51,7 +52,8 @@ export function StickersPage() {
   const quota = useApi((signal) => (botId ? api.stickerQuota(botId, signal) : Promise.resolve(null)), [botId]);
   const [filter, setFilter] = useState('');
   const [emotion, setEmotion] = useState('');
-  const [createOpen, setCreateOpen] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editing, setEditing] = useState<Sticker | null>(null);
   const [form, setForm] = useState({ name: '', file: '', emotion: '', hash: '' });
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -88,28 +90,42 @@ export function StickersPage() {
   }, [stickers.data, filter, emotion]);
 
   const openCreate = () => {
+    setEditing(null);
     setForm({ name: '', file: '', emotion: '', hash: '' });
     setFormError(null);
-    setCreateOpen(true);
+    setEditorOpen(true);
   };
 
-  const submitCreate = async () => {
+  const openEdit = (sticker: Sticker) => {
+    setEditing(sticker);
+    setForm({ name: sticker.name, file: sticker.file, emotion: sticker.emotion || '', hash: sticker.hash || '' });
+    setFormError(null);
+    setEditorOpen(true);
+  };
+
+  const submitEditor = async () => {
     if (form.name.trim() === '') { setFormError('名称不能为空。'); return; }
     if (form.file.trim() === '') { setFormError('文件路径不能为空。'); return; }
     setSaving(true);
     setFormError(null);
     try {
-      const saved = await api.addSticker({
-        botId,
-        name: form.name.trim(),
-        file: form.file.trim(),
-        emotion: form.emotion.trim() || undefined,
-        hash: form.hash.trim() || undefined,
-      });
-      notify(saved.created === false ? 'info' : 'ok', saved.created === false ? '相同 hash 已存在，返回已有表情包' : '已登记表情包：' + saved.name);
-      setCreateOpen(false);
+      if (editing) {
+        const saved = await api.updateStickerMeta(editing.id, botId, form.name.trim(), form.emotion.trim());
+        notify('ok', '已更新表情包：' + saved.name);
+        if (emotion && emotion !== saved.emotion) setEmotion('');
+      } else {
+        const saved = await api.addSticker({
+          botId,
+          name: form.name.trim(),
+          file: form.file.trim(),
+          emotion: form.emotion.trim() || undefined,
+          hash: form.hash.trim() || undefined,
+        });
+        notify(saved.created === false ? 'info' : 'ok', saved.created === false ? '相同 hash 已存在，返回已有表情包' : '已登记表情包：' + saved.name);
+        quota.reload();
+      }
+      setEditorOpen(false);
       stickers.reload();
-      quota.reload();
     } catch (err) {
       setFormError(toApiError(err).message);
     } finally {
@@ -133,6 +149,13 @@ export function StickersPage() {
       setDeleting(false);
     }
   };
+
+  const actions = (sticker: Sticker) => (
+    <span className="row-actions">
+      <button type="button" className="btn btn-sm btn-ghost" onClick={() => openEdit(sticker)}>编辑</button>
+      <button type="button" className="btn btn-sm btn-danger-text" onClick={() => setDeleteTarget(sticker)}>删除</button>
+    </span>
+  );
 
   const columns: Array<Column<Sticker>> = [
     {
@@ -178,13 +201,13 @@ export function StickersPage() {
     {
       key: 'actions',
       title: '',
-      width: '80px',
+      width: '132px',
       align: 'right',
-      render: (sticker) => (
-        <button type="button" className="btn btn-sm btn-danger-text" onClick={() => setDeleteTarget(sticker)}>删除</button>
-      ),
+      render: actions,
     },
   ];
+
+  const closeEditor = useDrawerDraft(editorOpen, form, '「' + (bot?.name || botId) + '」的表情包', () => setEditorOpen(false));
 
   if (bots.length === 0) {
     return (
@@ -315,7 +338,7 @@ export function StickersPage() {
                     </div>
                     <div className="sticker-card-foot">
                       <span className="mono muted">{fmtTimeSmart(sticker.createdAt)}</span>
-                      <button type="button" className="btn btn-sm btn-danger-text" onClick={() => setDeleteTarget(sticker)}>删除</button>
+                      {actions(sticker)}
                     </div>
                   </div>
                 ))}
@@ -342,15 +365,16 @@ export function StickersPage() {
       </section>
 
       <Drawer
-        open={createOpen}
-        title="登记表情包"
-        subtitle="登记已有文件；hash 相同时返回已有记录，不会重复收藏"
-        onClose={() => { if (!saving) setCreateOpen(false); }}
+        targetBot={{ id: botId, name: bot?.name }}
+        open={editorOpen}
+        title={editing ? '编辑表情包' : '登记表情包'}
+        subtitle={editing ? '可修改名称和情绪标签。文件路径与 hash 保持不变。' : '登记已有文件，hash 相同时返回已有记录。'}
+        onClose={() => { if (!saving) closeEditor(); }}
         footer={(
           <>
-            <button type="button" className="btn btn-ghost" disabled={saving} onClick={() => setCreateOpen(false)}>取消</button>
-            <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submitCreate()}>
-              {saving ? '保存中…' : '登记'}
+            <button type="button" className="btn btn-ghost" disabled={saving} onClick={closeEditor}>取消</button>
+            <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submitEditor()}>
+              {saving ? '保存中…' : editing ? '保存' : '登记'}
             </button>
           </>
         )}
@@ -359,6 +383,7 @@ export function StickersPage() {
           <Field label="名称" htmlFor="sticker-name" required>
             <input
               id="sticker-name"
+              maxLength={80}
               className="input"
               value={form.name}
               placeholder="例如：点赞 / 猫猫疑问"
@@ -368,6 +393,7 @@ export function StickersPage() {
           <Field label="文件路径" htmlFor="sticker-file" required help="相对 bot 工作目录或绝对路径；store 不重定位，删除时会删这个路径。">
             <input
               id="sticker-file"
+              readOnly={!!editing}
               className="input mono"
               value={form.file}
               placeholder="media/stickers/thumb-up.png"
@@ -383,9 +409,10 @@ export function StickersPage() {
                 onChange={(event) => setForm({ ...form, emotion: event.target.value })}
               />
             </Field>
-            <Field label="hash" htmlFor="sticker-hash" help="可留空；填写可用于去重。">
+            <Field label="hash" htmlFor="sticker-hash" help={editing ? undefined : "可留空，填写可用于去重。"}>
               <input
                 id="sticker-hash"
+                readOnly={!!editing}
                 className="input mono"
                 value={form.hash}
                 onChange={(event) => setForm({ ...form, hash: event.target.value })}

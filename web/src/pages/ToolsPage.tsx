@@ -27,11 +27,13 @@ import { DataTable, type Column } from '../components/DataTable';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { PageHeader } from '../components/PageHeader';
+import { Badge } from '../components/Status';
 import { SourceTag } from '../components/Status';
 import { Tabs } from '../components/Tabs';
 import { cloneValue } from '../lib/objects';
 import { truncate } from '../lib/format';
 import { navigate } from '../router';
+import { confirmDiscard, useDraftGuard } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
@@ -156,9 +158,18 @@ function riskBadge(risk: HostCapabilityItem['risk']) {
 }
 
 export function ToolsPage() {
-  const { botId, bots, profiles, activeProfile, reloadState, notify } = useApp();
+  const { botId, profiles, activeProfile } = useApp();
   const [tab, setTab] = useState<TabId>('tools');
-  const [profileId, setProfileId] = useState('');
+  const [picked, pick] = useState('');
+  const profileId = botId ? profiles.find(p => p.id === picked)?.id ?? activeProfile?.id ?? '' : '';
+  // 配置档切换时连同请求和草稿一起重建，避免两份相同策略共用旧草稿。
+  return <PolicyEditor key={profileId} profileId={profileId} tab={tab} setTab={setTab} pick={pick} />;
+}
+
+function PolicyEditor({ profileId, tab, setTab, pick }: {
+  profileId: string; tab: TabId; setTab: (id: TabId) => void; pick: (id: string) => void;
+}) {
+  const { bot, botId, bots, profiles, reloadState, notify } = useApp();
   const [filter, setFilter] = useState('');
   const [toolFilter, setToolFilter] = useState<ToolFilter>('all');
   const [toolView, setToolView] = useState<ToolView>('cards');
@@ -177,15 +188,6 @@ export function ToolsPage() {
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [moreOpen]);
-
-  useEffect(() => {
-    if (profiles.length === 0) {
-      if (profileId !== '') setProfileId('');
-      return;
-    }
-    if (profileId && profiles.some((profile) => profile.id === profileId)) return;
-    setProfileId(activeProfile?.id ?? profiles[0].id);
-  }, [profiles, profileId, activeProfile]);
 
   const tools = useApi<ToolsPayload | null>(
     (signal) => (profileId ? api.tools(profileId, signal) : Promise.resolve(null)),
@@ -221,6 +223,12 @@ export function ToolsPage() {
 
   const toolsDirty = Boolean(toolsDraft && tools.data && JSON.stringify(toolsDraft) !== JSON.stringify(tools.data.policy));
   const skillsDirty = Boolean(skillsDraft && skills.data && JSON.stringify(skillsDraft) !== JSON.stringify(skills.data.policy));
+
+  const profileName = profiles.find(p => p.id === profileId)?.name;
+  useDraftGuard(toolsDirty || skillsDirty, '「' + bot?.name + '」的工具与技能「' + profileName + '」');
+  const switchPolicy = (id: string) => {
+    if (id !== profileId && confirmDiscard('切换配置档')) pick(id);
+  };
 
   const stalePolicy = tools.data?.stale?.policy ?? [];
   const summary = tools.data?.stateSummary;
@@ -1264,7 +1272,9 @@ export function ToolsPage() {
     <div className="page">
       <PageHeader
         title="工具与技能"
-        description="按分组列表管理宿主开关、工作区路径围栏与三档声明策略；默认拒绝未登记外部工具与宿主 Web 专属工具。"
+        description="管理宿主能力、工作区路径和工具声明策略。配置预览按三档显示，实际声明见机器人详情的上下文。"
+        meta={<span className="cell-inline"><Badge tone="info">{bot?.name || botId}</Badge>
+          {profileName && <span className="muted">作用配置档 · {profileName}</span>}</span>}
         actions={(
           tools.data?.preset ? (
             <span className="mono tag tool-preset" title="装配期由 agent preset 决定常驻工具集">
@@ -1336,7 +1346,8 @@ export function ToolsPage() {
                 className="input select-compact"
                 value={profileId}
                 aria-label="策略作用域配置档"
-                onChange={(event) => setProfileId(event.target.value)}
+                disabled={savingTools || savingSkills}
+                onChange={(event) => switchPolicy(event.target.value)}
               >
                 {profiles.map((profile) => (
                   <option key={profile.id} value={profile.id}>
@@ -1458,7 +1469,8 @@ export function ToolsPage() {
                 className="input select-compact"
                 value={profileId}
                 aria-label="技能策略配置档"
-                onChange={(event) => setProfileId(event.target.value)}
+                disabled={savingTools || savingSkills}
+                onChange={(event) => switchPolicy(event.target.value)}
               >
                 {profiles.map((profile) => (
                   <option key={profile.id} value={profile.id}>

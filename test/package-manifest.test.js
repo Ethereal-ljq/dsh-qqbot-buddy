@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { hosts03 } from './host-versions.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -77,8 +78,11 @@ test('package.json：预发布版本只发 next 标签，兼容范围写清楚',
     assert.equal(pkg.publishConfig?.tag, 'next', '预发布版本必须发到 next，避免 latest 被 alpha 覆盖');
   }
   assert.equal(pkg.publishConfig?.access, 'public');
+  const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
+  assert.equal(lock.packages[''].engines.dsh, pkg.engines.dsh, '锁文件与清单的宿主范围必须一致');
   assert.ok(pkg.engines?.dsh, '要用 engines.dsh 声明兼容的 dsh 版本');
-  assert.match(pkg.engines.dsh, /0\.2\./, 'engines.dsh 应覆盖当前 dsh 0.2.x');
+  assert.deepEqual(pkg.engines.dsh.split(/\s*\|\|\s*/), ['>=0.2.2-0 <0.3.0-0', ...hosts03],
+    '0.3 预发布版只放行已验证的宿主版本');
   assert.match(String(pkg.engines?.node), />=\s*24/, 'Node 下限是 24（node:sqlite）');
 });
 
@@ -90,17 +94,28 @@ test('cordis.patch.yml：bundle 声明与插件入口一致', () => {
   assert.equal(pkg.dsh?.bundle?.patch, './cordis.patch.yml');
 });
 
-test('README 内嵌截图：仓库相对路径且文件存在；更多截图集中在 docs/SCREENSHOTS.md', () => {
-  // 2026-11-18 起 README 内嵌控制台实拍（GitHub 渲染用）；约束只剩「相对路径 + 文件存在」。
-  const images = [...readme.matchAll(/!\[[^\]]*\]\(([^)\s]+)\)/g)].map((match) => match[1]);
-  for (const ref of images) {
-    assert.ok(!/^https?:\/\//.test(ref), 'README 图片用仓库相对路径: ' + ref);
-    assert.ok(fs.existsSync(path.join(ROOT, ref)), 'README 截图不存在: ' + ref);
+test('开发版支持矩阵与可移植锁文件一致', () => {
+  const matrix = fs.readFileSync(path.join(ROOT, 'docs/SUPPORT.md'), 'utf8');
+  const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[''].version, pkg.version);
+  assert.deepEqual(lock.packages[''].dependencies, pkg.dependencies);
+  assert.deepEqual(lock.packages[''].engines, pkg.engines);
+  for (const [name, item] of Object.entries(lock.packages)) {
+    assert.ok(!name.startsWith('../') && !item.link && !item.resolved?.startsWith('file:'), name);
   }
+  for (const value of [pkg.engines.node, pkg.engines.dsh, pkg.dependencies['@tencent-connect/qqbot-nodejs'],
+    lock.packages['node_modules/@tencent-connect/qqbot-nodejs'].version]) {
+    assert.ok(matrix.includes('`' + value + '`'), value);
+  }
+});
 
+test('README 链接截图索引，开发版截图和历史参考均可定位', () => {
+  assert.doesNotMatch(readme, /!\[/);
+  assert.ok(readme.includes('/docs/SCREENSHOTS.md'));
   const shots = fs.readFileSync(path.join(ROOT, 'docs', 'SCREENSHOTS.md'), 'utf8');
-  const refs = [...shots.matchAll(/!\[[^\]]*\]\(([^)\s]+)\)/g)].map((match) => match[1]);
-  assert.ok(refs.length >= 5, 'SCREENSHOTS.md 至少要有几张截图');
+  const refs = [...shots.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)].map((match) => match[1]);
+  assert.ok(refs.filter(ref => ref.startsWith('images/rc-')).length >= 6);
   for (const ref of refs) {
     assert.ok(!/^https?:\/\//.test(ref), '截图文档用仓库相对路径（GitHub 直接渲染）: ' + ref);
     assert.ok(fs.existsSync(path.join(ROOT, 'docs', ref)), '截图不存在: docs/' + ref);

@@ -270,3 +270,44 @@ test('控制台停用和删除时撤销该 Bot 的运行态，删除期间与删
   assert.equal(host.runtimeOf(first.id), null);
   assert.equal(listeners.size, 0);
 });
+
+test('热卸载等待宿主释放，旧实例不得清除新实例的运行态', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-reload-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  async function load(name) {
+    let cleanup;
+    const ctx = {
+      get: () => undefined,
+      effect(factory, id) {
+        if (id === 'qqbot-buddy.v2.lifecycle') cleanup = factory();
+      },
+    };
+    await apply(ctx, {
+      dataDir: path.join(dir, name), workspaceRoot: dir,
+      autoStart: false, console: { enabled: false },
+    });
+    return { runtime: getRuntime(), cleanup };
+  }
+  const first = await load('first');
+  const second = await load('second');
+  const gate = Promise.withResolvers();
+  const dispose = first.runtime.host.disposeAll;
+  first.runtime.host.disposeAll = async () => { await gate.promise; await dispose(); };
+  const stopping = first.cleanup();
+  try {
+    assert.equal(typeof stopping?.then, 'function');
+    assert.equal(first.runtime.db.isOpen, true);
+    assert.equal(getRuntime(), second.runtime);
+    gate.resolve();
+    await stopping;
+    assert.equal(first.runtime.db.isOpen, false);
+    assert.equal(second.runtime.db.isOpen, true);
+    assert.equal(getRuntime(), second.runtime);
+  } finally {
+    gate.resolve();
+    await stopping;
+    await second.cleanup();
+  }
+  assert.equal(getRuntime(), null);
+  assert.equal(second.runtime.db.isOpen, false);
+});

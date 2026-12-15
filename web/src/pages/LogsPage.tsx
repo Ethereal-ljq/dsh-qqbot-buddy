@@ -13,6 +13,7 @@ import type { ReactNode } from 'react';
 
 import { api, toApiError } from '../api/client';
 import type { SseEvent, SystemInfo, SystemSettingsPayload } from '../api/types';
+import { BotContext } from '../components/BotContext';
 import { AuditPanel } from '../components/AuditPanel';
 import { CopyButton } from '../components/CopyButton';
 import { Drawer } from '../components/Drawer';
@@ -20,7 +21,7 @@ import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { JobRunsPanel } from '../components/JobRunsPanel';
 import { PageHeader } from '../components/PageHeader';
-import { Badge, StatusDot, type Tone } from '../components/Status';
+import { Badge, StatusDot, qqTone, type Tone } from '../components/Status';
 import { Tabs } from '../components/Tabs';
 import { copyToClipboard } from '../lib/clipboard';
 import { fmtBytes, fmtDateTime, fmtDuration, fmtTimeSmart, prettyJson, summarizeEvent, truncate } from '../lib/format';
@@ -37,6 +38,7 @@ const LEVELS: LogLevel[] = ['error', 'warn', 'info', 'debug'];
 const EVENT_LABEL: Record<string, string> = {
   hello: '已连接',
   'bot/status': '机器人状态',
+  'qq/turn': 'QQ 回合',
   'job/progress': '任务进度',
   log: '日志',
   message: '事件',
@@ -58,6 +60,17 @@ function eventBotId(data: unknown): string {
   if (!data || typeof data !== 'object') return '';
   const record = data as Record<string, unknown>;
   return typeof record.botId === 'string' ? record.botId : '';
+}
+
+const turnLabels: Record<string, string> = {
+  unknown: '送达未知', failed: '发送失败或中断', withoutReceipt: '发送无回执',
+  incomplete: '回合未正常完成', mixed: '混合输入已隔离', noText: '无文本发送记录', receipt: '已取得回执',
+};
+
+function eventSummary(event: SseEvent) {
+  if (event.event !== 'qq/turn') return summarizeEvent(event.data);
+  const result = (event.data as { result?: string } | null)?.result;
+  return turnLabels[result || ''] ?? '回合结果未知';
 }
 
 function resolveLogLevel(payload: SystemSettingsPayload | null): LogLevel {
@@ -190,9 +203,12 @@ function InboundTraceCard({
 
 export function LogsPage() {
   const {
-    botId, bots, sse, events, clearEvents, inboundTraces, clearInboundTraces, notify,
+    state, botId, bots, sse, events, clearEvents, inboundTraces, clearInboundTraces, notify,
   } = useApp();
+  const selected = state?.runtime.bots[botId];
+  const connection = selected?.connection;
 
+  const [inspect, setInspect] = useState(false);
   const [tab, setTab] = useState<LogTab>(parseTabFromQuery);
   const [queryJob, setQueryJob] = useState(() => currentQuery().get('job') || '');
   const [queryPeer, setQueryPeer] = useState(() => currentQuery().get('peer') || '');
@@ -201,6 +217,7 @@ export function LogsPage() {
   const [inboundFilter, setInboundFilter] = useState<OutcomeFilter>('all');
   const [inboundSearch, setInboundSearch] = useState('');
   const [selectedEvent, setSelectedEvent] = useState<SseEvent | null>(null);
+  useEffect(() => { setSelectedEvent(null); }, [botId]);
   const [savingLevel, setSavingLevel] = useState(false);
   const [busyKey, setBusyKey] = useState('');
 
@@ -247,13 +264,13 @@ export function LogsPage() {
       }
       if (eventKind !== 'all') {
         if (eventKind === 'other') {
-          if (['bot/status', 'job/progress', 'log'].includes(event.event)) return false;
+          if (['bot/status', 'job/progress', 'log', 'qq/turn'].includes(event.event)) return false;
         } else if (event.event !== eventKind) {
           return false;
         }
       }
       if (q !== '') {
-        const hay = (event.event + ' ' + summarizeEvent(event.data) + ' ' + JSON.stringify(event.data ?? '')).toLowerCase();
+        const hay = (event.event + ' ' + eventSummary(event) + ' ' + JSON.stringify(event.data ?? '')).toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -371,7 +388,7 @@ export function LogsPage() {
       </div>
 
       {tab === 'jobs' ? (
-        <JobRunsPanel initialJob={queryJob} initialPeer={queryPeer} retainDays={retainDays} />
+        <JobRunsPanel key={botId} initialJob={queryJob} initialPeer={queryPeer} retainDays={retainDays} />
       ) : null}
 
       {tab === 'audit' ? (
@@ -380,10 +397,24 @@ export function LogsPage() {
 
       {tab === 'events' ? (
         <section className="panel">
+          {botId && <div className="panel-body">
+            <h2 className="panel-title">{botNameById.get(botId) || botId} · {qqTone(selected).label}{sse !== 'live' && '（上次快照）'}</h2>
+            <p className="panel-desc">
+              上次连通 {connection?.lastConnectedAt ? fmtDateTime(connection.lastConnectedAt) : '暂无数据'}
+              {' · '}重连 {connection?.reconnects ?? '—'} 次
+              {' · '}上次断开代码 {connection?.lastCloseCode ?? '—'}
+              {' · '}心跳 {connection?.pingMs == null ? '暂无数据' : connection.pingMs + ' ms'}
+              {connection?.lastHeartbeatAt && '（' + fmtDateTime(connection.lastHeartbeatAt) + '）'}
+            </p>
+            <button type="button" className="btn btn-sm" aria-expanded={inspect} onClick={() => setInspect(!inspect)}>
+              {inspect ? '收起回合诊断' : '查看回合诊断'}
+            </button>
+            {inspect && <BotContext key={botId} botId={botId} />}
+          </div>}
           <header className="panel-head">
             <div>
               <h2 className="panel-title">实时事件流</h2>
-              <p className="panel-desc">来自 /api/events（最多保留 200 条）；点击任意行查看完整 JSON 负载。</p>
+              <p className="panel-desc">来自 /api/events（最多保留 200 条）；选择 QQ 回合查看对应步骤和发送结果。</p>
             </div>
             <div className="panel-tools">
               <select
@@ -395,6 +426,7 @@ export function LogsPage() {
                 <option value="all">全部类型</option>
                 <option value="bot/status">机器人状态</option>
                 <option value="job/progress">任务进度</option>
+                <option value="qq/turn">QQ 回合</option>
                 <option value="log">日志</option>
                 <option value="other">其他</option>
               </select>
@@ -425,12 +457,17 @@ export function LogsPage() {
             ) : (
               <ul className="event-list">
                 {filteredEvents.map((event) => {
-                  const summary = summarizeEvent(event.data);
+                  const summary = eventSummary(event);
                   const eb = eventBotId(event.data);
                   return (
                     <li
                       className="event-item event-item-clickable"
                       key={event.seq}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedEvent(event); }
+                      }}
                       onClick={() => setSelectedEvent(event)}
                     >
                       <span className="event-time mono">{fmtTimeSmart(event.at)}</span>
@@ -541,8 +578,8 @@ export function LogsPage() {
           <section className="panel">
             <header className="panel-head">
               <div>
-                <h2 className="panel-title">最近被拦的 openid</h2>
-                <p className="panel-desc">访问控制在消息流水之前截断，被拦消息不会落库；此处用内存缓冲记录（重启清空），确认身份后可一键加白。</p>
+                <h2 className="panel-title">访问拦截诊断</h2>
+                <p className="panel-desc">按机器人、来源类型和 openid 汇总，显示最近一次拦截原因。宿主重启后记录清空。</p>
               </div>
               <div className="panel-tools">
                 {systemInfo ? (
@@ -561,26 +598,43 @@ export function LogsPage() {
                 <div className="sys-denied-list">
                   {deniedList.map((item) => {
                     const key = item.openid + '|' + item.botId + '|' + item.kind;
+                    const name = botNameById.get(item.botId) || item.botId;
+                    const scope = item.kind === 'group' ? '群聊' : '私聊';
+                    const reason = item.reason || '';
+                    const explanation = reason === 'allowlist is empty' ? '白名单为空'
+                      : reason.startsWith('not in allowlist') ? '来源未列入白名单'
+                      : reason === 'scope disabled by policy' ? '该类消息已停用'
+                      : reason.startsWith('denied by deny-list') ? '命中拒绝名单' : '未提供可识别的原因';
                     return (
-                      <div className="sys-denied-row" key={key}>
-                        <span className="mono ellipsis" title={item.openid}>{item.openid}</span>
-                        <Badge tone="idle">{item.kind === 'group' ? '群聊' : '私聊'}</Badge>
-                        <span className="muted mono">{botNameById.get(item.botId) || item.botId}</span>
-                        <span className="muted">×{item.count} · {fmtTimeSmart(item.at)}</span>
+                      <details className="detail-section" key={key}>
+                        <summary style={{ cursor: 'pointer', overflowWrap: 'anywhere', paddingBlock: 10 }}>
+                          {name} · {scope} · 拦截 {item.count} 次 · {fmtTimeSmart(item.at)}
+                          <span className="mono muted"> {item.openid}</span>
+                        </summary>
+                        <dl className="ctx-flow">
+                          <div><dt>接收</dt><dd>已收到 · {fmtDateTime(item.at)}</dd></div>
+                          <div><dt>访问判断</dt><dd>已拦截 · {explanation}</dd></div>
+                          <div><dt>模型</dt><dd>未执行</dd></div>
+                          <div><dt>QQ 发送</dt><dd>未执行</dd></div>
+                        </dl>
+                        <p className="field-help" style={{ overflowWrap: 'anywhere' }}>
+                          加入全局{scope}白名单会影响所有使用该名单的机器人。系统会尝试重启「{name}」，其他机器人下次启动时生效。已拦截的消息不会补发。
+                          {(reason === 'scope disabled by policy' || reason.startsWith('denied by deny-list')) && ' 仅添加白名单无法解除这类拦截，请核对访问设置。'}
+                        </p>
                         <button
                           type="button"
                           className="btn btn-sm btn-primary"
                           disabled={busyKey !== ''}
                           onClick={() => void allowOpenid(item)}
                         >{busyKey === key ? '处理中…' : '加入白名单'}</button>
-                      </div>
+                      </details>
                     );
                   })}
                 </div>
               ) : (
                 <EmptyState
                   title="暂无访问拦截记录"
-                  description="当前进程启动后没有被白名单拦截的私聊或群聊 openid。"
+                  description="最近的拦截记录中没有匹配当前筛选的来源。"
                   compact
                 />
               )}
@@ -630,7 +684,7 @@ export function LogsPage() {
         title={selectedEvent ? (EVENT_LABEL[selectedEvent.event] || selectedEvent.event) : '事件详情'}
         subtitle={selectedEvent ? fmtDateTime(selectedEvent.at) : undefined}
         onClose={() => setSelectedEvent(null)}
-        footer={selectedEvent ? (
+        footer={selectedEvent && selectedEvent.event !== 'qq/turn' ? (
           <CopyButton text={prettyJson(selectedEvent.data)} label="复制 JSON" />
         ) : undefined}
       >
@@ -643,7 +697,10 @@ export function LogsPage() {
                 <Kv label="机器人" mono>{eventBotId(selectedEvent.data)}</Kv>
               ) : null}
             </dl>
-            <pre className="event-diagnostic-json mono">{prettyJson(selectedEvent.data)}</pre>
+            {selectedEvent.event === 'qq/turn' ? (
+              <BotContext key={selectedEvent.seq} botId={eventBotId(selectedEvent.data)}
+                turnRef={String((selectedEvent.data as { ref?: string })?.ref || '')} />
+            ) : <pre className="event-diagnostic-json mono">{prettyJson(selectedEvent.data)}</pre>}
           </div>
         ) : null}
       </Drawer>

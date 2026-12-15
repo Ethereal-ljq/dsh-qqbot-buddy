@@ -25,7 +25,7 @@ test('预览：按 prompt 顺序拼出 5 个插件段 + 技能目录', async () 
     },
     botId: 'bot-1',
     cwd,
-    skills: [{ name: 'bili-get', description: 'B 站视频工具' }],
+    skills: [{ name: 'bili-get', description: 'B 站视频工具' }, { name: 'manual', modelInvocable: false }],
     memory: { recallForPrompt: () => '【长期记忆】\n- 用户喜欢猫' },
     knowledge: { search: () => [{ title: '团建', text: '周六集合' }] },
     members: { list: () => [] },
@@ -47,7 +47,13 @@ test('预览：按 prompt 顺序拼出 5 个插件段 + 技能目录', async () 
   assert.match(ctxByName.get('qqbot:memory').text, /喜欢猫/);
   assert.match(ctxByName.get('qqbot:knowledge').text, /周六集合/);
   assert.match(byName.get('host:skills').text, /bili-get/);
-  assert.ok(out.notes.some((note) => note.includes('宿主')));
+  assert.deepEqual(out.skillNames, ['bili-get']);
+  assert.ok(out.notes.some((note) => note.includes('可选') && note.includes('工作目录')));
+});
+
+test('预览：显式 allow 仍须通过宿主任务范围和会话目标限制', () => {
+  const tools = { allow: ['schedule_list', 'session_send_message', 'custom_search'] };
+  assert.deepEqual(visibleToolNames({ tools }), ['custom_search']);
 });
 
 test('预览：空 query 时不召回记忆/知识；能力关闭时工具指引不含对应工具', async () => {
@@ -104,11 +110,13 @@ test('实时预览：返回真实段（含遮蔽段标记）、渲染文本与�
       { name: 'web_search', description: 'Search the web', parameters: { type: 'object', properties: { query: { type: 'string' } } } },
       { name: 'generate_image', description: 'Generate image', parameters: { type: 'object', properties: { prompt: { type: 'string' } } } },
     ],
-    contexts: [{ name: 'working-directory:current' }],
+    contexts: [{ name: 'working-directory:current', text: 'Current working directory: "/private/fixture".' }],
   });
   const out = await buildLivePromptPreview({ host: live.host, rootCtx: live.rootCtx, botId: 'bot-1', peer: 'group:1' });
   assert.equal(out.ok, true);
   assert.equal(out.source, 'live');
+  assert.doesNotMatch(JSON.stringify(out), /private\/fixture/);
+  assert.match(out.contextText, /工作目录.*隐藏/);
   assert.equal(out.sessionId, 'qqbot-test');
   const byName = new Map(out.sections.map((section) => [section.name, section]));
   assert.equal(byName.get('deployment:persona-prefix').text, '你是鱼鱼', '变量已在预览里渲染');

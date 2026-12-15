@@ -291,19 +291,23 @@ test('投递：带图首次成功，不降级', async () => {
   assert.deepEqual(agent.calls[0].content.map((b) => b.type), ['text', 'image']);
 });
 
-test('投递：带图被宿主拒绝时，自动用纯文本重投（旧方案兜底）', async () => {
-  const agent = fakeAgent({ failFirst: 1 });
+test('投递：带图消息构造失败时，只提交一次纯文本', async () => {
+  const agent = fakeAgent();
   const result = await followupWithImageFallback({
     agent: agent,
     body: '文字\nImage: /tmp/a.png',
     imageBlocks: [{ type: 'image', attachment: { attachmentId: 'sha256:1' } }],
+    makeUserMessage(input) {
+      if (input.content.length > 1) throw new Error('invalid attachment');
+      return input;
+    },
     logger: silentLogger,
   });
   assert.deepEqual(result, { delivered: true, degraded: true });
-  assert.equal(agent.calls.length, 2, '第二次是纯文本重投');
-  assert.equal(agent.calls[1].content.length, 1);
-  assert.equal(agent.calls[1].content[0].type, 'text');
-  assert.ok(agent.calls[1].content[0].text.includes('Image: /tmp/a.png'));
+  assert.equal(agent.calls.length, 1);
+  assert.equal(agent.calls[0].content.length, 1);
+  assert.equal(agent.calls[0].content[0].type, 'text');
+  assert.ok(agent.calls[0].content[0].text.includes('Image: /tmp/a.png'));
 });
 
 test('投递：纯文本失败直接抛错（没有图就不重试）', async () => {
@@ -315,8 +319,8 @@ test('投递：纯文本失败直接抛错（没有图就不重试）', async ()
   assert.equal(agent.calls.length, 1);
 });
 
-test('投递：带图 + 纯文本两次都失败时抛错', async () => {
-  const agent = fakeAgent({ failFirst: 2 });
+test('投递：带图消息入箱结果不明，抛出原错误且不重投', async () => {
+  const agent = fakeAgent({ failFirst: 1 });
   await assert.rejects(
     () => followupWithImageFallback({
       agent: agent,
@@ -326,7 +330,7 @@ test('投递：带图 + 纯文本两次都失败时抛错', async () => {
     }),
     /followup rejected/,
   );
-  assert.equal(agent.calls.length, 2);
+  assert.equal(agent.calls.length, 1);
 });
 
 // ── inbound 投递装配 ────────────────────────────────────────
@@ -388,7 +392,7 @@ test('inbound：内联器抛错时降级为纯文本，不阻断投递', async (
   assert.equal(captured[0].content[0].type, 'text');
 });
 
-test('inbound：带图投递被拒时自动纯文本重投，消息不丢', async () => {
+test('inbound：带图消息提交后抛错时不再提交第二条', async () => {
   const calls = [];
   const record = {
     agent: {
@@ -415,8 +419,35 @@ test('inbound：带图投递被拒时自动纯文本重投，消息不丢', asyn
     state: {},
     replyTarget: { scope: 'c2c', targetId: 'u1' },
   });
-  assert.equal(calls.length, 2, '第一次带图被拒，第二次纯文本重投');
+  assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].content.map((b) => b.type), ['text', 'image']);
-  assert.equal(calls[1].content.length, 1);
-  assert.equal(calls[1].content[0].type, 'text');
+});
+
+test('内联使用首轮和切换后的实际选择，清空选择时不沿用旧的视觉能力', async t => {
+  const media = await makeMediaDir();
+  t.after(() => media.cleanup());
+  const attachments = fakeAttachments();
+  const queries = [];
+  const llm = {
+    async resolveModelInfo(provider, model) {
+      queries.push([provider, model]);
+      return { inputModalities: model === 'vision' ? ['text', 'image'] : ['text'] };
+    },
+  };
+  const vision = { provider: 'host', model: 'vision' };
+  let selected = vision;
+  let header;
+  const record = { agent: { model: { current: () => selected }, session: { requestHeader: () => header } } };
+  const args = {
+    record, downloaded: [await media.file('a.png')], settings: fakeSettings(),
+    manager: fakeManager({ attachments, llm, route: vision }), logger: silentLogger,
+  };
+  assert.equal((await buildInlineImageBlocks(args)).length, 1);
+  header = { config: vision };
+  selected = { provider: 'new', model: 'text' };
+  assert.deepEqual(await buildInlineImageBlocks(args), []);
+  selected = undefined;
+  assert.deepEqual(await buildInlineImageBlocks(args), []);
+  assert.deepEqual(queries, [['host', 'vision'], ['new', 'text']]);
+  assert.equal(attachments.saved.length, 1);
 });

@@ -7,11 +7,13 @@
  * start 失败时宿主只返回 {ok:false}，真实原因在 bot/status 事件的 error 里（AppContext.botErrors）。
  * 注意 appSecret 只写不读：列表只返回 hasSecret，编辑时留空表示不修改。
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { ApiError, api, toApiError } from '../api/client';
 import type { Bot } from '../api/types';
 import { ActionError } from '../components/ActionError';
+import { BotContext } from '../components/BotContext';
+import { Tabs } from '../components/Tabs';
 import { BotBindings } from '../components/BotBindings';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CopyButton } from '../components/CopyButton';
@@ -22,11 +24,11 @@ import { ErrorNote } from '../components/ErrorNote';
 import { Field } from '../components/Field';
 import { PageHeader } from '../components/PageHeader';
 import { SchemaForm } from '../components/SchemaForm';
-import { Badge, StatusDot, runtimeTone } from '../components/Status';
+import { Badge, StatusDot, qqTone, runtimeTone } from '../components/Status';
 import { actionFeedback, summarizeActionResult } from '../lib/actions';
 import { fmtTimeSmart, truncate } from '../lib/format';
 import { getPath } from '../lib/objects';
-import { navigate } from '../router';
+import { currentQuery, navigate } from '../router';
 import { useApp } from '../state/AppContext';
 import { useAction, useApi } from '../state/useApi';
 
@@ -118,6 +120,7 @@ export function BotsPage() {
   const [rowBusy, setRowBusy] = useState<string | null>(null);
 
   // 详情 / 会话操作
+  const [detailTab, setDetailTab] = useState('manage');
   const [detailBot, setDetailBot] = useState<Bot | null>(null);
   const [peer, setPeer] = useState('');
   const [detailBusy, setDetailBusy] = useState<string | null>(null);
@@ -154,6 +157,13 @@ export function BotsPage() {
     setDrawer({ mode: 'create', bot: null });
   };
 
+  useEffect(() => {
+    if (currentQuery().get('action') === 'create') {
+      openCreate();
+      navigate('/bots', { replace: true });
+    }
+  }, []);
+
   const openEdit = (bot: Bot) => {
     setForm({
       name: bot.name,
@@ -167,6 +177,7 @@ export function BotsPage() {
   };
 
   const openDetail = (bot: Bot) => {
+    setDetailTab('manage');
     setDetailBot(bot);
     setPeer('');
     setDetailError(null);
@@ -233,7 +244,12 @@ export function BotsPage() {
   };
 
   /** 执行启停/重启；ok:false 时从 SSE bot/status 的 error 取真实原因。 */
-  const runBotAction = async (bot: Bot, action: BotAction, options: { detail?: boolean } = {}) => {
+  const [pending, setPending] = useState<{ bot: Bot; action: BotAction; detail?: boolean } | null>(null);
+  const runBotAction = async (bot: Bot, action: BotAction, options: { detail?: boolean; confirmed?: boolean } = {}) => {
+    if (action !== 'start' && !options.confirmed) {
+      setPending({ bot, action, detail: options.detail });
+      return;
+    }
     const inDetail = options.detail === true;
     if (inDetail) setDetailBusy(action);
     else setRowBusy(bot.id + ':' + action);
@@ -333,7 +349,7 @@ export function BotsPage() {
       title: '状态',
       width: '190px',
       render: (bot) => {
-        const info = runtimeTone(runtime?.bots[bot.id]?.status);
+        const info = qqTone(runtime?.bots[bot.id]);
         const lastError = botErrors[bot.id];
         return (
           <div className="cell-stack">
@@ -534,15 +550,19 @@ export function BotsPage() {
         footer={<button type="button" className="btn btn-ghost" onClick={() => setDetailBot(null)}>关闭</button>}
       >
         {detail ? (
-          <div className="form-stack">
+          <div className="bot-detail">
+            <Tabs value={detailTab} onChange={setDetailTab} items={[{ id: 'manage', label: '运行与配置' }, { id: 'context', label: '上下文' }]} />
+            {detailTab === 'context' && <BotContext key={detail.id} botId={detail.id} />}
+            <div className="form-stack" hidden={detailTab !== 'manage'}>
             <section className="detail-section">
               <h3 className="subsection-title">运行控制</h3>
               <p className="field-help">
                 动作走 /api/actions；启动失败时真实原因来自 SSE 的 bot/status 事件（例如未配置 QQ 凭据）。
               </p>
               <div className="cell-inline">
-                <StatusDot tone={runtimeTone(runtime?.bots[detail.id]?.status).tone} pulse={detailRunning} />
-                <span>{runtimeTone(runtime?.bots[detail.id]?.status).label}</span>
+                <StatusDot tone={qqTone(runtime?.bots[detail.id]).tone} pulse={runtime?.bots[detail.id]?.connection?.state === 'connected'} />
+                <span>{qqTone(runtime?.bots[detail.id]).label}</span>
+                <span className="cell-sub">进程{runtimeTone(runtime?.bots[detail.id]?.status).label}</span>
                 {detail.enabled ? <Badge tone="ok">允许启动</Badge> : <Badge tone="idle">已停用</Badge>}
               </div>
               <div className="row-actions detail-actions">
@@ -650,10 +670,17 @@ export function BotsPage() {
                 </button>
               </div>
             </section>
+            </div>
           </div>
         ) : null}
       </Drawer>
 
+      <ConfirmDialog open={!!pending} title={pending ? ACTION_VERB[pending.action] + '「' + pending.bot.name + '」' : ''}
+        message="当前连接会断开，正在处理的消息可能无法回复。"
+        onCancel={() => setPending(null)} onConfirm={() => {
+          if (pending) void runBotAction(pending.bot, pending.action, { detail: pending.detail, confirmed: true });
+          setPending(null);
+        }} />
       <ConfirmDialog
         open={deleteTarget !== null}
         title="删除机器人"

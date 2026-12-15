@@ -10,11 +10,10 @@ import { useState } from 'react';
 import { api, toApiError } from '../api/client';
 import { useApi } from '../state/useApi';
 import type { Bot } from '../api/types';
-import { DataTable, type Column } from '../components/DataTable';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
-import { PageHeader } from '../components/PageHeader';
-import { Badge, StatusDot, runtimeTone } from '../components/Status';
+import { StatusDot, qqTone } from '../components/Status';
 import { actionFeedback, summarizeActionResult } from '../lib/actions';
 import { fmtDateTime, fmtDuration, fmtNumber, fmtTimeSmart, summarizeEvent, truncate } from '../lib/format';
 import { navigate } from '../router';
@@ -68,12 +67,17 @@ export function OverviewPage() {
   const promptChars = liveSessions.reduce((max, item) => Math.max(max, item.promptChars || 0), 0);
   const declaredMax = liveSessions.reduce((max, item) => Math.max(max, item.declared.length || 0), 0);
 
-  const bots = state?.bots ?? [];
-  const profiles = state?.profiles ?? [];
-  const bindings = state?.bindings ?? [];
+  const [pending, setPending] = useState<{ bot: Bot; action: BotAction } | null>(null);
+  const bots = (state?.bots ?? []).filter(bot => !botId || bot.id === botId);
   const runtime = state?.runtime;
-  const enabledCount = bots.filter((bot) => bot.enabled).length;
-  const runningCount = bots.filter((bot) => isRunning(runtime?.bots[bot.id]?.status)).length;
+  const enabledCount = bots.filter(bot => bot.enabled).length;
+  const online = bots.filter(bot => runtime?.bots[bot.id]?.connection?.state === 'connected').length;
+  const issues = bots.filter(bot => ['warn', 'danger'].includes(qqTone(runtime?.bots[bot.id]).tone));
+  const denied = sysInfo.data?.accessDenied.filter(item => !botId || item.botId === botId) ?? [];
+  const recent = events.filter(event => {
+    const id = (event.data as {botId?: string} | null)?.botId;
+    return !botId || !id || id === botId;
+  });
   const uptime = state?.console.uptimeMs ?? health?.uptimeMs;
 
   const runAction = async (bot: Bot, name: BotAction) => {
@@ -103,96 +107,26 @@ export function OverviewPage() {
     }
   };
 
-  const columns: Array<Column<Bot>> = [
-    {
-      key: 'name',
-      title: '机器人',
-      render: (bot) => (
-        <div className="cell-stack">
-          <span className="cell-title">{bot.name}</span>
-          <span className="mono cell-sub">{bot.id}</span>
-        </div>
-      ),
-    },
-    {
-      key: 'enabled',
-      title: '启用',
-      width: '72px',
-      render: (bot) => (bot.enabled ? <Badge tone="ok">已启用</Badge> : <Badge tone="idle">已停用</Badge>),
-    },
-    {
-      key: 'runtime',
-      title: '运行状态',
-      width: '210px',
-      render: (bot) => {
-        const info = runtimeTone(runtime?.bots[bot.id]?.status);
-        const lastError = botErrors[bot.id];
-        return (
-          <div className="cell-stack">
-            <span className="cell-inline">
-              <StatusDot tone={info.tone} pulse={info.tone === 'ok'} />
-              {info.label}
-            </span>
-            {lastError ? <span className="cell-error" title={lastError}>{truncate(lastError, 46)}</span> : null}
-          </div>
-        );
-      },
-    },
-    {
-      key: 'appId',
-      title: 'QQ AppID',
-      width: '150px',
-      render: (bot) => <span className="mono cell-sub">{bot.appId || '—'}</span>,
-    },
-    {
-      key: 'actions',
-      title: '',
-      width: '232px',
-      align: 'right',
-      render: (bot) => {
-        const running = isRunning(runtime?.bots[bot.id]?.status);
-        const busy = busyAction?.startsWith(bot.id + ':') ?? false;
-        return (
-          <div className="row-actions">
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              disabled={busy}
-              onClick={() => void runAction(bot, running ? 'stop' : 'start')}
-            >
-              {busy ? '处理中…' : running ? '停止' : '启动'}
-            </button>
-            <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => void runAction(bot, 'restart')}>
-              重启
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => {
-                setBotId(bot.id);
-                navigate('/profiles');
-              }}
-            >
-              配置
-            </button>
-          </div>
-        );
-      },
-    },
-  ];
+  const diagnose = (bot: Bot) => {
+    setBotId(bot.id);
+    navigate('/logs?tab=events');
+  };
 
   return (
-    <div className="page">
-      <PageHeader
-        title="总览"
-        description="控制台与机器人运行状态、配置规模与最近动态。快照在 SSE 事件到达时自动刷新。"
-        actions={(
-          <div className="row-actions">
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/logs')}>日志与诊断</button>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/logs?tab=audit')}>变更审计</button>
-          </div>
-        )}
-      />
+    <div className="page valley">
+      <section className="valley-hero">
+        <h1>运行总览</h1>
+        <p>{!state ? '正在读取状态' : sse !== 'live' || stateError ? '同步中断 · 显示上次快照'
+          : bots.length ? online + ' 台 QQ 在线 · ' + enabledCount + ' 台已启用' : '从第一台机器人开始'}</p>
+        <button type="button" className="btn" onClick={() => navigate('/bots?action=create')}>＋ 新建机器人</button>
+      </section>
+      {stateError && <ErrorNote error={stateError} onRetry={() => void reloadState()} />}
+      <ConfirmDialog open={!!pending} title={pending ? ACTION_VERB[pending.action] + '「' + pending.bot.name + '」' : ''}
+        message="当前连接会断开，正在处理的消息可能无法回复。" busy={!!busyAction}
+        onCancel={() => setPending(null)} onConfirm={() => {
+          if (pending) void runAction(pending.bot, pending.action);
+          setPending(null);
+        }} />
 
       {sysInfo.data?.access.open ? (
         <div className="note note-error">
@@ -202,164 +136,129 @@ export function OverviewPage() {
         </div>
       ) : null}
 
-      {sysInfo.data && sysInfo.data.accessDenied.length > 0 ? (
-        <div className="note note-warn">
-          <span className="note-title">有 {sysInfo.data.accessDenied.length} 个未放行的 openid 被拦截</span>
-          <span className="note-text">可以在「日志与诊断 → 拦截与诊断」核对身份并一键加入白名单。</span>
-          <button type="button" className="btn btn-sm" onClick={() => navigate('/logs?tab=diag')}>去处理 →</button>
-        </div>
-      ) : null}
-
-      <div className="readouts">
-        <div className="readout">
-          <span className="readout-num mono">{bots.length}</span>
-          <span className="readout-label">机器人</span>
-          <span className="readout-sub">{enabledCount} 个已启用</span>
-        </div>
-        <div className="readout">
-          <span className="readout-num mono">{runningCount}</span>
-          <span className="readout-label">运行中</span>
-          <span className="readout-sub">{bots.length - runningCount} 个未运行</span>
-        </div>
-        <div className="readout">
-          <span className="readout-num mono">{fmtNumber(profiles.length)}</span>
-          <span className="readout-label">配置档</span>
-          <span className="readout-sub">跨 {new Set(profiles.map((profile) => profile.botId)).size} 个机器人</span>
-        </div>
-        <div className="readout">
-          <span className="readout-num mono">{fmtNumber(bindings.length)}</span>
-          <span className="readout-label">作用域绑定</span>
-          <span className="readout-sub">精确 &gt; 类型通配 &gt; 默认</span>
-        </div>
-      </div>
-
-      <div className="readouts readouts-3">
-        <div className="readout">
-          <span className="readout-num mono">{toolSummary.data ? fmtNumber(toolCounts.active) + ' / ' + fmtNumber(toolCounts.passive) : '—'}</span>
-          <span className="readout-label">工具档位（常驻 / 按需）</span>
-          <span className="readout-sub">
-            {toolSummary.data
-              ? '共 ' + toolCounts.total + ' 个工具；按需默认不声明，触发词或 qqbot_enable 点亮'
-              : '选择机器人后读取该 bot 默认配置档的工具分布'}
-          </span>
-        </div>
-        <div className="readout">
-          <span className="readout-num mono">{liveSessions.length > 0 ? fmtNumber(promptChars) : '—'}</span>
-          <span className="readout-label">系统提示词（字符）</span>
-          <span className="readout-sub">
-            {liveSessions.length > 0
-              ? '取当前 live 会话最大值；本次声明工具最多 ' + declaredMax + ' 个'
-              : '没有 live 会话（机器人未启动或还没收到消息）'}
-          </span>
-        </div>
-        <div className="readout">
-          <span className="readout-num mono">{fmtNumber(liveSessions.length)}</span>
-          <span className="readout-label">Live 会话</span>
-          <span className="readout-sub">
-            {liveSessions.length > 0
-              ? '按 peer 隔离；点「会话诊断」看激活详情'
-              : '发一条消息或 /new 后出现'}
-          </span>
-        </div>
-      </div>
-
-      <div className="grid-main">
-        <section className="panel">
+      <div className="valley-grid">
+        <section className="panel fleet">
           <header className="panel-head">
-            <div>
-              <h2 className="panel-title">机器人与运行状态</h2>
-              <p className="panel-desc">启动/停止/重启直接调用 /api/actions，状态由 SSE 实时刷新；失败原因会显示在状态列与通知里。</p>
-            </div>
-            <div className="panel-tools">
-              <button type="button" className="btn btn-sm" onClick={() => navigate('/bots')}>管理机器人</button>
-            </div>
+            <h2 className="panel-title">机器人状态 · {bots.length}</h2>
+            <button className="btn btn-sm btn-ghost" onClick={() => navigate('/bots')}>管理机器人 →</button>
           </header>
-          <div className="panel-body flush">
-            {stateError && !state ? (
-              <div className="panel-pad"><ErrorNote error={stateError} onRetry={() => void reloadState()} /></div>
-            ) : (
-              <DataTable
-                columns={columns}
-                rows={bots}
-                rowKey={(bot) => bot.id}
-                loading={!state && loadingState}
-                skeletonRows={3}
-                empty={(
-                  <EmptyState
-                    compact
-                    title="还没有机器人"
-                    description="先创建一个机器人，再配置 QQ 应用、工作目录与配置档。"
-                    action={<button type="button" className="btn btn-primary btn-sm" onClick={() => navigate('/bots')}>去创建</button>}
-                  />
-                )}
-              />
-            )}
-          </div>
+          {!state && loadingState ? <p className="panel-pad">正在加载…</p> : !bots.length && !stateError ?
+            <EmptyState compact title="还没有机器人" description="新建机器人后，配置 QQ 应用凭据和访问白名单。" /> : null}
+          {[...issues, ...bots.filter(bot => !issues.includes(bot))].map(bot => {
+            const run = runtime?.bots[bot.id];
+            const connection = run?.connection;
+            const info = qqTone(run);
+            const running = isRunning(run?.status);
+            const action = running ? 'stop' : 'start';
+            return (
+              <div key={bot.id} className="fleet-row">
+                <span className="fleet-avatar" aria-hidden="true">{Array.from(bot.name)[0] || 'Q'}</span>
+                <div className="cell-stack">
+                  <strong>{bot.name}</strong>
+                  <span className="cell-sub">{bot.enabled ? '已启用' : '已停用'} · {bot.appId || '未配置 AppID'}</span>
+                  {botErrors[bot.id] && <span className="cell-error">{truncate(botErrors[bot.id], 50)}</span>}
+                </div>
+                <div className="cell-stack">
+                  <span className="cell-inline"><StatusDot tone={info.tone} />{info.label}</span>
+                  <span className="cell-sub">{connection?.state === 'connected'
+                    ? connection.pingMs == null ? '暂无心跳数据' : '心跳 ' + connection.pingMs + ' ms'
+                    : connection?.reconnects ? '已发起重连 ' + connection.reconnects + ' 次' : null}</span>
+                </div>
+                <div className="row-actions">
+                  <button className="btn btn-sm" disabled={!!busyAction || (!running && !bot.enabled)}
+                    onClick={() => running ? setPending({ bot, action }) : void runAction(bot, action)}>{ACTION_VERB[action]}</button>
+                  {running && <button className="btn btn-sm btn-ghost" disabled={!!busyAction} onClick={() => setPending({ bot, action: 'restart' })}>重启</button>}
+                  <button className="btn btn-sm btn-ghost" onClick={() => { setBotId(bot.id); navigate('/profiles'); }}>配置</button>
+                </div>
+              </div>
+            );
+          })}
         </section>
-
-        <div className="stack">
-          <section className="panel">
-            <header className="panel-head">
-              <h2 className="panel-title">控制台信息</h2>
-            </header>
-            <div className="panel-body">
-              <dl className="kv">
-                <div className="kv-row"><dt>版本</dt><dd className="mono">v{state?.console.version || health?.version || '—'}</dd></div>
-                <div className="kv-row"><dt>运行时长</dt><dd className="mono">{fmtDuration(uptime)}</dd></div>
-                <div className="kv-row">
-                  <dt>监听地址</dt>
-                  <dd className="mono">{state?.console.host || '127.0.0.1'}:{state?.console.port || 6198}</dd>
-                </div>
-                <div className="kv-row">
-                  <dt>事件流</dt>
-                  <dd>
-                    <span className="cell-inline">
-                      <StatusDot tone={sse === 'live' ? 'ok' : sse === 'connecting' ? 'warn' : 'danger'} pulse={sse === 'live'} />
-                      {sse === 'live' ? '已连接' : sse === 'connecting' ? '连接中' : '已断开'}
-                    </span>
-                  </dd>
-                </div>
-                <div className="kv-row"><dt>数据层</dt><dd>SQLite · WAL · FTS5</dd></div>
-              </dl>
-            </div>
-          </section>
-
-          <section className="panel">
-            <header className="panel-head">
-              <div>
-                <h2 className="panel-title">最近动态</h2>
-                <p className="panel-desc">来自 /api/events（共 {events.length} 条）。</p>
-              </div>
-              <div className="panel-tools">
-                <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/logs')}>全部日志 →</button>
-              </div>
-            </header>
-            <div className="panel-body flush">
-              {events.length === 0 ? (
-                <div className="panel-pad">
-                  <EmptyState compact title="暂无事件" description="机器人状态、日志与任务进度会出现在这里。" endpoint="GET /api/events" />
-                </div>
-              ) : (
-                <ul className="event-list">
-                  {events.slice(0, 6).map((event) => {
-                    const summary = summarizeEvent(event.data);
-                    return (
-                      <li className="event-item" key={event.seq}>
-                        <span className="event-time mono">{fmtTimeSmart(event.at)}</span>
-                        <span className="event-kind">
-                          <span className="tag event-tag">{EVENT_LABEL[event.event] || event.event}</span>
-                        </span>
-                        <span className="event-text" title={summary}>{truncate(summary || '（无负载）', 90)}</span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
-          </section>
-        </div>
+        <section className="panel priorities">
+          <header className="panel-head"><h2 className="panel-title">待处理</h2></header>
+          {issues.map(bot => {
+            const run = runtime?.bots[bot.id];
+            const code = run?.connection?.lastCloseCode;
+            return <button key={bot.id} className="valley-task" onClick={() => diagnose(bot)}>
+              <strong>{bot.name} · {qqTone(run).label}</strong>
+              <span>{code === 1006 ? '连接异常中断' : code ? '断开代码 ' + code : '查看连接事件'} →</span>
+            </button>;
+          })}
+          {denied.length > 0 && <button className="valley-task access" onClick={() => navigate('/logs?tab=diag')}>
+            <strong>{denied.length} 条访问拦截</strong><span>核对访问白名单 →</span>
+          </button>}
+          {!denied.length && !issues.length && <p className="panel-pad">{!state || !sysInfo.data || stateError || sse !== 'live' ? '等待状态同步' : '暂无待处理事项'}</p>}
+        </section>
       </div>
-
+      <section className="panel">
+        <header className="panel-head">
+          <div>
+            <h2 className="panel-title">最近动态</h2>
+            <p className="panel-desc">最近 {Math.min(6, recent.length)} 条控制台事件</p>
+          </div>
+          <div className="panel-tools">
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate('/logs')}>全部日志 →</button>
+          </div>
+        </header>
+        <div className="panel-body flush">
+          {recent.length === 0 ? (
+            <div className="panel-pad">
+              <EmptyState compact title="暂无事件" description="机器人状态、日志与任务进度会出现在这里。" endpoint="GET /api/events" />
+            </div>
+          ) : (
+            <ul className="event-list">
+              {recent.slice(0, 6).map((event) => {
+                const summary = summarizeEvent(event.data);
+                return (
+                  <li className="event-item" key={event.seq}>
+                    <span className="event-time mono">{fmtTimeSmart(event.at)}</span>
+                    <span className="event-kind">
+                      <span className="tag event-tag">{EVENT_LABEL[event.event] || event.event}</span>
+                    </span>
+                    <span className="event-text" title={summary}>{truncate(summary || '（无负载）', 90)}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </section>
+      <details className="valley-details">
+        <summary>会话与工具读数</summary>
+        <div className="readouts readouts-3">
+          <div className="readout">
+            <span className="readout-num mono">{toolSummary.data ? fmtNumber(toolCounts.active) + ' / ' + fmtNumber(toolCounts.passive) : '—'}</span>
+            <span className="readout-label">工具档位（常驻 / 按需）</span>
+            <span className="readout-sub">
+              {toolSummary.data
+                ? '共 ' + toolCounts.total + ' 个工具；按需默认不声明，触发词或 qqbot_enable 点亮'
+                : '选择机器人后读取该 bot 默认配置档的工具分布'}
+            </span>
+          </div>
+          <div className="readout">
+            <span className="readout-num mono">{liveSessions.length > 0 ? fmtNumber(promptChars) : '—'}</span>
+            <span className="readout-label">系统提示词（字符）</span>
+            <span className="readout-sub">
+              {liveSessions.length > 0
+                ? '取当前 live 会话最大值；本次声明工具最多 ' + declaredMax + ' 个'
+                : '没有 live 会话（机器人未启动或还没收到消息）'}
+            </span>
+          </div>
+          <div className="readout">
+            <span className="readout-num mono">{fmtNumber(liveSessions.length)}</span>
+            <span className="readout-label">Live 会话</span>
+            <span className="readout-sub">
+              {liveSessions.length > 0
+                ? '按 peer 隔离；点「会话诊断」看激活详情'
+                : '发一条消息或 /new 后出现'}
+            </span>
+          </div>
+        </div>
+      </details>
+      <div className="row-actions">
+        <button className="btn btn-sm" onClick={() => navigate('/logs?tab=audit')}>变更审计</button>
+        <span className="cell-sub">{state?.console.host || '本机'} · v{state?.console.version || health?.version || '—'} · 已运行 {fmtDuration(uptime)}</span>
+      </div>
       <p className="page-foot mono">
         控制台启动于 {fmtDateTime(state?.console.startedAt)} · 存在 SSE 事件时快照自动刷新
       </p>

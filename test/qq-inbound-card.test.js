@@ -385,7 +385,7 @@ test('群历史回填：卡片先经入站处理，历史里同 messageId 的空
   const cardId = 'm-bili-history-' + Date.now();
   const rig = makeRig();
   // 1) 卡片消息真的走一遍入站处理器 → 触发 rememberCard
-  await rig.run(arkMessage(BILI_ARK, { messageId: cardId }), {});
+  await rig.run(arkMessage(BILI_ARK, { kind: 'group', groupOpenid: 'G-1', messageId: cardId }), {});
   assert.equal(rig.follows.length, 1, '卡片消息应投递给 agent');
 
   // 2) 历史条目：SDK historyBuffer 只存 content，卡片这里是空串
@@ -394,6 +394,7 @@ test('群历史回填：卡片先经入站处理，历史里同 messageId 的空
     { senderId: 'U-H2', senderName: '分享的群友', content: '', messageId: cardId, timestamp: 2 },
   ];
   const body = assembleAgentBody({
+    botId: 'bot-1', appId: 'app-1',
     message: { kind: 'group', groupOpenid: 'G-1', content: '这个咋样', messageId: 'm-now', senderId: 'M-1', senderName: '阿岚' },
     state: { history },
     scope: 'group',
@@ -415,10 +416,12 @@ test('群历史回填：历史卡片行与当前消息里的同一条卡片渲�
   clearCardCache();
   const cardId = 'm-same-render-' + Date.now();
   const rig = makeRig();
-  await rig.run(arkMessage(H5_ARK, { messageId: cardId }), {});
-  const currentText = userText(rig.follows[0]);
+  await rig.run(arkMessage(H5_ARK, { kind: 'group', groupOpenid: 'G-1', messageId: cardId }), {});
+  const currentText = userText(rig.follows[0]).replace(/^\[[^\]]+\] /, '');
+  assert.match(currentText, /^\[卡片/);
 
   const body = assembleAgentBody({
+    botId: 'bot-1', appId: 'app-1',
     message: { kind: 'group', groupOpenid: 'G-1', content: '看看这个', messageId: 'm-now2', senderId: 'M-1', senderName: '阿岚' },
     state: { history: [{ senderId: 'U-H9', senderName: '群友', content: '', messageId: cardId }] },
     scope: 'group',
@@ -491,4 +494,46 @@ test('card-render：rememberCard 空文本不写表，避免历史里出现空�
   assert.equal(lookupCard('m-empty-text'), '');
   assert.equal(lookupCard('m-empty-arr'), '');
   assert.equal(cardCacheSize(), 0);
+});
+test('归档和写占用使用可操作的兜底提示，不向 QQ 回显内部错误', async () => {
+  for (const [detail, expected] of [[{ code: 'session_archived' }, /归档/], [{ name: 'SessionAlreadyOwnedError' }, /占用/]]) {
+    const rig = makeRig({
+      withSender: true,
+      manager: { getOrCreate: async () => { throw Object.assign(new Error('private-session-id'), detail); } },
+    });
+    await rig.run({ kind: 'c2c', content: 'hi', messageId: 'm-e', senderId: 'U-ERR' });
+    assert.equal(rig.senderSend.length, 1);
+    assert.match(rig.senderSend[0].text, expected);
+    assert.doesNotMatch(rig.senderSend[0].text, /private-session-id/);
+  }
+});
+
+test('已尝试发送入站异常提示后抛错，不能再由旧接口补发', async () => {
+  const rig = makeRig();
+  let attempts = 0;
+  const handler = createInboundHandler({
+    logger: rig.log,
+    manager: { getOrCreate: async () => { throw new Error('boom'); } },
+    getSender: () => ({ async sendMarkdown() { attempts++; throw new Error('timeout'); } }),
+  });
+  await handler({ message: { kind: 'c2c', content: 'hi', messageId: 'm', senderId: 'U' }, state: {}, bot: rig.bot });
+  assert.equal(attempts, 1);
+  assert.equal(rig.botSend.length, 0);
+});
+
+test('群历史卡片同 ID 隔离，不回填私聊、其他群或其他机器人的卡片', () => {
+  clearCardCache();
+  const render = (botId, groupOpenid, message, history = []) => assembleAgentBody({
+    botId, appId: 'app', scope: groupOpenid ? 'group' : 'c2c', state: { history },
+    message: { ...message, kind: groupOpenid ? 'group' : 'c2c', groupOpenid },
+  });
+  const read = (bot, group) => render(bot, group, { senderId: 'u', content: 'now' },
+    [{ senderId: 'u', content: '', messageId: 'shared' }]);
+  const card = arkMessage(BILI_ARK, { messageId: 'shared' });
+  render('a', '', card);
+  assert.doesNotMatch(read('a', 'one'), /卡片/);
+  render('a', 'one', card);
+  assert.match(read('a', 'one'), /卡片/);
+  assert.doesNotMatch(read('b', 'one'), /卡片/);
+  assert.doesNotMatch(read('a', 'two'), /卡片/);
 });

@@ -1,7 +1,7 @@
 /**
  * App —— 根组件：登录守卫、hash 路由分发、Layout 与 Toast 装配。
  */
-import { useEffect } from 'react';
+import { Fragment, useEffect } from 'react';
 
 import { Layout } from './components/Layout';
 import { Mark } from './components/Mark';
@@ -17,6 +17,7 @@ import { ModelsPage } from './pages/ModelsPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PersonasPage } from './pages/PersonasPage';
 import { ProfilesPage } from './pages/ProfilesPage';
+import { TasksPage } from './pages/TasksPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { StickersPage } from './pages/StickersPage';
 import { SystemPage } from './pages/SystemPage';
@@ -66,6 +67,7 @@ function renderRoute(path: string) {
     // 旧「设置」页已拆掉：全局项进模型页语音 tab，机器人项进机器人详情，其余归配置档页。
     case '/settings': return <Redirect to="/profiles" />;
     case '/tools': return <ToolsPage />;
+    case '/tasks': return <TasksPage />;
     case '/reports': return <ReportsPage />;
     case '/knowledge': return <KnowledgePage />;
     case '/memory': return <MemoryPage />;
@@ -82,7 +84,7 @@ function renderRoute(path: string) {
 
 function Shell() {
   const path = useRoutePath();
-  const { auth } = useApp();
+  const { auth, botId } = useApp();
   const route = routeOf(path);
 
   useEffect(() => {
@@ -93,7 +95,9 @@ function Shell() {
   if (auth === 'checking') return <Splash />;
   if (auth === 'out') return <LoginPage />;
 
-  return <Layout path={path}>{renderRoute(path)}</Layout>;
+  return <Layout path={path}>
+    <Fragment key={route?.scope === 'bot' ? botId : 'shared'}>{renderRoute(path)}</Fragment>
+  </Layout>;
 }
 
 export function App() {

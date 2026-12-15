@@ -28,6 +28,24 @@ function makeTempDirs() {
   return { root, cwd, outside, extra, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 
+test('文档工具按实际工作目录解析 input，配置档控制授权根和额外目录', t => {
+  const { cwd, outside, extra, cleanup } = makeTempDirs();
+  t.after(cleanup);
+  fs.symlinkSync(outside, path.join(cwd, 'link'), 'junction');
+  for (const name of ['document_render', 'document_convert', 'document_recalculate']) {
+    const check = (input, options = {}) => checkWorkspacePathGuard({ name, cwd, args: { input }, ...options });
+    assert.equal(check('notes.xlsx'), undefined);
+    assert.equal(check(path.join(cwd, 'notes.xlsx'), { workingCwd: outside }), undefined);
+    assert.equal(check('notes.xlsx', { workingCwd: extra,
+      settings: { workspace: { scope: 'paths', allowedPaths: [extra] } } }), undefined);
+    for (const input of [null, '', ' ', '../outside/x.xlsx', 'link/x.xlsx', path.join(extra, 'x.xlsx')]) {
+      assert.ok(check(input), name);
+    }
+    assert.ok(check('notes.xlsx', { workingCwd: outside }));
+    assert.ok(check('notes.xlsx', { host: { id: 'other' } }));
+  }
+});
+
 test('resolveWorkspaceGuardConfig：默认严格锁在当前会话目录 session', () => {
   assert.deepEqual(resolveWorkspaceGuardConfig({}), { scope: 'session', allowedPaths: [] });
   assert.deepEqual(resolveWorkspaceGuardConfig({ workspace: { scope: 'unknown' } }), { scope: 'session', allowedPaths: [] });

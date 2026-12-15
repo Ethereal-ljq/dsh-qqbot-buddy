@@ -128,3 +128,32 @@ test('真实 kb+memory 同时装配：state 与页面数据互不影响', async 
   assert.equal(state.status, 200);
   assert.equal(state.data.bots.length, 1);
 });
+
+test('控制台数据页：文档、群友、人格卡拒绝用另一台机器人的记录 ID 读写', async (t) => {
+  const h = await createHarness({ depsFactory: ({ db }) => ({ kb: createKbStore({ db }) }) });
+  t.after(() => h.close());
+  await h.loginOk();
+  const a = h.config.createBot({ name: 'A', enabled: false });
+  const b = h.config.createBot({ name: 'B', enabled: false });
+  for (const [path, input, method, changes] of [
+    ['kb/docs', { source: 'same.md', title: '原档', text: '甲方文档原文' }, 'PUT', { text: '错误更新' }],
+    ['members', { openid: 'same', nickname: '甲方昵称' }, 'PATCH', { nickname: '错误更新' }],
+    ['personas', { name: '同名', content: '甲方人设' }, 'PATCH', { content: '错误更新' }],
+  ]) {
+    const created = await h.request('POST', path === 'kb/docs' ? '/api/kb/ingest' : '/api/' + path,
+      { body: { botId: a.id, ...input } });
+    assert.equal(created.status, 200, created.text);
+    const id = created.data.docId ?? created.data.id;
+    const url = '/api/' + path + '/' + id + '?bot=';
+    const before = await h.request('GET', url + a.id);
+    assert.equal(before.status, 200, before.text);
+    const read = await h.request('GET', url + b.id);
+    const write = await h.request(method, url + b.id, { body: { ...changes, botId: b.id } });
+    for (const res of [read, write]) {
+      assert.equal(res.status, 404, path + ' ' + res.text);
+      assert.doesNotMatch(res.text, /甲方/);
+    }
+    assert.deepEqual((await h.request('GET', url + a.id)).data, before.data);
+    assert.deepEqual((await h.request('GET', '/api/' + path + '?bot=' + b.id)).data, []);
+  }
+});

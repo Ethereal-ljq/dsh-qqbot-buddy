@@ -4,12 +4,12 @@
 多机器人隔离、配置档与作用域绑定、可管理的工具与技能、SQLite + FTS5 长期记忆与知识库、
 群友库与人格卡，并提供群日报、语音（TTS / ASR）以及卡片 / 转发 / 引用的结构化渲染。
 
-| 版本 | 发布通道 | 运行环境 | dsh | 许可证 |
-| --- | --- | --- | --- | --- |
-| `1.0.0-rc.2` | npm `latest` + `next`（预发布 RC） | Node.js ≥ 24 | `0.2.2` – `0.2.x` | MIT |
+| 代码来源 | 状态 | Node.js | DSH |
+| --- | --- | --- | --- |
+| v2 工作区 | `1.1.0-alpha.1` 预览候选，尚未发布 | ≥ 24 | 当前适配 0.3.0-rc.2，保留 rc.1 验收基线，详见[支持矩阵](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/SUPPORT.md) |
+| `v1.0.0-rc.2` 标签 | 升级与回退基线 | ≥ 24 | 0.2.2 系列起的 0.2.x |
 
-> 现在还是预发布（RC）：配置项与接口仍会调整，升级前请先备份数据目录（见 [数据与备份](#数据与备份)）。
-> `latest` 与 `next` 当前都指向 `1.0.0-rc.2`：装不带标签也行，`@next` 则始终是最新预发布构建。
+预览包发布前，`@next` 仍指向此前的构建。下方 npm 命令安装的是已发布构建，具体功能以安装版本为准。升级前请阅读[数据与备份](#数据与备份)。
 
 ## 快速开始
 
@@ -96,37 +96,7 @@ cat ~/.dsh-qqbot/v2/console-token.txt        # → http://127.0.0.1:6198
 ## 界面预览
 
 控制台随插件进程一起启动（默认 `127.0.0.1:6198`，token 登录，SSE 实时刷新）。
-下面几张是 `1.0.1-alpha.3` 实跑实例的实拍：
-
-**总览**：机器人运行状态、工具档位（常驻 / 按需）、配置规模、SSE 事件流与最近事件。
-
-![控制台总览](docs/images/preview-overview.png)
-
-**配置档**：15 个设置分节收敛成 5 个组 tab（对话与人设 / 模型与语音 / 能力与权限 / 记忆与数据 / 群日报），
-组内按分节堆叠；作用域绑定在「机器人 → 详情」里做。
-
-![配置档](docs/images/preview-profiles.png)
-
-**工具与技能**：宿主发现清单、装配三态（每轮发送 / 待唤醒 / 不可用）、常驻 / 按需档位、白名单与黑名单，
-支持刷新发现、清理失效条目、按能力组查看。
-
-![工具与技能](docs/images/preview-tools.png)
-
-**模型中心**：LLM / 视觉 / 语音（TTS）/ 语音识别（ASR）/ 更多类型插槽；LLM 路由按配置档生效，
-TTS / ASR 供应商是全局配置、配置档只选用哪个。
-
-![模型中心](docs/images/preview-models.png)
-
-**群日报**：左列模板清单（内置 + 自定义），右侧用示例数据真实渲染卡片；可切氛围、放大预览、一键应用。
-
-![群日报模板](docs/images/preview-reports.png)
-
-**知识库**：分类 / 置信度 / 召回 / 保护位，FTS5 trigram + LIKE 双通道，支持「知识体检」与归档恢复。
-
-![知识库](docs/images/preview-knowledge.png)
-
-更多截图（提示词预览、模型中心、记忆、群友库、人格卡、表情包、深色主题、dsh Web 会话菜单入口）
-见 [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md)。
+[查看控制台截图](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/SCREENSHOTS.md)，包括暮色山谷总览、配置档、群日报计划、知识库、记忆与手机深色视图。
 
 群日报卡片的做法：模板就是一个读 `window.__CARD_DATA__` 的 `index.html`，随包自带 `minimal` 最简示例；
 声明了 `visuals` 的模板还能按当天氛围自动换插画（素材由模板自己的 `meta.json` 声明，渲染前内联成 data URI），
@@ -137,7 +107,7 @@ TTS / ASR 供应商是全局配置、配置档只选用哪个。
 ### 环境要求
 
 - Node.js **24 或更高**（`node --version`；用了内置 `node:sqlite`）
-- 已安装 dsh（`dsh --version` 可用）且是 **0.2.x**；其它版本 dsh 会拒绝加载，需要 `dsh plugin --profile <名字> allow-version` 显式放行
+- 已安装 dsh（`dsh --version` 可用），请按插件版本核对 `engines.dsh` 和支持矩阵
 - 一个 QQ 官方机器人应用的 `appId` / `appSecret`，并在平台开启需要的群 / 私聊权限
 
 ### 方式一：npm（推荐）
@@ -199,7 +169,7 @@ dsh plugin --profile web add dsh-qqbot-buddy@next    # 装最新预发布版
 ```
 
 数据库迁移在插件启动时自动执行（`user_version` 校验收缩在 `lib/core/migrations.js`）；
-**升级前建议先备份**数据目录与 workspace，回滚就是把备份放回去再装回旧版本。
+**升级前先备份**数据目录、机器人工作区和宿主 profile。回退时恢复原宿主、插件和匹配的备份，核对期间已投递的日报后再恢复调度。
 
 ### 卸载
 
@@ -223,7 +193,7 @@ dsh plugin --profile web remove dsh-qqbot-buddy
 ```
 
 - 记忆、知识库、群友库、表情包、人格卡按 **bot** 共享：切换配置档不丢数据、也不会串档；
-- 备份：停 bot 后拷 `<dataDir>` 与 `<workspaceRoot>/bots`；恢复：原样放回后重启 dsh。
+- 备份前暂停所有写入该库的宿主，保存 `<dataDir>`、机器人工作区和对应的宿主 profile，另行记录宿主与插件版本。
 
 ## 配置模型
 
@@ -234,7 +204,7 @@ Peer 绑定 = 精确 scope（群 openid / 私聊 openid）> 类型通配（group
 
 - `voice.*` / `asr.*` 的**供应商与凭据**是全局配置。管理员门控 `admin.*` 按机器人设置，群日报 `daily.*` 按配置档设置。
 - **配置档页**：编辑某个配置档的策略，15 个分节按 5 个组 tab 展示，并提供提示词预览；
-- **群日报页**：预览卡片模板（真实渲染 + 氛围三模式）、应用模板与氛围、安装 / 删除自定义模板；
+- **定时任务页** 可查看日报计划、运行记录和送达待核对项。在「卡片模板」中预览卡片模板（真实渲染 + 氛围三模式）、应用模板与氛围、安装 / 删除自定义模板；
 - **模型页**：按 tab 集中管理 LLM / 视觉 / 语音 / 语音识别，细节见 [模型中心说明](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/MODELS-CENTER.md)；
 - **机器人页**：机器人列表 + 详情抽屉（启停 / 重启、管理员命令门控、配置档绑定、重置会话、基础信息）。
 
@@ -282,7 +252,7 @@ npm run template:install -- ./my-template  # 安装任意本地模板目录
 
 - 模板目录约定：`<dataDir>/templates/<名字>/index.html`，可选 `meta.json`（`{label, description, visuals}`）与 `assets/`；
   模板里的相对资源（`assets/...`）会在渲染前自动内联，拷到临时目录不会断图。
-- 也可以不碰命令行：控制台「群日报」页右上角「新增模板」直接选模板目录安装（或粘贴单文件 HTML），装完立即预览。
+- 也可以不碰命令行：控制台「定时任务 → 卡片模板」右上角「新增模板」直接选模板目录安装（或粘贴单文件 HTML），装完立即预览。
 - 模板名只允许 `[A-Za-z0-9_-]`，与内置同名会被忽略；模板加载失败时保留已有报告并降级为纯文本。
 - `meta.json` 可以声明 **visuals 插画槽**（槽位 / 素材 / 氛围 / 组合）：控制台的氛围按钮、预览插画、
   日报提示词里的可选清单都从这份声明来，增删素材只改 meta + 文件，不用动宿主代码。
@@ -323,7 +293,7 @@ QQ 开放平台 (WebSocket)
 | 现象 | 先看 |
 | --- | --- |
 | 控制台打不开 / 登录被锁 | 端口与监听地址、`console-token.txt`、[用户手册 §9.1](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/USER-GUIDE.md) |
-| 插件没激活、启动报 incompatible | dsh 版本是否 0.2.x；`dsh plugin allow-version` 放行 |
+| 插件没激活、启动报 incompatible | 核对宿主版本与所装插件的 `engines.dsh`，选择已支持的组合 |
 | 机器人启动失败 | QQ 凭据与平台权限；控制台机器人详情的失败原因 |
 | 模型说「未知工具」/ 像在臆造 | 工具三态与白名单、`/tools`、`/heal` |
 | 搜不到知识 / 回复不带知识 | 知识库检索参数与召回验证，[用户手册 §9.5](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/USER-GUIDE.md) |

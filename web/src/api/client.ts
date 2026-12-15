@@ -487,6 +487,11 @@ export const api = {
     const raw = await request<Record<string, unknown>>('/stickers', { method: 'POST', body: input });
     return { ...normSticker(raw), created: raw?.created === undefined ? undefined : Boolean(raw.created) };
   },
+  async updateStickerMeta(id: number, botId: string, name: string, emotion: string): Promise<Sticker> {
+    return normSticker(await request('/stickers/' + id + '/meta', {
+      method: 'PUT', query: { bot: botId }, body: { name, emotion },
+    }));
+  },
   async deleteSticker(id: number, botId: string): Promise<{ ok: boolean; id: number }> {
     return request('/stickers/' + id, { method: 'DELETE', query: { bot: botId } });
   },

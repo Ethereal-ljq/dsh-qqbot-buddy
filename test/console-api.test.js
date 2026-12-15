@@ -269,12 +269,13 @@ test('tools/skills：未装配发现项为空，策略按 profile 读写', async
   assert.deepEqual(putCaps.data.policy.tiers, { generate_image: 'passive', bash: 'active', job_kill: 'cold' });
 
   const putTools = await h.request('PUT', '/api/tools/policy', {
-    body: { profileId: profile.id, policy: { mode: 'deny', allow: ['bash'], deny: ['write'] } },
+    body: { profileId: profile.id, policy: { mode: 'deny', allow: ['bash'], deny: ['write'], sessionTargets: [' selected ', 'selected'] } },
   });
   assert.equal(putTools.status, 200);
   assert.equal(putTools.data.policy.mode, 'deny');
   assert.deepEqual(putTools.data.policy.allow, ['bash']);
   assert.deepEqual(putTools.data.policy.deny, ['write']);
+  assert.deepEqual(putTools.data.policy.sessionTargets, ['selected']);
   const reload = await h.request('GET', '/api/tools?profile=' + profile.id);
   assert.equal(reload.data.policy.mode, 'deny');
 
@@ -289,6 +290,11 @@ test('tools/skills：未装配发现项为空，策略按 profile 读写', async
   assert.deepEqual(putTiers.data.policy.tiers, { generate_image: 'passive', bash: 'active' });
   const reloadTiers = await h.request('GET', '/api/tools?profile=' + profile.id);
   assert.deepEqual(reloadTiers.data.policy.tiers, { generate_image: 'passive', bash: 'active' });
+  assert.deepEqual(reloadTiers.data.policy.sessionTargets, ['selected']);
+  const clearTargets = await h.request('PUT', '/api/tools/policy', {
+    body: { profileId: profile.id, policy: { mode: 'allow', sessionTargets: [] } },
+  });
+  assert.deepEqual(clearTargets.data.policy.sessionTargets, []);
 
   const badPolicy = await h.request('PUT', '/api/tools/policy', {
     body: { profileId: profile.id, policy: { mode: 'nope' } },

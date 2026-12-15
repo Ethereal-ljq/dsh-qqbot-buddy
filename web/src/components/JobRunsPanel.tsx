@@ -22,6 +22,7 @@ import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
 const JOB_LABELS: Record<string, string> = {
+  'daily-report': '群日报',
   'memory-collect': '记忆提炼',
   'memory-backfill': '向量回填',
   'memory-cleanup': '睡眠整理',
@@ -31,9 +32,20 @@ const TRIGGER_LABELS: Record<string, string> = {
   auto: '自动',
   manual: '手动',
   schedule: '定时',
+  command: 'QQ 命令',
+  review: '人工核对',
 };
 
 const OUTCOME_META: Record<string, { label: string; tone: Tone; failed: boolean }> = {
+  interrupted: { label: '执行中断', tone: 'warn', failed: true },
+  'confirmed-received': { label: '确认已收到', tone: 'ok', failed: false },
+  'confirmed-missing': { label: '确认未收到', tone: 'warn', failed: false },
+  delivered: { label: '已投递', tone: 'ok', failed: false },
+  generated: { label: '仅生成', tone: 'info', failed: false },
+  skipped: { label: '已跳过', tone: 'idle', failed: false },
+  'delivery-unknown': { label: '送达待核对', tone: 'warn', failed: true },
+  'delivery-failed': { label: '投递失败', tone: 'danger', failed: true },
+  'permission-denied': { label: '无主动消息权限', tone: 'danger', failed: true },
   saved: { label: '已入库', tone: 'ok', failed: false },
   cleaned: { label: '已整理', tone: 'ok', failed: false },
   noop: { label: '无需处理', tone: 'idle', failed: false },
@@ -62,8 +74,24 @@ function str(obj: Record<string, unknown>, key: string): string {
   return typeof v === 'string' ? v : '';
 }
 
+function runReason(row: JobRunEntry) {
+  if (row.job !== 'daily-report') return row.reason;
+  const reasons: Record<string, string> = {
+    'process-exited': '原进程退出，已按持久化状态恢复记录',
+    'below-threshold': '当日消息量不足', 'plan-changed': '计划或投递范围已变更',
+    'delivery-unknown': '请先核对群消息，未再次发送', 'no-llm': '未装配模型',
+    'llm-failed': '模型调用失败', 'bad-output': '模型输出未通过校验',
+  };
+  return reasons[row.reason] ?? row.reason;
+}
+
 function summarizeRun(row: JobRunEntry): string {
   const s = row.summary || {};
+  if (row.job === 'daily-report') {
+    const state: Record<string, string> = { generated: '新生成', reused: '复用已有报告', skipped: '跳过生成',
+      failed: '生成失败', 'not-started': '未生成' };
+    return [str(s, 'day'), state[str(s, 'generation')]].filter(Boolean).join(' · ');
+  }
   if (row.job === 'memory-collect') {
     const parts: string[] = [];
     const created = num(s, 'created');
@@ -162,7 +190,7 @@ export function JobRunsPanel({
     [items],
   );
   const latestSaved = useMemo(
-    () => items.find((row) => row.outcome === 'saved' || row.outcome === 'cleaned') ?? null,
+    () => items.find((row) => row.outcome === 'saved' || ['cleaned', 'delivered', 'generated'].includes(row.outcome)) ?? null,
     [items],
   );
 
@@ -224,8 +252,8 @@ export function JobRunsPanel({
               {row.durationMs > 0 ? <span className="mono cell-sub">{fmtDuration(row.durationMs)}</span> : null}
             </span>
             {row.reason ? (
-              <span className={meta.failed ? 'cell-error' : 'cell-sub'} title={row.reason}>
-                {truncate(row.reason, 72)}
+              <span className={meta.failed ? 'cell-error' : 'cell-sub'} title={runReason(row)}>
+                {truncate(runReason(row), 72)}
               </span>
             ) : null}
           </div>
@@ -267,7 +295,7 @@ export function JobRunsPanel({
             </div>
             <div className="readout">
               <span className="readout-num mono">{latestSaved ? fmtRelative(latestSaved.at) : '—'}</span>
-              <span className="readout-label">最近一次成功写入/整理</span>
+              <span className="readout-label">最近一次成功</span>
               <span className="readout-sub">
                 {latestSaved ? fmtDateTime(latestSaved.at) + ' · ' + (JOB_LABELS[latestSaved.job] || latestSaved.job) : '暂无成功记录'}
               </span>
@@ -281,7 +309,7 @@ export function JobRunsPanel({
           <div>
             <h2 className="panel-title">后台任务运行流水</h2>
             <p className="panel-desc">
-              记录每次记忆提炼、向量回填与睡眠整理的输入窗口、模型路由、token 预算、水位线变化与入库结果；刷新或重启不丢失。
+              查看群日报的生成与投递结果，以及记忆提炼、向量回填和睡眠整理记录。
             </p>
           </div>
           <div className="panel-tools">
@@ -292,6 +320,7 @@ export function JobRunsPanel({
               aria-label="按任务类型筛选"
             >
               <option value="">全部任务</option>
+              <option value="daily-report">群日报</option>
               <option value="memory-collect">记忆提炼</option>
               <option value="memory-backfill">向量回填</option>
               <option value="memory-cleanup">睡眠整理</option>
@@ -304,6 +333,8 @@ export function JobRunsPanel({
             >
               <option value="">全部结果</option>
               <option value="failed">仅异常与失败</option>
+              {['delivered', 'generated', 'skipped', 'delivery-unknown', 'delivery-failed', 'permission-denied', 'interrupted', 'confirmed-received', 'confirmed-missing'].map(id =>
+                <option key={id} value={id}>{outcomeMeta(id).label}</option>)}
               <option value="saved">已入库</option>
               <option value="all-deduped">全部去重</option>
               <option value="parse-empty">解析为空</option>
@@ -379,11 +410,18 @@ export function JobRunsPanel({
             <dl className="kv">
               <div className="kv-row"><dt>任务 / 触发</dt><dd><Badge tone="info">{JOB_LABELS[selected.job] || selected.job}</Badge> <Badge tone="idle">{TRIGGER_LABELS[selected.trigger] || selected.trigger}</Badge></dd></div>
               <div className="kv-row"><dt>执行结果</dt><dd><Badge tone={outcomeMeta(selected.outcome).tone}>{outcomeMeta(selected.outcome).label}</Badge></dd></div>
-              {selected.reason ? <div className="kv-row"><dt>原因说明</dt><dd>{selected.reason}</dd></div> : null}
+              {selected.reason ? <div className="kv-row"><dt>原因说明</dt><dd>{runReason(selected)}</dd></div> : null}
               <div className="kv-row"><dt>耗时</dt><dd className="mono">{fmtDuration(selected.durationMs)}</dd></div>
               <div className="kv-row"><dt>机器人</dt><dd>{selected.botId ? (botNameById.get(selected.botId) || selected.botId) : '整机全局'}</dd></div>
               {selected.peer ? <div className="kv-row"><dt>会话 peer</dt><dd className="mono">{selected.peer}</dd></div> : null}
               {str(selectedSummary, 'route') ? <div className="kv-row"><dt>模型路由</dt><dd className="mono">{str(selectedSummary, 'route')}</dd></div> : null}
+              {selected.job === 'daily-report' && selected.trigger === 'review' && <div className="kv-row"><dt>业务日</dt><dd>{str(selectedSummary, 'day')} · 仅核对，未发送</dd></div>}
+              {selected.job === 'daily-report' && selected.trigger !== 'review' && <>
+                <div className="kv-row"><dt>业务日与生成</dt><dd>{summarizeRun(selected)}</dd></div>
+                <div className="kv-row"><dt>触发时配置档</dt><dd>{str(selectedSummary, 'profileId') || '未知'}</dd></div>
+                {num(selectedSummary, 'scheduledAt') > 0 && <div className="kv-row"><dt>计划时间（本地）</dt><dd>{fmtDateTime(num(selectedSummary, 'scheduledAt'))}</dd></div>}
+                {selected.outcome === 'delivery-unknown' && <div className="kv-row"><dt>待核对</dt><dd>当时自动补投已暂停。当前待核对项见<a href="#/tasks">定时任务</a>。</dd></div>}
+              </>}
               {selected.job === 'memory-collect' ? (
                 <>
                   <div className="kv-row">

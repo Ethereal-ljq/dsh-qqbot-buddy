@@ -24,9 +24,14 @@ test('DSH Web 分组：bot/peer/all 锚点与实际 cwd 解耦，sync 会 create
     { header: { id: 'qqbot-old-2', cwd: '' } },
     { header: { id: 'other-session', cwd: '' } },
   ];
+  let ready = false;
+  let onReady;
   const ctx = {
+    inject(names, callback) {
+      if (names.includes('workspaceRegistry')) onReady = callback;
+    },
     get: (name) => {
-      if (name === 'workspaceRegistry') return workspaceRegistry;
+      if (name === 'workspaceRegistry' && ready) return workspaceRegistry;
       if (name === 'sessionPersistence') {
         return { async list() { return persistedSessions; } };
       }
@@ -49,6 +54,14 @@ test('DSH Web 分组：bot/peer/all 锚点与实际 cwd 解耦，sync 会 create
     rt.config.patchSettings('', { web: { grouping: 'bot' } });
     let settings = instance.settingsFor(peer);
     assert.equal(settings.web.grouping, 'bot');
+    const early = { peer, projectCwd: instance.cwd, sessionId: 'early', settings };
+    instance.sessions.set(peer, early);
+    assert.equal(await instance.syncDshWorkspace(early), false);
+    ready = true;
+    await onReady();
+    await onReady();
+    instance.sessions.delete(peer);
+    assert.deepEqual(attached, [{ path: instance.cwd, sessionId: 'early' }]);
     assert.equal(instance.resolveProjectCwd(peer, settings, effective), instance.cwd, 'bot 模式锚点是 bot 根');
     assert.equal(await instance.syncDshWorkspace({ projectCwd: instance.cwd, sessionId: 's1', peer, settings }), true);
     assert.deepEqual(created.at(-1), { path: instance.cwd, title: 'QQ · 分组号' });

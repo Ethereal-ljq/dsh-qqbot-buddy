@@ -19,6 +19,7 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
     dataDir: tmp,
     workspaceRoot: tmp,
     autoStart: false,
+    access: { groupAllow: ['startup-group'] },
     console: { enabled: true, host: '127.0.0.1', port: 0, token: 'system-test-token' },
   });
   const rt = getRuntime();
@@ -146,10 +147,16 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
       body: JSON.stringify({ botId: bot.id, kind: 'group', openid: 'group-openid-1' }),
     })).json();
     assert.equal(allowed.ok, true);
-    assert.equal(allowed.count, 1);
-    assert.ok(rt.config.getSettings('').access.groupAllow.includes('group-openid-1'));
+    assert.equal(allowed.count, 2);
+    assert.deepEqual(rt.config.getSettings('').access.groupAllow, ['startup-group', 'group-openid-1']);
     const info3 = await (await fetch(base + '/api/system', { headers })).json();
     assert.equal(info3.accessDenied.length, 0, '加白后应从最近拦截列表移除');
+    assert.equal(info3.deploy.autoStart, false, '加白不应改变启动配置里的自动启动开关');
+    assert.equal(info3.workspace.root, ws2);
+    assert.deepEqual(info3.access.c2cAllow, ['u1', 'u2']);
+    assert.equal(Object.hasOwn(rt.config.getGlobalRaw(), 'autoStart'), false);
+    assert.equal(Object.hasOwn(rt.config.getGlobalRaw(), 'console'), false);
+    assert.equal(Object.hasOwn(rt.config.getGlobalRaw(), 'textChunkLimit'), false);
 
     // 8.65) 日志级别：保存后热更 logger
     const logSave = await fetch(base + '/api/system/settings', {
@@ -182,6 +189,11 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
       method: 'POST', headers, body: JSON.stringify({}),
     })).json();
     assert.equal(vacuumed.ok, true);
+    // 快照只含显式覆盖。先给 3.5 中已重置的项设置一个非默认值。
+    const beforeExport = await fetch(base + '/api/system/settings', {
+      method: 'PUT', headers, body: JSON.stringify({ values: { textChunkLimit: 4200 } }),
+    });
+    assert.equal(beforeExport.status, 200);
     const exported = await (await fetch(base + '/api/system/export', {
       method: 'POST', headers, body: JSON.stringify({}),
     })).json();
@@ -200,11 +212,24 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
     assert.equal(imported.ok, true);
     assert.ok(imported.globalCount > 0);
     const afterImport = await (await fetch(base + '/api/system/settings', { headers })).json();
-    assert.equal(afterImport.values.textChunkLimit, 4500, '导入后应恢复快照里的值');
+    assert.equal(afterImport.values.textChunkLimit, 4200, '导入后应恢复快照里的值');
 
     // 9) 读取 token（已登录可读，写审计）
     const tokenInfo = await (await fetch(base + '/api/system/token', { headers })).json();
     assert.equal(tokenInfo.token, 'system-test-token');
+
+    // 删除账号后，其他 Bot 的拦截记录不受影响。旧浏览器标签页也不能继续放行。
+    const denied = { botId: bot.id, kind: 'group', openid: 'deleted-bot-group' };
+    rt.accessLog.push(denied);
+    rt.accessLog.push({ ...denied, botId: 'other' });
+    const removed = await fetch(base + '/api/bots/' + bot.id, { method: 'DELETE', headers });
+    assert.equal(removed.status, 200);
+    assert.deepEqual(rt.accessLog.list().map(row => row.botId), ['other']);
+    const obsolete = await fetch(base + '/api/actions/access-allow', {
+      method: 'POST', headers, body: JSON.stringify(denied),
+    });
+    assert.equal((await obsolete.json()).error.code, 'bot_not_found');
+    assert.ok(!rt.config.getSettings('').access.groupAllow.includes(denied.openid));
 
     // 10) 重置 token：返回新 token，旧会话立即 401
     const rotate = await (await fetch(base + '/api/actions/console-rotate-token', {

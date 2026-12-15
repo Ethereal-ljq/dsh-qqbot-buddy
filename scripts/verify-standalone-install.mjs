@@ -19,6 +19,7 @@
  * 退出码：0 = 全部通过；1 = 有失败项（逐项打印 PASS/FAIL，报告写到 --json）。
  */
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,9 +35,24 @@ const REQUIRED_IN_TARBALL = [
   'package/package.json',
   'package/lib/index.js',
   'package/lib/client.js',
+  'package/lib/core/reports/store.js',
+  'package/lib/core/db.js',
+  'package/lib/core/migrations.js',
+  'package/lib/reports/service.js',
+  'package/lib/console/api/reports.js',
+  'package/lib/console/api/stickers.js',
+  'package/lib/core/delivery.js',
+  'package/lib/core/model-route.js',
+  'package/lib/core/reply-routes.js',
+  'package/lib/core/user-input.js',
+  'package/lib/qq/diagnostics.js',
+  'package/lib/qq/session-notice.js',
   'package/lib/console/server.js',
   'package/cordis.patch.yml',
   'package/web/dist/index.html',
+  'package/web/dist/theme-init.js',
+  'package/CHANGELOG.md',
+  'package/docs/SUPPORT.md',
   'package/README.md',
   'package/LICENSE',
   'package/scripts/install.mjs',
@@ -47,6 +63,9 @@ const REQUIRED_IN_TARBALL = [
 ];
 
 const FORBIDDEN_IN_TARBALL = [
+  'package/package-lock.json',
+  'package/HANDOFF.md',
+  'package/docs/PLAN-',
   'package/test/',
   'package/.work/',
   'package/node_modules/',
@@ -65,10 +84,12 @@ function parseArgs(argv) {
   const out = {
     root: '',
     spec: '',
+    sha256: null,
     profile: 'web',
     consolePort: 0,
     webPort: 0,
     keep: false,
+    packOnly: false,
     skipBoot: false,
     timeoutMs: 180000,
     json: '',
@@ -76,12 +97,18 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--root') out.root = String(argv[++i] || '');
-    else if (arg === '--spec' || arg === '-s') out.spec = String(argv[++i] || '');
-    else if (arg === '--profile' || arg === '-p') out.profile = String(argv[++i] || '');
+    else if (arg === '--spec' || arg === '-s') {
+      out.spec = String(argv[++i] || '');
+      if (!out.spec || out.spec.startsWith('-')) throw new Error('--spec 需要提供安装源');
+    } else if (arg === '--sha256') {
+      out.sha256 = String(argv[++i] || '').toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(out.sha256)) throw new Error('--sha256 需要 64 位十六进制摘要');
+    } else if (arg === '--profile' || arg === '-p') out.profile = String(argv[++i] || '');
     else if (arg === '--console-port') out.consolePort = Number(argv[++i]);
     else if (arg === '--web-port') out.webPort = Number(argv[++i]);
     else if (arg === '--timeout') out.timeoutMs = Number(argv[++i]);
     else if (arg === '--json') out.json = String(argv[++i] || '');
+    else if (arg === '--pack-only') out.packOnly = true;
     else if (arg === '--keep') out.keep = true;
     else if (arg === '--skip-boot') out.skipBoot = true;
     else if (arg === '--help' || arg === '-h') { printHelp(); process.exit(0); }
@@ -99,15 +126,18 @@ function printHelp() {
   console.log([
     '用法: node scripts/verify-standalone-install.mjs [选项]',
     '',
-    '  --root <dir>          临时根目录（默认 /tmp/qqbot-standalone-<时间戳>）',
+    '  --root <dir>          临时根目录（指定时须为空，默认新建随机目录）',
     '  --spec <spec>         安装源；默认对当前仓库 npm pack 出的 tarball',
     '                        传 npm 规格可验收线上包，例如 dsh-qqbot-buddy@next',
+    '                        传本地 .tgz 路径时从调用目录解析，复制到隔离目录后核验',
+    '  --sha256 <hex>        核对指定本地包的 SHA-256，不匹配时终止',
     '  --profile <name>      dsh profile 名（默认 web）',
     '  --console-port <n>    控制台端口（默认挑空闲端口）',
     '  --web-port <n>        dsh Web 端口（默认挑空闲端口）',
     '  --timeout <ms>        启动等待超时（默认 180000）',
     '  --json <file>         报告路径（默认 <root>/standalone-report.json）',
     '  --keep                跑完保留临时目录',
+    '  --pack-only           只检查本地包，未指定 --spec 时先打包，不安装或启动宿主',
     '  --skip-boot           只验证安装/包内容/dump-config，不启动实例',
     '  -h, --help            显示本帮助',
   ].join('\n'));
@@ -208,8 +238,7 @@ function createHttp(baseUrl) {
  * dsh Web 的鉴权是「带 token 的根路径 → 302 到 ./ 并 set-cookie」，
  * 而 Node 自带 fetch 没有 cookie jar，直接 redirect:'follow' 会在第二跳丢 cookie 拿到 401。
  */
-async function fetchWithCookieJar(url, options = {}) {
-  const jar = new Map();
+async function fetchWithCookieJar(url, jar, options = {}) {
   let current = url;
   let response = null;
   for (let hop = 0; hop < 6; hop += 1) {
@@ -224,7 +253,9 @@ async function fetchWithCookieJar(url, options = {}) {
     }
     const location = response.headers.get('location');
     if (response.status >= 300 && response.status < 400 && location) {
-      current = new URL(location, current).href;
+      const next = new URL(location, current);
+      if (next.origin !== new URL(url).origin) throw new Error('DSH 登录意外跨源跳转');
+      current = next.href;
       continue;
     }
     break;
@@ -256,7 +287,7 @@ function writePatchFile(root, dataDir, workspaceRoot, consolePort) {
     '    dataDir: ' + JSON.stringify(dataDir),
     '    workspaceRoot: ' + JSON.stringify(workspaceRoot),
     '    debug: true',
-    '    autoStart: true',
+    '    autoStart: false',
     '    console:',
     '      enabled: true',
     '      host: 127.0.0.1',
@@ -294,20 +325,49 @@ async function stopInstance(state) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  opts.root = path.resolve(opts.root !== '' ? opts.root : path.join(os.tmpdir(), 'qqbot-standalone-' + stamp));
-  opts.consolePort = opts.consolePort > 0 ? await findFreePort(opts.consolePort) : await findFreePort(6240);
-  opts.webPort = opts.webPort > 0 ? await findFreePort(opts.webPort) : await findFreePort(3390);
+  const localArchive = /\.tgz$/i.test(opts.spec) && !/^[a-z]+:\/\//i.test(opts.spec)
+    ? path.resolve(opts.spec.replace(/^file:/, '')) : '';
+  if (opts.packOnly && opts.skipBoot) throw new Error('--pack-only 与 --skip-boot 不能合用');
+  if (opts.packOnly && opts.spec && !localArchive) throw new Error('--pack-only 仅支持本地 .tgz 文件');
+  if (opts.sha256 && !localArchive) throw new Error('--sha256 需要 --spec 指向本地 .tgz 文件');
+  if (localArchive && !fs.statSync(localArchive, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error('找不到本地 .tgz 文件');
+  }
+  if (localArchive && opts.json && path.resolve(opts.json) === localArchive) throw new Error('报告不能覆盖安装包');
+  if (opts.root) {
+    opts.root = path.resolve(opts.root);
+    if (fs.existsSync(opts.root) && fs.readdirSync(opts.root).length) throw new Error('--root 需要空目录，以免清理已有文件');
+  } else {
+    opts.root = fs.mkdtempSync(path.join(os.tmpdir(), 'qqbot-standalone-'));
+  }
+  const jsonFile = opts.json !== '' ? path.resolve(opts.json) : path.join(opts.root, 'standalone-report.json');
+  const results = [];
+  const meta = { root: opts.root, version: PKG.version, node: process.version, packOnly: opts.packOnly };
+  try {
+    await verify(opts, localArchive, results, meta);
+  } catch (err) {
+    meta.interrupted = true;
+    // 不把可能含有登录 URL 或凭据的异常和宿主日志写入验收报告。
+    results.push({ name: '验收中断', ok: false, detail: '未完成全部检查' });
+    throw err;
+  } finally {
+    finish(results, jsonFile, meta, opts.keep ? '' : opts.root);
+  }
+}
+
+async function verify(opts, localArchive, results, meta) {
+  if (!opts.packOnly) {
+    opts.consolePort = await findFreePort(opts.consolePort > 0 ? opts.consolePort : 6240);
+    opts.webPort = await findFreePort(opts.webPort > 0 ? opts.webPort : 3390);
+  }
 
   const env = isolatedEnv(opts.root);
   const dataDir = path.join(opts.root, 'data');
   const workspaceRoot = path.join(opts.root, 'workspace');
   const tarballDir = path.join(opts.root, 'tarball');
   const logDir = path.join(opts.root, 'logs');
-  const jsonFile = opts.json !== '' ? path.resolve(opts.json) : path.join(opts.root, 'standalone-report.json');
   for (const dir of [dataDir, workspaceRoot, tarballDir, logDir, env.HOME]) fs.mkdirSync(dir, { recursive: true });
 
-  const results = [];
   const check = (name, ok, detail = '') => {
     results.push({ name, ok: Boolean(ok), detail: String(detail || '') });
     console.log((ok ? 'PASS  ' : 'FAIL  ') + name + (detail ? '  — ' + detail : ''));
@@ -317,11 +377,17 @@ async function main() {
   console.log('[standalone] 根目录 : ' + opts.root);
   console.log('[standalone] HOME   : ' + env.HOME);
   console.log('[standalone] DSH_HOME: ' + env.DSH_HOME);
-  console.log('[standalone] 端口    : 控制台 ' + opts.consolePort + ' / dsh web ' + opts.webPort);
+  let dshBin = '';
+  if (!opts.packOnly) {
+    console.log('[standalone] 端口    : 控制台 ' + opts.consolePort + ' / dsh web ' + opts.webPort);
 
-  const dshBin = findDsh();
-  if (!check('dsh 可执行文件可用', dshBin !== '', dshBin)) throw new Error('找不到 dsh（可用 DSH_BIN 指定）');
+    dshBin = findDsh();
+    if (!check('dsh 可执行文件可用', dshBin !== '', dshBin)) throw new Error('找不到 dsh（可用 DSH_BIN 指定）');
 
+    const version = spawnSync(dshBin, ['--version'], { cwd: opts.root, env, encoding: 'utf8', timeout: 15000 });
+    meta.dsh = version.stdout?.trim();
+    check('DSH CLI 版本', version.status === 0 && Boolean(meta.dsh), meta.dsh);
+  }
   const nodeMajor = Number(process.version.replace(/^v/, '').split('.')[0]);
   check('Node 版本 ≥ 24', nodeMajor >= 24, process.version);
 
@@ -332,6 +398,7 @@ async function main() {
   // 1) 发布包：npm pack
   let spec = opts.spec;
   let tarball = '';
+  let sha256 = '';
   if (spec === '') {
     console.log('[standalone] npm pack ...');
     const pack = spawnSync('npm', ['pack', '--pack-destination', tarballDir, '--loglevel', 'error'], {
@@ -340,12 +407,18 @@ async function main() {
       encoding: 'utf8',
       timeout: 300000,
     });
-    const packOut = String(pack.stdout || '');
-    const fileName = packOut.trim().split('\n').filter(Boolean).pop() || '';
-    tarball = path.join(tarballDir, fileName.replace(/^.*\//, ''));
-    if (!check('npm pack 生成 tarball', pack.status === 0 && fs.existsSync(tarball), tarball + (pack.status === 0 ? '' : '\n' + tail(pack.stderr, 8)))) {
+    // npm 12 在 loglevel=error 下可能没有 stdout。只接受本次空目录生成的唯一普通包文件。
+    const archives = fs.readdirSync(tarballDir, { withFileTypes: true })
+      .filter(item => item.isFile() && item.name.endsWith('.tgz'));
+    if (!check('npm pack 生成唯一 tarball', pack.status === 0 && archives.length === 1,
+      archives.map(item => item.name).join(', ') || tail(pack.stderr || pack.error?.message, 8))) {
       throw new Error('npm pack 失败');
     }
+    tarball = path.join(tarballDir, archives[0].name);
+    spec = tarball;
+  } else if (localArchive) {
+    tarball = path.join(tarballDir, path.basename(localArchive));
+    fs.copyFileSync(localArchive, tarball, fs.constants.COPYFILE_EXCL);
     spec = tarball;
   } else {
     console.log('[standalone] 使用指定安装源: ' + spec);
@@ -353,9 +426,17 @@ async function main() {
 
   // 2) 包内容断言（tarball 里该有的有、不该有的没有）
   if (tarball !== '') {
+    sha256 = createHash('sha256').update(fs.readFileSync(tarball)).digest('hex');
+    Object.assign(meta, { sha256, tarball });
+    console.log('[standalone] SHA-256: ' + sha256);
+    if (opts.sha256 && !check('指定包 SHA-256 一致', sha256 === opts.sha256, sha256)) {
+      meta.skippedInstall = true;
+      return;
+    }
     const sizeKb = Math.round(fs.statSync(tarball).size / 1024);
     console.log('[standalone] tarball: ' + tarball + ' (' + sizeKb + ' KB)');
     const list = spawnSync('tar', ['-tzf', tarball], { encoding: 'utf8', env });
+    if (list.status !== 0) throw new Error('无法读取本地安装包目录');
     const files = String(list.stdout || '').split('\n').filter(Boolean);
     const missing = REQUIRED_IN_TARBALL.filter((item) => !files.includes(item));
     check('包内含发布必需文件', missing.length === 0, missing.length === 0 ? '共 ' + files.length + ' 个文件' : '缺少: ' + missing.join(', '));
@@ -363,9 +444,20 @@ async function main() {
     check('包内不含测试/临时/源码依赖目录', unwanted.length === 0, unwanted.length === 0 ? '' : unwanted.slice(0, 6).join(', '));
     const distAssets = files.filter((item) => /^package\/web\/dist\/assets\/index-.*\.(js|css)$/.test(item));
     check('包内带控制台 dist 资产', distAssets.length >= 2, distAssets.join(', '));
-    const repoAssets = fs.readdirSync(path.join(REPO_ROOT, 'web', 'dist', 'assets'));
-    const sameAssets = repoAssets.every((name) => files.includes('package/web/dist/assets/' + name));
-    check('包内 dist 与仓库当前构建一致', sameAssets, repoAssets.join(', '));
+    const distDir = path.dirname(distIndex);
+    const repoAssets = fs.readdirSync(distDir, { recursive: true }).filter(name => fs.statSync(path.join(distDir, name)).isFile());
+    const sameAssets = files.filter(name => name.startsWith('package/web/dist/')).length === repoAssets.length
+      && repoAssets.every(name => {
+        const entry = 'package/web/dist/' + name.split(path.sep).join('/');
+        const content = spawnSync('tar', ['-xzOf', tarball, entry], { env, maxBuffer: 16 * 1024 * 1024 });
+        return content.status === 0 && content.stdout.equals(fs.readFileSync(path.join(distDir, name)));
+      });
+    check('包内 dist 与仓库当前构建逐字节一致', sameAssets, repoAssets.join(', '));
+    const upgradeFiles = ['lib/core/db.js', 'lib/core/migrations.js', 'lib/core/reports/store.js'];
+    check('数据库迁移与日报存储和仓库逐字节一致', upgradeFiles.every(name => {
+      const content = spawnSync('tar', ['-xzOf', tarball, 'package/' + name], { env });
+      return content.status === 0 && content.stdout.equals(fs.readFileSync(path.join(REPO_ROOT, name)));
+    }), upgradeFiles.join(', '));
     const minimal = files.filter((item) => item.startsWith('package/custom/templates/minimal/')).length;
     check('包内自带最简示例模板（template:install 可用）', minimal >= 2, minimal + ' 个文件');
     const shippedImages = files.filter((item) => item.startsWith('package/docs/images/')).length;
@@ -373,10 +465,17 @@ async function main() {
     const testFiles = files.filter((item) => item.startsWith('package/test/')).length;
     check('包内不含单元测试目录', testFiles === 0, String(testFiles));
     const pkgJson = JSON.parse(String(spawnSync('tar', ['-xzOf', tarball, 'package/package.json'], { encoding: 'utf8' }).stdout));
-    check('包内版本号与仓库一致', pkgJson.version === PKG.version, pkgJson.version + ' vs ' + PKG.version);
+    check('包名和版本与仓库一致', pkgJson.name === PKG.name && pkgJson.version === PKG.version,
+      pkgJson.name + '@' + pkgJson.version);
     check('包内声明 dsh.bundle.patch', pkgJson.dsh?.bundle?.patch === './cordis.patch.yml', String(pkgJson.dsh?.bundle?.patch));
     check('包内声明客户端半（exports["./client"]）', pkgJson.exports?.['./client'] === './lib/client.js', String(pkgJson.exports?.['./client']));
   }
+
+  if (opts.packOnly || results.some(result => !result.ok)) {
+    meta.skippedInstall = true;
+    return;
+  }
+  Object.assign(meta, { profile: opts.profile, spec });
 
   // 3) 安装：全新 DSH_HOME 走 dsh plugin add（用户真实安装路径）
   const profileDir = path.join(env.DSH_HOME, 'profiles', opts.profile);
@@ -405,6 +504,8 @@ async function main() {
   check('安装版本与发布包一致', pluginManifest.version === PKG.version, String(pluginManifest.version));
   const depMissing = RUNTIME_DEPS.filter((dep) => !fs.existsSync(path.join(profileDir, 'node_modules', dep, 'package.json')));
   check('运行期依赖已装好（ws/qrcode/qqbot-nodejs）', depMissing.length === 0, depMissing.length === 0 ? RUNTIME_DEPS.join(', ') : '缺少: ' + depMissing.join(', '));
+  const sdk = JSON.parse(readText(path.join(profileDir, 'node_modules/@tencent-connect/qqbot-nodejs/package.json')) || '{}');
+  check('已安装 QQ SDK 版本', Boolean(sdk.version), sdk.version);
   const pluginFiles = walkFiles(pluginDir);
   const hasDist = pluginFiles.includes(path.join('web', 'dist', 'index.html'));
   check('安装目录带控制台前端产物', hasDist, 'files=' + pluginFiles.length);
@@ -420,8 +521,9 @@ async function main() {
   check('dump-config 含 agent preset', /preset-qqbot-buddy/.test(dumpText), '');
   check('dump-config 无兼容性告警', !/incompatible with dsh/i.test(dumpText), /incompatible with dsh/i.test(dumpText) ? '出现 incompatible 告警' : '');
 
-  if (opts.skipBoot) {
-    finish(results, jsonFile, { root: opts.root, version: PKG.version, spec, skippedBoot: true }, opts.keep ? '' : opts.root);
+  meta.sdk = sdk.version;
+  if (opts.skipBoot || results.some(result => !result.ok)) {
+    meta.skippedBoot = true;
     return;
   }
 
@@ -433,7 +535,7 @@ async function main() {
   let stopped = false;
   try {
     const healthy = await waitForHealth(baseUrl, opts.timeoutMs, state);
-    check('控制台随 dsh 启动（/api/health 200）', healthy, healthy ? baseUrl + '/api/health' : '超时/进程退出\n' + tail(readText(path.join(logDir, 'dsh-web.log')), 20));
+    check('控制台随 dsh 启动（/api/health 200）', healthy, healthy ? baseUrl + '/api/health' : '超时或进程退出，请在本机检查隔离宿主日志');
     if (!healthy) throw new Error('控制台未启动');
 
     const tokenFile = path.join(dataDir, 'console-token.txt');
@@ -443,6 +545,10 @@ async function main() {
 
     const http = createHttp(baseUrl);
     check('未登录访问 API 被拒（401）', (await http.request('GET', '/api/state')).status === 401, '');
+    if (tarball) {
+      const unauthorized = await http.request('GET', '/api/bots/missing/diagnostics');
+      check('未登录不能读取机器人诊断', unauthorized.status === 401, 'HTTP ' + unauthorized.status);
+    }
 
     const login = await http.request('POST', '/api/auth/login', { token });
     check('token 登录成功', login.status === 200 && http.cookie !== '', 'HTTP ' + login.status);
@@ -498,6 +604,13 @@ async function main() {
     const createdBot = await http.request('POST', '/api/bots', { name: '独立安装验收', appId: '', appSecret: '' });
     const botId = createdBot.json?.id || '';
     check('控制台可新建机器人', createdBot.status === 200 && botId !== '', 'id=' + botId);
+    if (tarball) {
+      const missing = await http.request('GET', '/api/bots/missing/diagnostics');
+      check('未知机器人没有诊断记录', missing.status === 404, 'HTTP ' + missing.status);
+      const idle = await http.request('GET', '/api/bots/' + encodeURIComponent(botId) + '/diagnostics');
+      check('未启动的机器人诊断保持空状态', idle.status === 200 && idle.json?.ready === false
+        && idle.json.counters === null && idle.json.context === null, 'HTTP ' + idle.status);
+    }
     const expectedCwd = path.join(workspaceRoot, 'bots', botId);
     check('机器人工作目录在 workspaceRoot 下', createdBot.json?.cwd === expectedCwd, String(createdBot.json?.cwd));
 
@@ -529,16 +642,29 @@ async function main() {
 
     // 7) dsh Web 集成：客户端半进 boot 图 + 同源跳转路由
     const dshWebUrl = body.dshWeb?.url || '';
-    check('/api/state 给出 dsh Web 入口 URL', typeof dshWebUrl === 'string' && dshWebUrl.startsWith('http'), dshWebUrl);
-    if (dshWebUrl !== '') {
-      const page = await fetchWithCookieJar(dshWebUrl, { signal: AbortSignal.timeout(20000) });
+    const origin = 'http://127.0.0.1:' + opts.webPort;
+    const jar = new Map();
+    const webUrl = dshWebUrl ? new URL(dshWebUrl) : null;
+    if (check('/api/state 给出隔离 dsh Web 入口', webUrl?.origin === origin, webUrl?.origin)) {
+      // 0.3 的控制台入口只给出地址。模拟用户从本次启动的终端链接登录，
+      // 随后用同一浏览器会话检查控制台链接和菜单跳转。报告中不记录令牌。
+      if (!webUrl.searchParams.has('token')) {
+        const login = readText(state.logFile).match(/^dsh web: (http:\/\/127\.0\.0\.1:\d+\/\?token=\S+)/m)?.[1];
+        if (login && new URL(login).origin === origin) {
+          const signedIn = await fetchWithCookieJar(login, jar, { signal: AbortSignal.timeout(20000) });
+          check('隔离宿主登录成功', signedIn.ok, 'HTTP ' + signedIn.status);
+          await signedIn.body?.cancel();
+        }
+      }
+      const page = await fetchWithCookieJar(dshWebUrl, jar, { signal: AbortSignal.timeout(20000) });
       const html = await page.text();
       fs.writeFileSync(path.join(opts.root, 'dsh-web-index.html'), html, 'utf8');
-      check('dsh Web 可访问（带鉴权 URL）', page.status === 200, 'HTTP ' + page.status);
+      check('dsh Web 可访问（已登录会话）', page.status === 200, 'HTTP ' + page.status);
       check('dsh Web 页面含客户端模块 boot 图', html.includes('__DSH_BOOT__'), 'len=' + html.length);
       check('客户端半已进入 boot 图（dsh-qqbot-buddy）', html.includes('dsh-qqbot-buddy'), '');
     }
-    const dashboard = await fetch('http://127.0.0.1:' + opts.webPort + '/qqbot-dashboard', {
+    const dashboard = await fetch(origin + '/qqbot-dashboard', {
+      headers: { cookie: [...jar].map(([key, value]) => key + '=' + value).join('; ') },
       redirect: 'manual',
       signal: AbortSignal.timeout(15000),
     });
@@ -550,7 +676,7 @@ async function main() {
     check('隔离实例可正常停止', stopped && state.exited, JSON.stringify(state.exit));
   }
 
-  finish(results, jsonFile, { root: opts.root, version: PKG.version, spec, tarball, consolePort: opts.consolePort, webPort: opts.webPort }, opts.keep ? '' : opts.root);
+  Object.assign(meta, { consolePort: opts.consolePort, webPort: opts.webPort });
 }
 
 /**
@@ -570,21 +696,30 @@ function finish(results, jsonFile, meta, cleanupRoot = '') {
     meta,
     results,
   };
+  let written = false;
   try {
     fs.mkdirSync(path.dirname(jsonFile), { recursive: true });
     fs.writeFileSync(jsonFile, JSON.stringify(report, null, 2) + '\n', 'utf8');
+    written = true;
   } catch (err) {
     console.error('[standalone] 报告写入失败: ' + err.message);
   }
-  console.log('\n==== ' + report.passed + '/' + report.total + ' 通过' + (failed.length > 0 ? '，失败 ' + failed.length + ' 项' : '') + ' ====');
-  console.log('[standalone] 报告: ' + jsonFile);
+  const summary = report.passed + '/' + report.total + ' 项通过';
+  console.log('\n==== ' + summary + (written ? '' : '，报告未保存，验收失败') + ' ====');
+  if (written) console.log('[standalone] 报告: ' + jsonFile);
   if (cleanupRoot !== '') {
-    try { fs.rmSync(cleanupRoot, { recursive: true, force: true }); } catch { /* ignore */ }
-    console.log('[standalone] 临时目录已清理（--keep 可保留）');
+    try {
+      fs.rmSync(cleanupRoot, { recursive: true, force: true });
+      console.log('[standalone] 临时目录已清理（--keep 可保留）');
+    } catch (err) {
+      console.error('[standalone] 临时目录清理失败: ' + err.message);
+      process.exitCode = 1;
+      return;
+    }
   } else if (meta.root && fs.existsSync(meta.root)) {
     console.log('[standalone] 临时目录: ' + meta.root);
   }
-  process.exitCode = failed.length > 0 ? 1 : 0;
+  process.exitCode = failed.length > 0 || !written ? 1 : 0;
 }
 
 main().catch((err) => {

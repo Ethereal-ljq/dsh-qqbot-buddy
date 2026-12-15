@@ -8,6 +8,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 
 import { fmtTimeSmart, summarizeEvent, truncate } from '../lib/format';
 import { routeOf, NAV_GROUPS, type RouteDef } from '../router';
+import { confirmDiscard } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { Mark } from './Mark';
 import { StatusDot } from './Status';
@@ -45,9 +46,12 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
   const consoleHost = state?.console.host || '127.0.0.1';
   const consolePort = state?.console.port || 6198;
   const latest = events[0];
-  const botHostOnline = state?.runtime.online ?? false;
+  const botHostOnline = sse === 'live' && state?.runtime.online === true;
 
   useEffect(() => { setNavOpen(false); }, [path]);
+  useEffect(() => {
+    if (route?.scope === 'bot' && !botId && state?.bots.length) setBotId(state.bots[0].id);
+  }, [route, botId, setBotId, state]);
 
   // "/" 聚焦当前页搜索框（pages 给搜索输入加 data-search-input）
   useEffect(() => {
@@ -102,7 +106,7 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
           </div>
           <div className="sf-line sf-host">
             <StatusDot tone={botHostOnline ? 'ok' : 'idle'} />
-            <span>机器人宿主{botHostOnline ? '在线' : '未连接'}</span>
+            <span>{sse !== 'live' || !state ? 'QQ 状态待同步' : botHostOnline ? 'QQ 已连接' : '暂无在线机器人'}</span>
           </div>
           <div className="sf-meta mono">{consoleHost}:{consolePort}</div>
           <div className="sf-meta">QQBot Buddy · dsh 插件</div>
@@ -147,9 +151,12 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
                 <select
                   className="input select-compact"
                   value={botId}
-                  onChange={(event) => setBotId(event.target.value)}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    if (confirmDiscard('切换到「' + (state?.bots.find(item => item.id === next)?.name ?? '全部机器人') + '」')) setBotId(next);
+                  }}
                 >
-                  <option value="">全部机器人</option>
+                  {route?.scope !== 'bot' && <option value="">全部机器人</option>}
                   {bots.map((bot) => (
                     <option key={bot.id} value={bot.id}>{bot.name}</option>
                   ))}
@@ -167,7 +174,7 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
                 href={state.dshWeb.url}
                 target="_blank"
                 rel="noreferrer"
-                title="在新标签页打开 dsh Web 界面（链接已带本进程的鉴权 token，重启 dsh 后需重新获取）"
+                title="在新标签页打开 dsh Web，未登录时请使用宿主启动时提供的登录链接"
               >
                 dsh Web ↗
               </a>
@@ -181,7 +188,7 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
             >
               {loadingState ? '刷新中…' : '刷新'}
             </button>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => void signOut()}>退出</button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => { if (confirmDiscard('退出登录')) void signOut(); }}>退出</button>
           </div>
         </header>
 

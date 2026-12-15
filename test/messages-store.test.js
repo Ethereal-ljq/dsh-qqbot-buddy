@@ -3,7 +3,7 @@
  *
  * 这套东西是「记忆之外的原始记录层」：记忆是提炼后的结论，消息是原话。
  * 测试重点：
- *   - (bot_id, message_id) 幂等：QQ 会重推，重复写不能产生重复行；
+ *   - (bot_id, peer, message_id) 幂等：QQ 会重推，重复写不能产生重复行；
  *   - 检索：<3 字符走 LIKE、>=3 字符走 FTS（trigram），两者都要能命中；
  *   - 按会话/发言人/时间过滤；
  *   - transcript 给记忆提炼用（时间正序、带发言人名）；
@@ -145,4 +145,14 @@ test('peers：按会话聚合条数与最新时间', (t) => {
   assert.equal(peers.length, 2);
   assert.equal(peers[0].peer, 'c2c:U1', '最新活跃的排前面');
   assert.equal(peers[1].count, 2);
+});
+
+test('消息流水跨群同 ID 隔离，同群重放仍使用原行', t => {
+  const { store } = setup(t);
+  for (const peer of ['group:G1', 'group:G2', 'c2c:G1']) {
+    const entry = msg({ peer, content: '原文-' + peer });
+    assert.equal(store.save(entry).created, true);
+    assert.equal(store.save(entry).created, false);
+    assert.deepEqual(store.search({ botId: entry.botId, peer }).map(row => row.content), [entry.content]);
+  }
 });

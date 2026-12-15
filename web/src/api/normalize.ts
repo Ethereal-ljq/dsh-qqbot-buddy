@@ -133,9 +133,19 @@ export function normState(raw: unknown): StateSnapshot {
   const activeProfiles: Record<string, string> = {};
   for (const [key, value] of Object.entries(activeRaw)) activeProfiles[key] = str(value);
   const bots: Record<string, BotRuntime> = {};
+  const metric = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
   for (const [key, value] of Object.entries(runtimeBots)) {
     const item = rec(value);
-    bots[key] = { status: str(val(item, 'status'), 'unknown'), startedAt: val(item, 'startedAt') === undefined ? undefined : num(val(item, 'startedAt')) };
+    const c = rec(item.connection);
+    bots[key] = {
+      status: str(item.status, 'unknown'),
+      startedAt: metric(item.startedAt) ?? undefined,
+      connection: item.connection ? {
+        state: str(c.state, 'unknown'), reconnects: metric(c.reconnects),
+        lastCloseCode: metric(c.lastCloseCode), lastConnectedAt: metric(c.lastConnectedAt),
+        lastHeartbeatAt: metric(c.lastHeartbeatAt), pingMs: metric(c.pingMs),
+      } : undefined,
+    };
   }
   const consoleInfo: ConsoleInfo = {
     version: str(val(consoleRaw, 'version'), ''),

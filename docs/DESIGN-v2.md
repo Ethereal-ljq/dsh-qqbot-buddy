@@ -205,6 +205,7 @@ query 长度 < 3 时 trigram 无法命中 → 回退 `LIKE` 并返回 `mode:'lik
 | GET | /api/auth/session | 当前登录态 |
 | GET | /api/state | 全局快照（bots/profiles/active/console 版本/运行状态） |
 | GET/POST/PATCH/DELETE | /api/bots[/:id] | bot 增删改查、启停 |
+| GET | /api/bots/:id/diagnostics | 当前机器人收发计数、模型步骤、回合与文本发送结果 |
 | POST/GET/DELETE | /api/bots/:id/inbound-probe | 开启、读取或清除 QQ 入站事件采样 |
 | GET/POST/PATCH/DELETE | /api/profiles[/:id] | 配置档；`POST /api/profiles/:id/activate` |
 | GET/PUT/DELETE | /api/bindings[/:id] | 作用域绑定 |
@@ -237,6 +238,8 @@ query 长度 < 3 时 trigram 无法命中 → 回退 `LIKE` 并返回 `mode:'lik
 `sample.sameContentAsUpstream` 表示 SDK 正文是否和上游正文完全一致。
 正文只返回长度、条目编号和附件行计数。附件只返回数量和类型。字段为 `null` 表示缺少对应数据，
 数组的 `count` 为实际长度，`items` 按深度和总条数截断。
+
+匹配的 QQ 回合结束后，`sample.turnRef` 给出本次运行内的 session 和 turn。用这两个数字在同一 Bot 的 `GET /api/bots/:id/diagnostics` 中查找 context.turns 和 context.steps。回合结束时可能还在发消息，等待 delivery.finishedAt 后再核对各片段回执。没有关联值时无法确认这条采样对应哪次模型调用。详见[收发诊断](TRANSPORT-CONTRACT.md#只读诊断)。
 
 每次只采样一条通过 Bot 访问策略的匹配事件。采样结果留在内存五分钟，可用 `DELETE` 提前清除。
 

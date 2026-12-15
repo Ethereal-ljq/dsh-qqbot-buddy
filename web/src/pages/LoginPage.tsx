@@ -70,7 +70,7 @@ export function LoginPage() {
   return (
     <div className="login">
       <section className="login-left">
-        <div className="login-grid" aria-hidden="true" />
+        <div className="login-scene" aria-hidden="true" />
         <div className="login-left-inner">
           <div className="login-brand">
             <span className="login-mark"><Mark size={26} /></span>
@@ -81,28 +81,21 @@ export function LoginPage() {
           </div>
 
           <p className="login-claim">
-            一个机器人一份记忆。<br />
-            配置档只切换策略，不切换数据。
+            一个机器人，一份记忆。
+            <span>切换配置档时，记忆和数据仍属于原来的机器人。</span>
           </p>
 
-          <div className="boot-log mono" aria-label="控制台启动信息">
-            <p className="boot-line"><span className="boot-key">控制台</span><span className="boot-val">{origin}</span></p>
-            <p className="boot-line"><span className="boot-key">鉴权</span><span className="boot-val">会话 cookie · CSRF 头</span></p>
-            <p className="boot-line"><span className="boot-key">数据</span><span className="boot-val">SQLite · FTS5 trigram</span></p>
-            <p className="boot-line">
-              <span className="boot-key">服务</span>
-              <span className="boot-val">
-                <StatusDot tone={reachable === 'ok' ? 'ok' : reachable === 'fail' ? 'danger' : 'warn'} pulse={reachable === 'ok'} />
-                {reachable === 'ok'
-                  ? '可达 · v' + (health?.version || 'unknown')
-                  : reachable === 'fail'
-                    ? '不可达（插件进程未启动？）'
-                    : '探测中…'}
-              </span>
-            </p>
+          <div className="login-status" role="status">
+            <span className="mono">{origin}</span>
+            <span className="boot-val">
+              <StatusDot tone={reachable === 'ok' ? 'ok' : reachable === 'fail' ? 'danger' : 'warn'} pulse={reachable === 'ok'} />
+              {reachable === 'ok'
+                ? '可达 · v' + (health?.version || 'unknown')
+                : reachable === 'fail'
+                  ? '不可达（插件进程未启动？）'
+                  : '探测中…'}
+            </span>
           </div>
-
-          <p className="login-left-foot mono">self-hosted · 127.0.0.1 · no cloud</p>
         </div>
       </section>
 
@@ -112,8 +105,8 @@ export function LoginPage() {
             <p className="login-kicker mono">ACCESS</p>
             <h1 className="login-title">登录控制台</h1>
             <p className="login-desc">
-              输入控制台 token 建立会话。token 在插件首次启动时生成，保存在数据目录的
-              <code className="inline-code">console-token.txt</code>（默认位置在下方）。
+              请输入插件首次启动时生成的 token，可在数据目录的
+              <code className="inline-code">console-token.txt</code> 中找到。
             </p>
           </header>
 
@@ -135,7 +128,7 @@ export function LoginPage() {
                 value={token}
                 autoComplete="current-password"
                 autoFocus
-                placeholder="粘贴 console-token.txt 中的 token"
+                placeholder="粘贴控制台 token"
                 onChange={(event) => setToken(event.target.value)}
               />
               <button
@@ -157,7 +150,7 @@ export function LoginPage() {
 
           <footer className="login-foot">
             <p>连续失败 5 次会限速 5 分钟；会话有效期 7 天。</p>
-            <p className="mono login-foot-path">默认位置：~/.dsh-qqbot/v2/console-token.txt（可用 dataDir 覆盖）</p>
+            <p className="mono login-foot-path">默认位置：~/.dsh-qqbot/v2/console-token.txt</p>
           </footer>
         </div>
       </section>

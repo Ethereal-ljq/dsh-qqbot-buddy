@@ -63,6 +63,17 @@ export function summarizeEvent(event: unknown): string {
   if (typeof event !== 'object') return String(event);
   const data = event as Record<string, unknown>;
   const parts: string[] = [];
+  if (data.connection && typeof data.connection === 'object') {
+    const connection = data.connection as Record<string, unknown>;
+    const labels: Record<string, string> = {
+      connected: 'QQ 已连接', disconnected: 'QQ 已断开', connecting: '正在连接 QQ',
+      reconnecting: '正在重连', resuming: '正在恢复会话', idle: '连接已停止',
+    };
+    parts.push(labels[String(connection.state)] || 'QQ 状态未知');
+    if (connection.state === 'reconnecting' || connection.state === 'disconnected') {
+      if (typeof connection.lastCloseCode === 'number') parts.push('断开代码 ' + connection.lastCloseCode);
+    }
+  }
   for (const key of ['botId', 'peer', 'status', 'level', 'kind', 'name', 'message', 'detail']) {
     const value = data[key];
     if (value !== undefined && value !== null && value !== '') parts.push(key + '=' + String(value));

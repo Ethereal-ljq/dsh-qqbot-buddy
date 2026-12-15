@@ -30,6 +30,7 @@ import { Tabs } from '../components/Tabs';
 import { fmtBytes, prettyJson } from '../lib/format';
 import { getPath, pathsToPatch } from '../lib/objects';
 import { currentQuery, navigate } from '../router';
+import { useDraftGuard, useDrawerDraft } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
@@ -90,7 +91,7 @@ function audioDataUrl(result: TtsTestResult): string {
 }
 
 export function ModelsPage() {
-  const { botId, bots, profiles, activeProfile, notify, reloadState } = useApp();
+  const { bot, botId, bots, profiles, activeProfile, notify, reloadState } = useApp();
 
   // 元数据：插槽（tab）、schema（表单）、宿主 LLM 目录、TTS kinds / providers。
   const slots = useApi((signal) => api.modelSlots(signal), []);
@@ -176,6 +177,7 @@ export function ModelsPage() {
   }, [schema.data]);
 
   const totalDirtyCount = Object.keys(dirty).length;
+  useDraftGuard(totalDirtyCount > 0, '「' + bot?.name + '」的模型设置「' + selected?.name + '」');
 
   const dirtyKeysFor = (section: string): string[] => {
     if (section === MORE_TAB) return [];
@@ -461,7 +463,7 @@ export function ModelsPage() {
         values={selected?.data ?? {}}
         dirty={dirty}
         scopes={['profile']}
-        showScope={false}
+        showScope={false} showProfileSource
         optionsRevision={optionsRevision}
         onChange={(key, value) => setDirty((prev) => ({ ...prev, [key]: value }))}
       />
@@ -1058,6 +1060,8 @@ export function ModelsPage() {
     </div></section>
   ) : null;
 
+  const closeEditor = useDrawerDraft(drawer !== null, draft, '全局 TTS 供应商', () => setDrawer(null));
+
   if (bots.length === 0) {
     return (
       <div className="page">
@@ -1110,8 +1114,8 @@ export function ModelsPage() {
         description="LLM / 视觉 / 语音的统一入口：TTS 供应商为全局配置，其余按配置档生效。"
         meta={(
           <span className="cell-inline">
-            <Badge tone="info" mono>{botId}</Badge>
-            {selected && activeProfile?.id === selected.id ? <Badge tone="ok">当前生效</Badge> : null}
+            <Badge tone="info">{bot?.name || botId}</Badge>
+            {selected && activeProfile?.id === selected.id ? <Badge tone="ok">默认配置档</Badge> : null}
             {totalDirtyCount > 0 ? <Badge tone="warn">{totalDirtyCount} 项未保存</Badge> : null}
           </span>
         )}
@@ -1177,10 +1181,10 @@ export function ModelsPage() {
         title={(drawer?.mode === 'edit' ? '编辑' : '新增') + (drawer ? groupLabelOf(drawer.groupId) : 'TTS') + '供应商'}
         subtitle={draft ? groupLabelOf(drawer?.groupId ?? 'default') + ' · ' + (kindById.get(draft.kind)?.label ?? '') : undefined}
         width={560}
-        onClose={() => { if (!savingProvider) setDrawer(null); }}
+        onClose={() => { if (!savingProvider) closeEditor(); }}
         footer={(
           <>
-            <button type="button" className="btn btn-ghost" onClick={() => setDrawer(null)} disabled={savingProvider}>取消</button>
+            <button type="button" className="btn btn-ghost" onClick={closeEditor} disabled={savingProvider}>取消</button>
             <button type="button" className="btn btn-primary" onClick={() => void saveProvider()} disabled={savingProvider}>
               {savingProvider ? '保存中…' : '保存供应商'}
             </button>

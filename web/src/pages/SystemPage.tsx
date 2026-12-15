@@ -30,6 +30,7 @@ import { Tabs } from '../components/Tabs';
 import { fmtBytes, fmtDuration, fmtNumber, fmtTimeSmart } from '../lib/format';
 import { pathsToPatch } from '../lib/objects';
 import { currentQuery, navigate } from '../router';
+import { useDraftGuard } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
@@ -147,6 +148,7 @@ export function SystemPage() {
   const payload: SystemSettingsPayload | null = settings.data;
   const systemInfo: SystemInfo | null = info.data;
   const dirtyCount = Object.keys(dirty).length;
+  useDraftGuard(dirtyCount > 0, '全局系统设置');
 
   const itemsBySection = useMemo(() => {
     const map = new Map<string, SchemaItem[]>();
@@ -574,7 +576,7 @@ export function SystemPage() {
     <div className="page">
       <PageHeader
         title="系统设置"
-        description={<span>整机级设置：工作区、访问控制、控制台与数据维护。保存后按每项标注的方式生效（即时 / 重启机器人 / 重启 dsh）。</span>}
+        description={<span>影响所有机器人。这里管理工作区、访问控制、控制台与数据维护。保存后按每项标注的方式生效（即时 / 重启机器人 / 重启 dsh）。</span>}
         meta={systemInfo ? (
           <span className="cell-inline sys-meta">
             <Badge tone="info">v{systemInfo.version}</Badge>

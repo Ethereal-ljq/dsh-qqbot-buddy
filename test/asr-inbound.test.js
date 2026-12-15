@@ -13,6 +13,20 @@ import { spawnSync } from 'node:child_process';
 
 import { encodeWav } from '../lib/core/tts/audio.js';
 import { createVoiceTranscriber } from '../lib/qq/voice-asr.js';
+import { assembleAgentBody, extractRecallText } from '../lib/qq/inbound.js';
+
+test('混合语音按原附件顺序保留 QQ 转写和本地 ASR，召回不带 URL', () => {
+  const message = { attachments: [
+    { content_type: 'voice', asr_refer_text: '第一条' },
+    { content_type: 'audio/silk', url: 'second.silk' },
+    { content_type: 'voice', url: 'third.silk' },
+  ] };
+  const state = { processedAttachments: [{ type: 'voice', attachmentIndex: 1, voiceText: '第二条' }] };
+  assert.equal(extractRecallText(message, state), '第一条 第二条');
+  const text = assembleAgentBody({ message, state, scope: 'c2c' });
+  assert.match(text, /第一条.*第二条.*third\.silk/s);
+  assert.doesNotMatch(text, /second\.silk/);
+});
 
 const QUIET = { debug() {}, info() {}, warn() {}, error() {} };
 const WAV = encodeWav(Buffer.alloc(3200));

@@ -2,7 +2,23 @@
  * components/Status —— 状态点、徽标与来源标签。
  */
 
+import type { BotRuntime } from '../api/types';
+
 export type Tone = 'ok' | 'warn' | 'danger' | 'idle' | 'info';
+
+export function qqTone(bot?: BotRuntime): { tone: Tone; label: string } {
+  switch (bot?.connection?.state) {
+    case 'connected': return { tone: 'ok', label: 'QQ 在线' };
+    case 'connecting': return { tone: 'info', label: '连接中' };
+    case 'resuming': return { tone: 'warn', label: '续连中' };
+    case 'reconnecting': return { tone: 'warn', label: '重连中' };
+    case 'disconnected': return { tone: 'danger', label: 'QQ 已断开' };
+    default: {
+      const result = runtimeTone(bot?.status);
+      return result.tone === 'ok' ? { tone: 'idle', label: 'QQ 状态未知' } : result;
+    }
+  }
+}
 
 export function StatusDot({ tone = 'idle', pulse = false }: { tone?: Tone; pulse?: boolean }) {
   return <span className={'dot ' + tone + (pulse ? ' pulse' : '')} aria-hidden="true" />;

@@ -1,64 +1,37 @@
-# 界面预览
+# 控制台界面预览
 
-dsh-qqbot-buddy 控制台截图（1.0.0-rc.1 实拍：真实 dsh 实例 + 演示数据）。
-README 里不内嵌图片（npm 上的说明保持纯文本），完整截图集中放在这里。
+以下六张截图取自 2026-12-15 的 Buddy 1.1.0 开发工作区。截图摄于切版前，页脚显示当时的清单版本 1.0.0-rc.2。使用临时 SQLite 和本机控制台，三个演示机器人均已禁用，未接入 QQ 或启动调度。桌面视图为 1440 × 900，手机视图为 390 × 844。
 
-## 总览
+## 暮色山谷总览
 
-机器人运行状态、工具档位、配置规模、SSE 事件流与最近事件。
+顶栏指示控制台连接，横幅单独统计 QQ 在线和需要处理的机器人。点机器人右侧的「配置」可继续查看。
 
-![控制台总览](images/console-overview.png)
+![浅色总览与三台已禁用的机器人](images/rc-overview.png)
 
 ## 配置档
 
-15 个设置分节收敛成 5 个组 tab（对话与人设 / 模型与语音 / 能力与权限 / 记忆与数据 / 群日报），
-组内按分节堆叠；作用域绑定在「机器人 → 详情」里做。
+先核对机器人和左侧配置档，再查看右侧的字段来源与保存状态。
 
-![配置档编辑](images/console-profiles-groups.png)
+![配置档列表与编辑区](images/rc-profiles.png)
 
-## 提示词预览
+## 定时任务
 
-按真实顺序看每一段来源、范围与字符数，可复制单个片段或全文。
+每份配置档单独展示计划时间、群范围、消息门槛与投递方式。即使计划启用，机器人停用时也不会触发日报。
 
-![提示词预览](images/console-prompt-preview.png)
+![桌面定时任务与群日报计划](images/rc-tasks.png)
 
-## 工具与技能
+![深色手机视图中的群日报计划](images/rc-tasks-mobile.png)
 
-宿主发现清单、档位（常驻 / 按需）、装配状态（每轮发送 / 待唤醒 / 不可用）与白名单；支持刷新发现、清理失效条目、按能力组查看。
+## 知识库与记忆
 
-![工具与技能](images/console-tools.png)
+![知识库检索和文档列表](images/rc-knowledge.png)
 
-## 模型中心
+![深色记忆页的提炼与向量状态](images/rc-memory.png)
 
-LLM / 视觉 / 语音（TTS）/ 语音识别（ASR）/ 更多类型插槽；TTS 供应商按默认 / 克隆 / 文字设计分开配置，可试听。
+## 历史界面参考
 
-![模型中心](images/console-models.png)
+下列截图来自早期版本，仅用于定位功能。当前导航从「定时任务」进入卡片模板，从「日志与诊断」进入变更审计。
 
-## 群日报模板
-
-左列模板清单（内置 + 自定义），右侧用示例数据真实渲染卡片；可切氛围、放大预览、一键应用与安装模板。
-下图用的是随包自带的最简示例模板 `minimal`。
-
-![群日报模板](images/console-reports-templates.png)
-
-深色主题下的同一页面：
-
-![群日报模板 · 深色](images/console-reports-dark.png)
-
-## 记忆与知识库
-
-![记忆](images/console-memory.png)
-
-![知识库](images/console-knowledge.png)
-
-## 深色主题
-
-自动 / 浅色 / 深色三态，登录页与全部页面同步。
-
-![深色主题](images/console-theme-dark.png)
-
-## 与 dsh Web 的互相跳转
-
-dsh Web 会话头部「…」菜单里的「QQBot 大屏」入口：
-
-![dsh Web 会话菜单入口](images/dshweb-session-menu-qqbot.png)
+- [提示词预览](images/console-prompt-preview.png) · [工具与技能](images/console-tools.png) · [模型中心](images/console-models.png) · [语音设置](images/console-models-voice.png)
+- [日报模板](images/console-reports-templates.png) · [深色模板](images/console-reports-dark.png) · [DSH Web 会话菜单](images/dshweb-session-menu-qqbot.png)
+- [群友库](images/console-members.png) · [人格卡](images/console-personas.png) · [表情包](images/console-stickers.png)

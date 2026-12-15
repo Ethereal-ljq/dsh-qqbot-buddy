@@ -331,3 +331,16 @@ test('qqbot_describe_image：只允许 QQ 媒体域名的 https URL（SSRF 防�
   await assert.rejects(() => def.execute({ image: 'https://evil.example.com/a.png' }, {}), /不允许下载该域名/);
   await assert.rejects(() => def.execute({ image: 'http://multimedia.nt.qq.com.cn/a.png' }, {}), /只允许 https/);
 });
+
+test('qqbot_send_card 遇到送达未知时提醒模型不要重发，不回显底层错误', async () => {
+  const [tool] = createSendCardTools({
+    sender: { async sendCard() { return { ok: false, deliveryUnknown: true, error: 'private-id' }; } },
+    manager: makeManager({ scope: 'group', targetId: 'G1', msgId: 'm1' }),
+    logger: silentLogger,
+  });
+  await assert.rejects(tool.execute({ title: '标题', description: '摘要', url: 'https://example.com' }, { agent: {} }), err => {
+    assert.match(err.message, /请勿重发/);
+    assert.doesNotMatch(err.message, /private-id/);
+    return true;
+  });
+});

@@ -11,11 +11,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { routes } from '../lib/console/api/state.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const clientSource = fs.readFileSync(path.join(ROOT, 'lib', 'client.js'), 'utf8');
 const indexSource = fs.readFileSync(path.join(ROOT, 'lib', 'index.js'), 'utf8');
+
+test('宿主入口只提供公开地址，不返回鉴权参数或原始错误', () => {
+  const state = deps => routes[0].handler({ deps, console: {} }).dshWeb;
+  const info = { url: 'http://localhost:8000/?token=fixture#fixture', error: 'fixture', ready: true };
+  for (const deps of [{ dshWeb: info }, { resolveDshWeb: () => info }]) {
+    const result = state(deps);
+    assert.equal(result.url, 'http://localhost:8000/');
+    assert.doesNotMatch(JSON.stringify(result), /fixture/);
+  }
+});
 
 test('package.json：暴露客户端半 exports["./client"] 且声明 dsh.client(web)', () => {
   assert.equal(pkg.exports['./client'], './lib/client.js');

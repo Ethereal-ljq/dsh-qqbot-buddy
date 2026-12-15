@@ -135,6 +135,30 @@ test('asr：上游错误体转可读消息', async () => {
 });
 
 
+test('asr：缺失账号凭据或 API Key 在本地拒绝，不泄露路径或误报 TTS', async t => {
+  const h = setup();
+  t.after(h.cleanup);
+  const cases = [
+    ['deepseek-asr', { authMode: 'account', credentialPath: path.join(h.dir, 'missing.yaml') }],
+    ['deepseek-asr', { authMode: 'apikey' }],
+    ['mimo-asr', {}],
+  ];
+  let requests = 0;
+  await withFetch(async () => { requests++; throw new Error('unexpected fetch'); }, async () => {
+    for (const [kind, config] of cases) {
+      const provider = h.engine.saveProvider({ name: kind, kind, config });
+      await assert.rejects(h.engine.transcribe({ providerId: provider.id, bytes: WAV }), err => {
+        assert.equal(err.code, 'ASR_CONFIG');
+        assert.match(err.message, /登录|API Key/);
+        assert.doesNotMatch(err.message, /TTS|missing\.yaml/);
+        assert.ok(!err.message.includes(h.dir));
+        return true;
+      });
+    }
+  });
+  assert.equal(requests, 0);
+});
+
 test('asr：DeepSeek 账号登录鉴权（x-dsh-auth-token）+ 凭证文件解析', async () => {
   const h = setup();
   const wavPath = path.join(h.dir, 'voice.wav');

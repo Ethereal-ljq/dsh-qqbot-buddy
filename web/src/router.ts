@@ -26,7 +26,7 @@ export const ROUTES: RouteDef[] = [
   { path: '/profiles', label: '配置档', group: '配置', scope: 'bot' },
   { path: '/models', label: '模型', group: '配置', scope: 'bot' },
   { path: '/tools', label: '工具与技能', group: '配置', scope: 'bot' },
-  { path: '/reports', label: '群日报', group: '配置', scope: 'bot' },
+  { path: '/tasks', label: '定时任务', group: '自动化', scope: 'bot' },
   { path: '/knowledge', label: '知识库', group: '数据', scope: 'bot' },
   { path: '/memory', label: '记忆', group: '数据', scope: 'bot' },
   { path: '/members', label: '群友库', group: '数据', scope: 'bot' },
@@ -58,6 +58,7 @@ export const NAV_GROUPS: NavGroup[] = (() => {
 const ROUTE_BY_PATH = new Map(ROUTES.map((route) => [route.path, route]));
 
 export function routeOf(path: string): RouteDef | undefined {
+  if (path === '/reports') return { path: '/tasks', label: '群日报', group: '自动化', scope: 'bot' };
   return ROUTE_BY_PATH.get(path);
 }
 
@@ -77,19 +78,55 @@ function readPath(): string {
   return path === '/' ? DEFAULT_ROUTE : path;
 }
 
+// React 可能在 hashchange 到达前重新读取快照。只发布通过离页检查的地址。
+let acceptedPath = readPath();
 const listeners = new Set<() => void>();
+
+// 只登记可读的作用域名称，不保存草稿内容。页面与嵌套编辑器可以同时有修改。
+const drafts = new Map<symbol, string>();
+
+export function confirmDiscard(action: string, retainedLabel?: string) {
+  const leaving = [...drafts.values()].filter(label => label !== retainedLabel);
+  if (!leaving.length) return true;
+  return window.confirm(leaving.join('、') + '有未保存的修改。放弃修改并' + action + '？');
+}
+
+function guardUnload(event: BeforeUnloadEvent) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+
+export function registerDraft(label: string) {
+  const key = Symbol();
+  drafts.set(key, label);
+  window.addEventListener('beforeunload', guardUnload);
+  return () => {
+    drafts.delete(key);
+    if (!drafts.size) window.removeEventListener('beforeunload', guardUnload);
+  };
+}
+
+function onHashChange(event: HashChangeEvent) {
+  if (event.newURL !== window.location.href) return;
+  if (!confirmDiscard('离开当前页面')) {
+    event.stopImmediatePropagation();
+    window.history.replaceState(window.history.state, '', event.oldURL);
+    return;
+  }
+  notify();
+}
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  const onHashChange = () => listener();
-  window.addEventListener('hashchange', onHashChange);
+  window.addEventListener('hashchange', onHashChange, true);
   return () => {
     listeners.delete(listener);
-    window.removeEventListener('hashchange', onHashChange);
+    if (!listeners.size) window.removeEventListener('hashchange', onHashChange, true);
   };
 }
 
 function notify(): void {
+  acceptedPath = readPath();
   for (const listener of listeners) listener();
 }
 
@@ -120,5 +157,5 @@ export function navigate(path: string, options: { replace?: boolean } = {}): voi
 
 /** 订阅 hash 变化；SSR/首帧无 hash 时返回默认路由。 */
 export function useRoutePath(): string {
-  return useSyncExternalStore(subscribe, currentPath, () => DEFAULT_ROUTE);
+  return useSyncExternalStore(subscribe, () => acceptedPath, () => DEFAULT_ROUTE);
 }

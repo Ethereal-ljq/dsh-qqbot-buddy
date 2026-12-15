@@ -20,6 +20,7 @@ import { Badge } from '../components/Status';
 import { actionFeedback } from '../lib/actions';
 import { fmtBytes, fmtNumber, fmtTimeSmart, searchModeLabel, searchModeTone, truncate } from '../lib/format';
 import { navigate } from '../router';
+import { useDrawerDraft } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
@@ -382,6 +383,9 @@ export function KnowledgePage() {
     },
   ];
 
+  const closeEditor = useDrawerDraft(ingestOpen, form, '「' + (bot?.name || botId) + '」的入库文档', () => setIngestOpen(false));
+  const closeEditDrawer = useDrawerDraft(editTarget !== null, editForm, '「' + (bot?.name || botId) + '」的文档', () => setEditTarget(null));
+
   if (bots.length === 0) {
     return (
       <div className="page">
@@ -579,15 +583,16 @@ export function KnowledgePage() {
       </section>
 
       <Drawer
+        targetBot={{ id: botId, name: bot?.name }}
         open={ingestOpen}
         title={ingestMode === 'url' ? '从 URL 入库' : '入库文档'}
         subtitle={ingestMode === 'url'
           ? '抓取网页并抽取正文；同 URL 重复抓取按 hash 幂等'
           : '同一 source 重入会替换旧文档；内容 hash 相同则视为无变化。'}
-        onClose={() => { if (!ingesting) setIngestOpen(false); }}
+        onClose={() => { if (!ingesting) closeEditor(); }}
         footer={(
           <>
-            <button type="button" className="btn btn-ghost" disabled={ingesting} onClick={() => setIngestOpen(false)}>取消</button>
+            <button type="button" className="btn btn-ghost" disabled={ingesting} onClick={closeEditor}>取消</button>
             <button type="button" className="btn btn-primary" disabled={ingesting} onClick={() => void submitIngest()}>
               {ingesting ? (ingestMode === 'url' ? '抓取中…' : '入库中…') : (ingestMode === 'url' ? '抓取并入库' : '入库')}
             </button>
@@ -682,13 +687,14 @@ export function KnowledgePage() {
       </Drawer>
 
       <Drawer
+        targetBot={{ id: botId, name: bot?.name }}
         open={editTarget !== null}
         title={'编辑文档 #' + (editTarget?.id ?? '')}
         subtitle="同一 source 原地更新：docId 不变，分块与 FTS 索引按新内容重建。"
-        onClose={() => { if (!savingEdit) setEditTarget(null); }}
+        onClose={() => { if (!savingEdit) closeEditDrawer(); }}
         footer={(
           <>
-            <button type="button" className="btn btn-ghost" disabled={savingEdit} onClick={() => setEditTarget(null)}>取消</button>
+            <button type="button" className="btn btn-ghost" disabled={savingEdit} onClick={closeEditDrawer}>取消</button>
             <button type="button" className="btn btn-primary" disabled={savingEdit} onClick={() => void submitEdit()}>
               {savingEdit ? '保存中…' : '保存修改'}
             </button>

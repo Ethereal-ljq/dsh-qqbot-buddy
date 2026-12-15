@@ -192,6 +192,7 @@ test('失效条目：策略里指向已不存在的工具/分组才报（别名 
     'tiers:ghost',
   ]);
   assert.deepEqual(stalePolicyEntries({ allow: [], deny: [], tiers: {} }, discovered), []);
+  assert.deepEqual(stalePolicyEntries({ allow: ['document_convert', 'session_send_message'], deny: ['change_host'] }, []), []);
 });
 
 test('清理失效工具：只删「当前环境不存在」的条目，tiers 用 null 覆盖', () => {

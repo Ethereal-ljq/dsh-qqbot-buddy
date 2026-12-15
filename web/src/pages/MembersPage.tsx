@@ -19,6 +19,7 @@ import { PageHeader } from '../components/PageHeader';
 import { Badge } from '../components/Status';
 import { fmtTimeSmart, prettyJson } from '../lib/format';
 import { navigate } from '../router';
+import { useDrawerDraft } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
@@ -194,6 +195,8 @@ export function MembersPage() {
     },
   ];
 
+  const closeEditor = useDrawerDraft(drawer !== null, form, '「' + (bot?.name || botId) + '」的群友资料', () => setDrawer(null));
+
   if (bots.length === 0) {
     return (
       <div className="page">
@@ -316,13 +319,14 @@ export function MembersPage() {
       </section>
 
       <Drawer
+        targetBot={{ id: botId, name: bot?.name }}
         open={drawer !== null}
         title={drawer?.mode === 'edit' ? '编辑群友' : '登记群友'}
         subtitle={drawer?.mode === 'edit' ? drawer.member?.openid : 'openid 是唯一键；再次登记相同 openid 会合并资料'}
-        onClose={() => { if (!saving) setDrawer(null); }}
+        onClose={() => { if (!saving) closeEditor(); }}
         footer={(
           <>
-            <button type="button" className="btn btn-ghost" disabled={saving} onClick={() => setDrawer(null)}>取消</button>
+            <button type="button" className="btn btn-ghost" disabled={saving} onClick={closeEditor}>取消</button>
             <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void save()}>
               {saving ? '保存中…' : '保存'}
             </button>
@@ -380,6 +384,7 @@ export function MembersPage() {
       </Drawer>
 
       <Drawer
+        targetBot={{ id: botId, name: bot?.name }}
         open={relationPromptOpen}
         title="群友关系增量评估提示词"
         subtitle="每日按互动调整群友关系档位（-2..2）时发给旁路 LLM 的真实提示词与防刷分规则。"

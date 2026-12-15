@@ -372,3 +372,17 @@ test('同一 turn 的多条气泡共用同一个 replyTarget（不抢占下一�
   assert.deepEqual(seen.map((item) => item.text), ['第一段', '第二段']);
   assert.deepEqual(seen.map((item) => item.msgId), ['m-first', 'm-first'], '本轮气泡不应改用下一轮的 msg_id');
 });
+
+test('未装配统一发送器时，旧 SDK 回包结果未知也不再转主动', async () => {
+  const record = { replyTarget: { scope: 'group', targetId: 'g1', msgId: 'm1' } };
+  const attempts = [];
+  const handler = createOutboundHandler({
+    logger: { warn() {}, error() {} },
+    manager: { findBySessionId: () => record },
+    getBot: () => ({ async sendMarkdown(target) { attempts.push(target.msgId); throw new Error('timeout'); } }),
+  });
+  handler({ id: 's1' }, assistant('hi'));
+  handler({ id: 's1' }, turnEnd());
+  await tick();
+  assert.deepEqual(attempts, ['m1']);
+});

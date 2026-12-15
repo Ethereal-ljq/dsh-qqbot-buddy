@@ -28,12 +28,13 @@ import { Tabs } from '../components/Tabs';
 import { fmtTimeSmart, prettyJson } from '../lib/format';
 import { pathsToPatch } from '../lib/objects';
 import { currentQuery, navigate } from '../router';
+import { confirmDiscard, useDraftGuard, useDrawerDraft } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
 export function ProfilesPage() {
   const {
-    botId, bots, profiles, activeProfile, reloadState, notify,
+    bot, botId, bots, profiles, activeProfile, reloadState, notify,
   } = useApp();
   const schema = useApi((signal) => api.schema(signal), []);
   const schemaReady = (schema.data?.items.length ?? 0) > 0;
@@ -95,6 +96,18 @@ export function ProfilesPage() {
     || isDefault !== selected?.isDefault
     || (!schemaReady && rawText !== prettyJson(selected?.data ?? {}))
   );
+
+  const profileLabel = '「' + bot?.name + '」的配置档「' + selected?.name + '」';
+  useDraftGuard(hasChanges, profileLabel);
+  const cancelCreate = useDrawerDraft(createOpen, { newName }, '新建配置档', () => {
+    setNewName('');
+    setCreateError(null);
+    setCreateOpen(false);
+  });
+  const changeMode = (id: string) => {
+    if (viewMode === 'defaults' && id !== viewMode && !confirmDiscard('返回机器人配置档', profileLabel)) return;
+    setViewMode(id as 'profiles' | 'defaults');
+  };
 
   /** 只保留包含 profile 级设置项的分区（按 schema order 排序）。 */
   const profileSections = useMemo<SchemaSection[]>(() => {
@@ -313,7 +326,7 @@ export function ProfilesPage() {
       setCreateOpen(false);
       setNewName('');
       await reloadState();
-      setSelectedId(created.id);
+      switchProfile(created.id);
     } catch (err) {
       setCreateError(toApiError(err).message);
     } finally {
@@ -335,7 +348,7 @@ export function ProfilesPage() {
           meta={<Badge tone="info">全局种子模板</Badge>}
         />
         <div className="sys-tabs">
-          <Tabs items={modeTabs} value={viewMode} onChange={(id) => setViewMode(id as 'profiles' | 'defaults')} />
+          <Tabs items={modeTabs} value={viewMode} onChange={changeMode} />
         </div>
         <DefaultsEditor />
       </div>
@@ -347,7 +360,7 @@ export function ProfilesPage() {
       <div className="page">
         <PageHeader title="配置档" description="配置档需要挂在机器人下；先创建机器人，或先配置全局新建默认模板。" />
         <div className="sys-tabs">
-          <Tabs items={modeTabs} value={viewMode} onChange={(id) => setViewMode(id as 'profiles' | 'defaults')} />
+          <Tabs items={modeTabs} value={viewMode} onChange={changeMode} />
         </div>
         <section className="panel">
           <div className="panel-pad">
@@ -367,7 +380,7 @@ export function ProfilesPage() {
       <div className="page">
         <PageHeader title="配置档" description="先选择机器人，再编辑它的配置档；也可以切换到「新建默认模板」维护全局种子。" />
         <div className="sys-tabs">
-          <Tabs items={modeTabs} value={viewMode} onChange={(id) => setViewMode(id as 'profiles' | 'defaults')} />
+          <Tabs items={modeTabs} value={viewMode} onChange={changeMode} />
         </div>
         <section className="panel">
           <div className="panel-pad">
@@ -389,7 +402,7 @@ export function ProfilesPage() {
         description="配置档只装配置内容（人设、模型、回复、工具、记忆、命令与权限…）。哪个群用哪份配置，在「机器人 → 详情 → 配置档绑定」里设置。"
         meta={(
           <span className="cell-inline">
-            <Badge tone="info" mono>{botId}</Badge>
+            <Badge tone="info">{bot?.name || botId}</Badge>
             <span className="muted">默认：{activeProfile?.name || '—'}</span>
           </span>
         )}
@@ -397,7 +410,7 @@ export function ProfilesPage() {
       />
 
       <div className="sys-tabs">
-        <Tabs items={modeTabs} value={viewMode} onChange={(id) => setViewMode(id as 'profiles' | 'defaults')} />
+        <Tabs items={modeTabs} value={viewMode} onChange={changeMode} />
       </div>
 
       <div className="master-detail">
@@ -434,6 +447,7 @@ export function ProfilesPage() {
               <header className="panel-head">
                 <div>
                   <h2 className="panel-title">编辑配置档</h2>
+                  <p className="panel-desc">保存到「{bot?.name || botId}」的「{selected.name}」。绑定到此档的会话共用这些设置。</p>
                   <p className="panel-desc">
                     <CopyButton text={selected.id} label="复制 ID" />
                   </p>
@@ -524,6 +538,8 @@ export function ProfilesPage() {
                   />
                 ) : activeGroup ? (
                   <>
+                    {activeGroup.id === 'daily' && <button className="link-btn" type="button" disabled={hasChanges}
+                      onClick={() => navigate('/tasks')}>查看定时任务与匹配群数</button>}
                     {activeGroup.desc ? <p className="editor-group-desc">{activeGroup.desc}</p> : null}
                     {schema.loading ? (
                       <p className="muted">正在加载设置 schema…</p>
@@ -540,7 +556,7 @@ export function ProfilesPage() {
                             values={selected.data}
                             dirty={dirty}
                             scopes={['profile']}
-                            showScope={false}
+                            showScope={false} showProfileSource
                             onChange={(key, value) => setDirty((prev) => ({ ...prev, [key]: value }))}
                           />
                         </section>
@@ -624,13 +640,14 @@ export function ProfilesPage() {
 
       {/* 新建配置档 */}
       <Drawer
+        targetBot={{ id: botId, name: bot?.name }}
         open={createOpen}
         title="新建配置档"
         subtitle="创建后从空白策略开始；默认配置档不会被自动替换。"
-        onClose={() => { if (!creating) setCreateOpen(false); }}
+        onClose={() => { if (!creating) cancelCreate(); }}
         footer={(
           <>
-            <button type="button" className="btn btn-ghost" disabled={creating} onClick={() => setCreateOpen(false)}>取消</button>
+            <button type="button" className="btn btn-ghost" disabled={creating} onClick={cancelCreate}>取消</button>
             <button type="button" className="btn btn-primary" disabled={creating} onClick={() => void createProfile()}>
               {creating ? '创建中…' : '创建'}
             </button>

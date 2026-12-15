@@ -144,6 +144,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const authRef = useRef<AuthState>(auth);
   const stateTimer = useRef<number | null>(null);
   const botPicked = useRef(false);
+  const stateRequest = useRef(0);
   const botErrorsRef = useRef<Record<string, string>>({});
 
   useEffect(() => { authRef.current = auth; }, [auth]);
@@ -159,16 +160,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [dismissToast]);
 
   const reloadState = useCallback(async () => {
+    const request = ++stateRequest.current;
     setLoadingState(true);
     try {
       const next = await api.state();
+      if (request !== stateRequest.current) return;
       setState(next);
       setStateError(null);
       setServerDown(null);
     } catch (err) {
-      setStateError(toApiError(err));
+      if (request === stateRequest.current) setStateError(toApiError(err));
     } finally {
-      setLoadingState(false);
+      if (request === stateRequest.current) setLoadingState(false);
     }
   }, []);
 
@@ -258,6 +261,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setSse('connecting');
       source = new EventSource('/api/events', { withCredentials: true });
       source.onopen = () => {
+        if (retry > 0) scheduleStateReload();
         retry = 0;
         setSse('live');
       };
@@ -276,7 +280,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       };
       source.onmessage = handle('message');
-      for (const name of ['hello', 'bot/status', 'log', 'job/progress']) {
+      for (const name of ['hello', 'bot/status', 'log', 'job/progress', 'qq/turn']) {
         source.addEventListener(name, handle(name) as EventListener);
       }
       source.addEventListener('qq/inbound-history', (event: MessageEvent<string>) => {
@@ -331,10 +335,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const stored = readStoredBot();
     if (stored && state.bots.some((bot) => bot.id === stored)) {
       setBotIdState(stored);
-    } else if (state.bots[0]) {
-      setBotIdState(state.bots[0].id);
-      try { window.localStorage.setItem(BOT_STORAGE_KEY, state.bots[0].id); } catch { /* 忽略隐私模式失败 */ }
-    }
+    } else setBotIdState('');
   }, [state]);
 
   const setBotId = useCallback((id: string) => {

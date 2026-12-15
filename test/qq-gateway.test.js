@@ -1,17 +1,23 @@
 /**
  * qq-gateway —— v2 传输层工厂接线：生命周期 / 中间件链 / 入站投递 / 出站订阅 / sender。
  *
- * 全部使用假 SDK（不连真 QQ）：
+ * 使用假网关（不连真 QQ），按钮专项复用 SDK 1.1 的上下文和发送序列化：
  *   - FakeQQBot 记录 use()/on()/send()，dispatchMessage 会真的跑一遍中间件洋葱链；
  *   - 中间件工厂是 no-op（SDK 自身行为不在本插件测试范围），但要验明装配顺序与参数；
  *   - 其余 QQ 协议逻辑（gate/命令/入站组装/出站/sender）都是 lib/qq 真实实现。
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
+import { createReplayGuard } from '../lib/qq/replay.js';
+import { createReplyRoutes } from '../lib/core/reply-routes.js';
 import { openDb } from '../lib/core/db.js';
 import { createFlowStore } from '../lib/core/messages/flow.js';
 import { createMessagesStore } from '../lib/core/messages/store.js';
+import { createBotHost } from '../lib/host/agent.js';
 import { createQqTransportFactory } from '../lib/qq/gateway.js';
 import { createHarness } from './console-helpers.js';
 
@@ -121,7 +127,6 @@ function createFakeSdk({ startBehavior = 'ready' } = {}) {
     MemoryHistoryStore,
     factoryCalls,
     errorHandler: makeMiddleware('errorHandler'),
-    messageFilter: makeMiddleware('messageFilter'),
     accessPolicy: makeMiddleware('accessPolicy'),
     historyBuffer: makeMiddleware('historyBuffer'),
     quoteRef: makeMiddleware('quoteRef'),
@@ -210,11 +215,12 @@ function createBotRuntime({ id = 'bot-1', settings = {}, delivered = [] } = {}) 
 
 function createRig({
   settings = {}, appSecret = 'secret-1', appId = 'app-1',
-  sdk = createFakeSdk(), cfg, readyTimeoutMs, memoryCollector, members, flow,
+  sdk = createFakeSdk(), cfg, readyTimeoutMs, memoryCollector, members, flow, db,
 } = {}) {
   const log = createFakeLogger();
   const ctx = createFakeCtx();
   const runtime = createRuntime({ appId, appSecret, cfg });
+  if (db) runtime.db = db;
   if (memoryCollector) runtime.memoryCollector = memoryCollector;
   if (members) runtime.members = members;
   if (flow) runtime.flow = flow;
@@ -248,6 +254,8 @@ test('入站诊断 API 经鉴权采样一条已放行的 QQ 消息，只返回�
   h.events.on('log', (entry) => dashboardLogs.push(entry));
   const bot = h.config.createBot({ name: '诊断 Bot' });
   const endpoint = '/api/bots/' + bot.id + '/inbound-probe';
+  const diagnostics = '/api/bots/' + bot.id + '/diagnostics';
+  assert.equal((await h.request('GET', diagnostics)).status, 401);
   const options = { body: { scope: 'group', marker: 'FW3081_TEST' } };
 
   assert.equal((await h.request('GET', endpoint)).status, 401);
@@ -263,9 +271,10 @@ test('入站诊断 API 经鉴权采样一条已放行的 QQ 消息，只返回�
   const image = { content_type: 'image/jpeg', filename: 'private.jpg', url: link };
   const forwarded = '[群聊的聊天记录]\n=== 消息 1 ===\n[附件1] 类型:图片 URL:' + link + '\n=== 消息 2 ===';
   const elements = [{ content: forwarded, msg_nodes: [{ message_type: 102, attachments: [image] }] }];
+  let messageNumber = 0;
   const dispatch = (content, groupOpenid = 'G1', messageType = 103) => {
     const { msg } = protocol.dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
-      id: 'private-id', group_openid: groupOpenid, author: { member_openid: 'private-openid' },
+      id: 'private-id-' + ++messageNumber, group_openid: groupOpenid, author: { member_openid: 'private-openid' },
       content, message_type: messageType, msg_elements: elements,
     }, '1234');
     return transport.bot.dispatchMessage({
@@ -277,6 +286,13 @@ test('入站诊断 API 经鉴权采样一条已放行的 QQ 消息，只返回�
 
   await dispatch('unrelated');
   await dispatch('FW3081_TEST', 'blocked');
+  const summary = await h.request('GET', diagnostics);
+  assert.equal(summary.status, 200);
+  assert.equal(summary.data.counters.received, 2);
+  assert.equal(summary.data.counters.blocked, 1);
+  assert.equal(summary.data.ready, true);
+  assert.doesNotMatch(summary.text, /private|appId|appSecret|openid|lastError/);
+  assert.equal((await h.request('GET', '/api/bots/missing/diagnostics')).status, 404);
   assert.equal((await h.request('GET', endpoint)).data.status, 'armed');
   const content = '<@1234> FW3081_TEST private-text';
   await dispatch(content);
@@ -390,13 +406,9 @@ test('有凭据：start() 装配中间件链 / 事件处理 / 出站订阅，sto
   // 中间件链：SDK 内置 10 个 + 自研命令/频率门控/附件 = 14
   assert.ok(instance.middlewares.length >= 14, '中间件链应装配完整（实际 ' + instance.middlewares.length + '）');
   const names = sdk.factoryCalls.map((item) => item.name);
-  for (const expected of ['errorHandler', 'messageFilter', 'accessPolicy', 'historyBuffer', 'quoteRef', 'mentionGate', 'contentSanitizer', 'rateLimiter', 'concurrencyGuard', 'typingIndicator']) {
+  for (const expected of ['errorHandler', 'accessPolicy', 'historyBuffer', 'quoteRef', 'mentionGate', 'contentSanitizer', 'rateLimiter', 'concurrencyGuard', 'typingIndicator']) {
     assert.ok(names.includes(expected), '缺少 SDK 中间件: ' + expected);
   }
-  // messageFilter 的去重窗口必须是 10 分钟（v0.22 现场结论）
-  const filter = sdk.factoryCalls.find((item) => item.name === 'messageFilter');
-  assert.equal(filter.options.dedup.windowMs, 10 * 60 * 1000);
-
   // quoteRef 必须带 enrichEntry：否则「引用一张卡片追问」时 entry.content 为空，
   // 模型只会看到 [empty message]（见 .work/QQ-PLATFORM-COMPARISON.md §2）。
   const quote = sdk.factoryCalls.find((item) => item.name === 'quoteRef');
@@ -471,8 +483,43 @@ test('互动回调走当前 Bot 的访问策略、管理员门控和互动设置
   instance.emitHandlers('interaction', { bot: instance }, button);
   instance.emitHandlers('interaction', { bot: instance }, clear);
   await flush();
-  assert.deepEqual(delivered, [{ peer: 'c2c:U1', text: '[按钮] 继续' }]);
+  assert.deepEqual(delivered, [{
+    peer: 'c2c:U1', text: '[按钮] 继续', replyTarget: { scope: 'c2c', targetId: 'U1' },
+  }]);
   assert.deepEqual(resets, ['group:G1']);
+});
+
+test('SDK 1.1 按钮重投只入箱一次，多段回复只用一次 event_id', async (t) => {
+  const { QQBot } = await import('@tencent-connect/qqbot-nodejs');
+  const { transport, ctx, delivered, botRuntime } = createRig();
+  await transport.start();
+  t.after(() => transport.stop());
+  const bot = transport.bot;
+  const bodies = [];
+  bot.send = opts => QQBot.prototype.send.call({
+    messageApi: { sendRaw(scope, id, _, body) { bodies.push({ scope, id, body }); return { id: 'receipt' }; } },
+  }, opts);
+  const button = { id: 'click', type: 11, scene: 'group', group_openid: 'G1', group_member_openid: 'M1',
+    data: { resolved: { button_data: '继续', message_id: 'original' } } };
+  const emit = (event, outer) => bot.emitHandlers('interaction',
+    QQBot.prototype.createInteractionContext.call(bot, event, outer), event);
+  emit(button, 'outer');
+  emit(button, 'outer');
+  await tick(20);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].replyTarget.eventId, 'outer');
+  const record = await botRuntime.getOrCreate('group:G1');
+  record.replyTarget = delivered[0].replyTarget;
+  const session = { id: record.sessionId };
+  ctx.emit('session/event', session, { type: 'assistant/message',
+    data: { message: { content: [{ type: 'text', text: '甲[[msg]]乙' }] } } });
+  ctx.emit('session/event', session, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+  await tick(40);
+  assert.deepEqual(bodies, [{ scope: 'group', id: 'G1', body: { msg_type: 0, content: '甲\n\n乙', event_id: 'outer' } }]);
+  emit(button, 'outer');
+  emit({ ...button, id: 'fresh' });
+  await tick(20);
+  assert.deepEqual(delivered.map(d => d.replyTarget.eventId), ['outer', 'INTERACTION_CREATE:fresh']);
 });
 
 test('Bot 启动等待 READY 时收到撤销信号，立即释放连接和出站监听', async () => {
@@ -507,9 +554,8 @@ test('私聊入站：中间件链走完 -> BotRuntime.followup(peer, {text})', a
   assert.equal(delivered[0].peer, 'c2c:U1');
   assert.equal(delivered[0].text, '你好呀');
 
-  // 入站后应把 replyTarget 记在会话记录上，供出站被动回复使用
-  const record = transport.bot && null;
-  void record;
+  assert.equal(delivered[0].replyTarget.msgId, 'm-1');
+  assert.equal(delivered[0].replyTarget.targetId, 'U1');
   await transport.stop();
 });
 
@@ -518,19 +564,19 @@ test('群聊 adaptive 模式：非 @ 消息被缓冲（不投递），@ 后强�
   await transport.start();
   const instance = transport.bot;
 
-  const groupMessage = (extra = {}) => ({
-    message: { kind: 'group', content: '随便聊聊', messageId: 'm-g1', groupOpenid: 'G1', senderId: 'U1', senderName: '阿岚' },
+  const groupMessage = (id, extra = {}) => ({
+    message: { kind: 'group', content: '随便聊聊', messageId: id, groupOpenid: 'G1', senderId: 'U1', senderName: '阿岚' },
     state: {},
     receivedAt: Date.now(),
-    replyTarget: { scope: 'group', targetId: 'G1', msgId: 'm-g1' },
+    replyTarget: { scope: 'group', targetId: 'G1', msgId: id },
     ...extra,
   });
 
-  await instance.dispatchMessage(groupMessage());
+  await instance.dispatchMessage(groupMessage('buffered'));
   await tick(5);
   assert.equal(delivered.length, 0, 'adaptive 模式非 @ 消息应进入攒批而不是立即投递');
 
-  await instance.dispatchMessage(groupMessage({ state: { mention: { wasMentioned: true } } }));
+  await instance.dispatchMessage(groupMessage('mention', { state: { mention: { wasMentioned: true } } }));
   await tick(10);
   assert.equal(delivered.length, 1, '@ 消息应强制触发投递');
   assert.equal(delivered[0].peer, 'group:G1');
@@ -758,6 +804,42 @@ test('出站：被动回复预算 4 次用满后自动走主动（不带 msg_id�
   await transport.stop();
 });
 // ── D. 连接状态准确性：READY / ERROR / 超时 ────────────────
+test('连接快照与 SSE 分开记录续连、心跳及停机，忽略旧实例事件', async t => {
+  const { transport, runtime } = createRig();
+  t.after(() => transport.stop());
+  const events = [];
+  runtime.events = { emit: (name, data) => { if (name === 'bot/status') events.push(data); } };
+  await transport.start();
+  const bot = transport.bot;
+  const read = () => transport.diagnostics().connection;
+  assert.equal(read().state, 'connected');
+  assert.equal(read().pingMs, null);
+  bot.ping = 0;
+  bot.lastHeartbeatAt = Date.now();
+  assert.equal(read().pingMs, 0);
+  bot.emitHandlers('disconnected', { code: 1006, reason: 'private-reason', willReconnect: true });
+  assert.equal(read().state, 'reconnecting');
+  assert.equal(read().pingMs, null);
+  bot.emitHandlers('connection', 'resuming');
+  assert.equal(read().state, 'resuming');
+  bot.emitHandlers('resumed');
+  assert.equal(read().pingMs, null);
+  assert.equal(read().reconnects, 1);
+  assert.equal(read().lastCloseCode, 1006);
+  assert.equal(events.at(-1).connection.state, 'connected');
+  assert.doesNotMatch(JSON.stringify(events), /private-reason/);
+  await transport.stop();
+  assert.equal(read().state, 'idle');
+  await transport.start();
+  const before = events.length;
+  bot.emitHandlers('connection', 'resuming');
+  assert.equal(events.length, before);
+  assert.equal(read().reconnects, 0);
+  transport.bot.emitHandlers('disconnected', { code: 4004, willReconnect: false });
+  assert.equal(read().state, 'disconnected');
+  assert.equal(read().reconnects, 0);
+});
+
 test('start() 等待 READY：连接成功后 ready=true', async () => {
   const { transport } = createRig();
   await transport.start();
@@ -877,4 +959,556 @@ test('transport 暴露 messageSender/mediaSender 给工具层（sendCard / 媒�
   assert.ok(mediaCall, '应调用 SDK sendImage');
   assert.equal(mediaCall.target.msgId, 'm2');
   await transport.stop();
+});
+
+for (const [code, notice, name] of [
+  ['session_archived', /归档/, 'QQ 入站准备后发生归档，只向原消息提示一次'],
+  ['session_model_missing', /选择模型/, 'QQ 会话缺少模型时，只向原消息提示一次'],
+]) {
+  test(name, async t => {
+    const { transport, botRuntime } = createRig({ settings: { reply: { enabled: true } } });
+    await transport.start();
+    t.after(() => transport.stop());
+    let attempts = 0;
+    botRuntime.followup = async () => {
+      attempts++;
+      throw Object.assign(new Error('private-session-id'), { code });
+    };
+    const bot = transport.bot;
+    await bot.dispatchMessage({
+      message: { kind: 'c2c', content: 'hi', messageId: 'notice-1', senderId: 'U1' },
+      state: {}, receivedAt: Date.now(),
+      replyTarget: { scope: 'c2c', targetId: 'U1', msgId: 'notice-1' },
+    });
+    await tick();
+    assert.equal(attempts, 1);
+    assert.equal(bot.calls.length, 1);
+    assert.equal(bot.calls[0].target.msgId, 'notice-1');
+    assert.match(JSON.stringify(bot.calls[0]), notice);
+    assert.doesNotMatch(JSON.stringify(bot.calls[0]), /private-session-id/);
+  });
+}
+
+test('同一会话交错 QQ、Web、调度及后台输入，只向已认领的 QQ 消息回包', async t => {
+  const ctx = createFakeCtx();
+  const runtime = createRuntime();
+  const logger = createFakeLogger();
+  const messages = [];
+  const idle = Promise.withResolvers();
+  const agent = {
+    followup(message) { messages.push(message); },
+    whenIdle() { return idle.promise; },
+  };
+  const workspaceRoot = mkdtempSync(join(tmpdir(), 'buddy-turn-'));
+  runtime.config.listBots = () => [runtime.config.getBot('bot-a')];
+  runtime.config.getEffectiveSettings = () => ({ reply: { enabled: true } });
+  runtime.paths = { workspaceRoot };
+  ctx.agents = { async resume() { return { agent, async dispose() {} }; } };
+  const host = await createBotHost({ ctx, runtime, config: {}, logger });
+  const botRuntime = host.ensureRuntime('bot-a');
+  const transport = createQqTransportFactory({ ctx, runtime, sdk: createFakeSdk(), logger })(botRuntime);
+  t.after(async () => {
+    idle.resolve();
+    await transport.stop();
+    await host.disposeAll();
+    rmSync(workspaceRoot, { recursive: true, force: true });
+  });
+  await transport.start();
+  const bot = transport.bot;
+  const peer = 'c2c:U1';
+  const record = await botRuntime.getOrCreate(peer);
+  const session = { id: record.sessionId };
+  const emit = (type, data) => ctx.emit('session/event', session, { type, data });
+  const input = async id => {
+    const previous = messages.length;
+    await bot.dispatchMessage({
+      message: { kind: 'c2c', content: id, messageId: id, senderId: 'U1' },
+      state: {}, receivedAt: Date.now(),
+      replyTarget: { scope: 'c2c', targetId: 'U1', msgId: id },
+    });
+    await t.waitFor(() => assert.ok(messages.length > previous));
+    assert.equal(messages.length, previous + 1);
+    return messages.at(-1);
+  };
+  const start = (turn, message) => {
+    emit('turn/start', { turn });
+    emit('user/message', message);
+    emit('user/message', { id: 'context', source: { kind: 'runtime-context' } });
+  };
+  const complete = (turn, text, kind = 'completed') => {
+    emit('assistant/message', { turn, step: turn, message: { content: [{ type: 'text', text }] } });
+    emit('turn/end', { turn, reason: { kind } });
+  };
+  const a = await input('A');
+  start(1, a);
+  const b = await input('B');
+  assert.equal(record.replyTarget.msgId, 'A');
+  complete(1, 'reply A');
+  for (const [turn, kind] of [[2, 'user'], [3, 'schedule'], [4, 'tool-jobs']]) {
+    start(turn, { id: 'foreign-' + turn, source: { kind } });
+    complete(turn, 'foreign');
+  }
+  start(5, b);
+  complete(1, 'late A');
+  complete(5, 'reply B');
+  start(6, b);
+  complete(6, 'duplicate B');
+  start(7, await input('C'));
+  emit('user/message', { id: 'mixed', source: { kind: 'user' } });
+  complete(7, 'mixed');
+  start(8, await input('D'));
+  complete(8, 'cancelled', 'cancelled');
+  await botRuntime.followup(peer, { text: 'debug' });
+  start(9, messages.at(-1));
+  complete(9, 'debug');
+  await t.waitFor(() => assert.ok(bot.calls.length >= 2));
+  assert.deepEqual(bot.calls.map(call => [call.target.msgId, call.markdown.content]),
+    [['A', 'reply A'], ['B', 'reply B']]);
+  await t.waitFor(() => assert.equal(transport.diagnostics().counters.replies, 2));
+  assert.equal(transport.diagnostics().counters.sendReceipts, 2);
+  assert.equal(transport.diagnostics().counters.sendsWithoutReceipt, 0);
+  const { steps } = transport.diagnostics().context;
+  assert.deepEqual(steps.map(s => s.qqTarget), [true, false, false, false, true, false, false, true, false]);
+  assert.equal(steps[7].outcome, 'cancelled');
+  assert.doesNotMatch(JSON.stringify(steps), /reply A|foreign|U1/);
+});
+
+test('SDK 重连后重复推送同一群消息只入箱一次，新消息照常投递', async t => {
+  const { transport, delivered, ctx, log } = createRig({ settings: { reply: { enabled: true, mode: 'mention' } } });
+  await transport.start();
+  t.after(() => transport.stop());
+  const bot = transport.bot;
+  const dispatch = async id => {
+    const input = {
+      message: { kind: 'group', content: '相同内容', messageId: id, senderId: 'U1', groupOpenid: 'G1' },
+      state: { mention: { wasMentioned: true } }, log, receivedAt: Date.now(),
+      replyTarget: { scope: 'group', targetId: 'G1', msgId: id },
+    };
+    await bot.dispatchMessage(input);
+    return input.stopped;
+  };
+  await dispatch('first');
+  bot.emitHandlers('disconnected', { willReconnect: true });
+  assert.equal(transport.ready, false);
+  bot.emitHandlers('resumed');
+  assert.equal(transport.ready, true);
+  assert.equal(await dispatch('first'), 'deduplication');
+  bot.emitHandlers('ready');
+  assert.equal(await dispatch('first'), 'deduplication');
+  await dispatch('second');
+  await t.waitFor(() => assert.ok(delivered.length >= 2));
+  assert.deepEqual(delivered.map(d => d.replyTarget.msgId), ['first', 'second']);
+  assert.equal(ctx.listenerCount('session/event'), 1);
+  assert.equal(transport.diagnostics().counters.received, 4);
+});
+
+test('带图消息提交失败或抛出异常时网关不再重投纯文本', async t => {
+  const { transport, botRuntime } = createRig({
+    settings: { reply: { enabled: true }, model: { provider: 'fixture', model: 'vision' } },
+  });
+  const dir = mkdtempSync(join(tmpdir(), 'buddy-image-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const localPath = join(dir, 'fixture.png');
+  writeFileSync(localPath, Buffer.from('89504e470d0a1a0a0000000d', 'hex'));
+  const services = {
+    attachments: { saveImage: async () => ({ attachmentId: 'fixture' }) },
+    llm: { resolveModelInfo: async () => ({ inputModalities: ['image'] }) },
+  };
+  botRuntime.host.ctx.get = name => services[name];
+  const attempts = [];
+  botRuntime.followup = async (_peer, input) => {
+    attempts.push([input.replyTarget.msgId, input.imageBlocks?.length]);
+    if (input.replyTarget.msgId === 'unknown') throw new Error('unknown');
+    return { ok: false, error: 'rejected' };
+  };
+  await transport.start();
+  t.after(() => transport.stop());
+  const bot = transport.bot;
+  for (const id of ['unknown', 'failed']) {
+    bot.emitHandlers('message', {
+      bot, message: { kind: 'c2c', senderId: 'U1', messageId: id, content: '看图' },
+      state: { downloadedFiles: [{ contentType: 'image', localPath }] },
+      replyTarget: { scope: 'c2c', targetId: 'U1', msgId: id },
+    });
+    await t.waitFor(() => assert.ok(bot.calls.some(call => call.target.msgId === id)));
+  }
+  assert.deepEqual(attempts, [['unknown', 1], ['failed', 1]]);
+  assert.equal(bot.calls.length, 2);
+});
+
+test('群聊采样只关联原输入，跨回合乱序返回的回执分别计数且不含原始标识', async t => {
+  const { transport, botRuntime, ctx, delivered } = createRig({ settings: { reply: { enabled: true, mode: 'mention' } } });
+  const h = await createHarness({ deps: { getHost: () => ({ runtimeOf: () => ({ transport }) }) } });
+  t.after(() => h.close());
+  t.after(() => transport.stop());
+  const bot = h.config.createBot({ name: '回执测试' });
+  const root = '/api/bots/' + bot.id;
+  const probe = root + '/inbound-probe';
+  await h.loginOk();
+  await transport.start();
+  const first = Promise.withResolvers();
+  t.after(() => first.resolve({}));
+  const sdk = transport.bot;
+  sdk.send = async opts => {
+    if (opts.target.msgId === 'private-first') return first.promise;
+    if (opts.target.msgId === 'private-second') throw new Error('private-timeout');
+    return {};
+  };
+  const record = await botRuntime.getOrCreate('group:private-group');
+  const routes = record.replyRoutes = createReplyRoutes();
+  const dispatch = id => sdk.dispatchMessage({
+    message: { kind: 'group', content: 'PROBE_123', messageId: id, groupOpenid: 'private-group', senderId: 'private-sender' },
+    state: { mention: { wasMentioned: true } }, receivedAt: Date.now(),
+    replyTarget: { scope: 'group', targetId: 'private-group', msgId: id },
+  });
+  const emit = (type, data) => ctx.emit('session/event', { id: record.sessionId }, { type, data });
+  const reply = (turn, target) => {
+    const id = 'private-input-' + turn;
+    routes.register(id, target);
+    emit('turn/start', { turn });
+    emit('user/message', { id, source: { kind: 'user' } });
+    emit('assistant/message', { turn, step: 1, message: { content: [{ type: 'text', text: 'private-reply' }] } });
+    emit('turn/end', { turn, reason: { kind: 'completed' } });
+  };
+  assert.equal((await h.request('POST', probe, { body: { scope: 'group', marker: 'PROBE_123' } })).data.status, 'armed');
+  await dispatch('private-first');
+  await dispatch('private-second');
+  await t.waitFor(() => assert.equal(delivered.length, 2));
+  reply(1, delivered[1].replyTarget);
+  assert.equal((await h.request('GET', probe)).data.sample.turnRef, undefined);
+  reply(2, delivered[0].replyTarget);
+  reply(3, { ...delivered[1].replyTarget, msgId: 'private-third' });
+  await dispatch('private-second');
+  assert.equal((await h.request('GET', probe)).data.sample.duplicateDrops, 0);
+  await dispatch('private-first');
+  const capture = await h.request('GET', probe);
+  assert.equal(capture.data.sample.duplicateDrops, 1);
+  assert.equal(delivered.length, 2);
+  assert.deepEqual(capture.data.sample.turnRef, { session: 1, turn: 2 });
+  assert.doesNotMatch(capture.text, /private-|PROBE_123|[a-f0-9]{64}/);
+  await t.waitFor(() => assert.ok(transport.diagnostics().context.turns[2].delivery.finishedAt));
+  const pending = transport.diagnostics().context.turns[1].delivery;
+  assert.equal(pending.finishedAt, null);
+  first.resolve({ id: 'private-receipt' });
+  await t.waitFor(() => assert.ok(transport.diagnostics().context.turns[1].delivery.finishedAt));
+  const summary = await h.request('GET', root + '/diagnostics');
+  const { turns } = summary.data.context;
+  assert.deepEqual(turns.map(({ delivery: d }) => [d.receipts, d.withoutReceipt, d.failed, d.unknown]),
+    [[0, 0, 0, 1], [1, 0, 0, 0], [0, 1, 0, 0]]);
+  assert.ok(turns.every(t => t.scope === 'group' && t.delivery.kind === 'assistant'));
+  assert.equal(summary.data.counters.unknownDeliveries, 1);
+  assert.equal(pending.finishedAt, null, '历史快照不应被晚到的回执修改');
+  assert.doesNotMatch(summary.text, /private-|PROBE_123/);
+});
+
+test('真实 SDK 等待每轮结束，同群多位成员排队时各自保留发送者和原消息', async t => {
+  const sdk = await import('@tencent-connect/qqbot-nodejs');
+  const { dispatchEvent } = await import('@tencent-connect/qqbot-nodejs/protocol');
+  class OfflineBot extends sdk.QQBot {
+    async start() { await this.emit('ready'); }
+    stop() {}
+    async send() { throw new Error('unexpected send'); }
+  }
+  const { transport, botRuntime, delivered } = createRig({
+    sdk: { ...sdk, QQBot: OfflineBot },
+    cfg: { maxQueue: 2 },
+    settings: { reply: { enabled: true, mode: 'mention' } },
+  });
+  const waits = [Promise.withResolvers(), Promise.withResolvers()];
+  let calls = 0;
+  botRuntime.whenIdle = async peer => {
+    if (peer === 'group:G1') await waits[calls++]?.promise;
+  };
+  await transport.start();
+  t.after(async () => { for (const wait of waits) wait.resolve(); await transport.stop(); });
+  const bot = transport.bot;
+  const dispatch = (id, group = 'G1') => {
+    const { msg } = dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+      id, group_openid: group, author: { member_openid: 'user-' + id }, content: '<@app-1> ask-' + id,
+    }, 'app-1');
+    return bot.handleInboundMessage(msg);
+  };
+  const first = dispatch('a');
+  await t.waitFor(() => assert.equal(calls, 1));
+  const second = dispatch('b');
+  await dispatch('elsewhere', 'G2');
+  assert.deepEqual(delivered.map(d => d.replyTarget.msgId), ['a', 'elsewhere']);
+  waits[0].resolve();
+  await first;
+  await t.waitFor(() => assert.equal(calls, 2));
+  // b 是从空队列接手的最后一个等待者。此时 c、d 仍须排队，超出上限的 e 丢弃。
+  const third = dispatch('c');
+  const fourth = dispatch('d');
+  await dispatch('e');
+  assert.equal(calls, 2);
+  waits[1].resolve();
+  await Promise.all([second, third, fourth]);
+  assert.deepEqual(delivered.map(d => [d.senderId, d.replyTarget.msgId, d.recallQuery]),
+    ['a', 'elsewhere', 'b', 'c', 'd'].map(id => ['user-' + id, id, 'ask-' + id]));
+  await bot.emit('disconnected', { willReconnect: true });
+  await bot.emit('resumed');
+  await dispatch('b');
+  assert.equal(calls, 4);
+
+  // 旧连接的首条正在准备会话，另一条已经排队。重启后两条都不能交给新连接。
+  const preparing = Promise.withResolvers();
+  const create = botRuntime.getOrCreate;
+  let started = 0;
+  botRuntime.getOrCreate = async peer => {
+    started++;
+    await preparing.promise;
+    return create(peer);
+  };
+  const preparingMessage = dispatch('preparing');
+  await t.waitFor(() => assert.equal(started, 1));
+  const queuedMessage = dispatch('waiting');
+  await new Promise(resolve => setImmediate(resolve));
+  await transport.stop();
+  await transport.start();
+  const received = transport.diagnostics().counters.received;
+  preparing.resolve();
+  await Promise.all([preparingMessage, queuedMessage, dispatch('stale')]);
+  assert.equal(transport.diagnostics().counters.received, received);
+  assert.equal(delivered.length, 5);
+  assert.equal(started, 1);
+});
+
+test('自适应批次逐条重放：换实例后过滤已入箱的历史和当前消息', async t => {
+  const { transport, delivered } = createRig({
+    settings: { reply: { enabled: true, mode: 'adaptive', debounceMs: 0, cooldownMs: 0 } },
+  });
+  await transport.start();
+  t.after(() => transport.stop());
+  const dispatch = async id => {
+    const ctx = {
+      message: { kind: 'group', content: id + '?', messageId: id, groupOpenid: 'G1', senderId: 'U1' },
+      state: {},
+      replyTarget: { scope: 'group', targetId: 'G1', msgId: id },
+    };
+    await transport.bot.dispatchMessage(ctx);
+    return ctx.stopped;
+  };
+  await dispatch('earlier');
+  await dispatch('last');
+  await t.waitFor(() => assert.equal(delivered.length, 1));
+  assert.match(delivered[0].text, /earlier\?/);
+  await transport.stop();
+  await transport.start();
+  for (const id of ['earlier', 'last']) assert.equal(await dispatch(id), 'deduplication');
+  assert.equal(await dispatch('fresh'), 'frequency:adaptive');
+  await t.waitFor(() => assert.equal(delivered.at(-1).replyTarget.msgId, 'fresh'));
+  assert.deepEqual(delivered.map(d => d.replyTarget.msgId), ['last', 'fresh']);
+});
+
+async function sdkInboundRig(t) {
+  const sdk = await import('@tencent-connect/qqbot-nodejs');
+  const { dispatchEvent } = await import('@tencent-connect/qqbot-nodejs/protocol');
+  class OfflineBot extends sdk.QQBot {
+    async start() { await this.emit('ready'); }
+    stop() {}
+    async send() { throw new Error('unexpected send'); }
+  }
+  const rig = createRig({
+    sdk: { ...sdk, QQBot: OfflineBot, typingIndicator: () => (_, next) => next() },
+    settings: { reply: { enabled: true, c2cEnabled: true, mode: 'mention' } },
+  });
+  await rig.transport.start();
+  t.after(() => rig.transport.stop());
+  return { ...rig, dispatchEvent };
+}
+
+test('SDK 1.1 作者对象在缺少旧群成员字段时保留身份和昵称', async t => {
+  const { transport, delivered, dispatchEvent } = await sdkInboundRig(t);
+  const { msg } = dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'at', group_openid: 'G1', content: '<@app-1> test',
+    author: { member_openid: 'M1', username: '小林', bot: false, avatar: 'avatar-private' },
+  }, 'app-1');
+  assert.equal(msg.author.id, msg.senderId);
+  assert.equal(msg.author.name, msg.senderName);
+  for (const key of ['senderId', 'senderName', 'senderIsBot']) delete msg[key];
+  await transport.bot.handleInboundMessage(msg);
+  assert.equal(delivered[0].senderId, 'M1');
+  assert.match(delivered[0].text, /小林/);
+  assert.doesNotMatch(delivered[0].text, /avatar-private/);
+  const { msg: reply } = dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'reply', group_openid: 'G1', content: '<@app-1> follow',
+    author: { member_openid: 'M2', username: '小周' }, message_scene: { ext: ['ref_msg_idx=at'] },
+  }, 'app-1');
+  await transport.bot.handleInboundMessage(reply);
+  assert.equal(delivered[1].senderId, 'M2');
+  assert.match(delivered[1].text, /小林.*test.*小周.*follow/s);
+  assert.equal(delivered[1].replyTarget.msgId, 'reply');
+  await transport.bot.handleInboundMessage({ ...reply, messageId: 'conflict', senderId: 'M3' });
+  assert.equal(delivered.length, 2);
+});
+
+test('SDK 1.1 私聊附件排在文字后或连续单发，图片和 QQ 转写均只入箱一次', async t => {
+  const { transport, botRuntime, delivered, dispatchEvent } = await sdkInboundRig(t);
+  const dispatch = (id, content, attachments) => {
+    const { msg } = dispatchEvent('C2C_MESSAGE_CREATE', {
+      id, author: { user_openid: 'U1' }, content, attachments,
+    }, 'app-1');
+    assert.equal(msg.author.id, 'U1');
+    if (id.startsWith('media')) delete msg.senderId;
+    return transport.bot.handleInboundMessage(msg);
+  };
+  const photo = { content_type: 'image/png', filename: 'fixture.png', url: '' };
+  const voice = { content_type: 'audio/silk', asr_refer_text: '转写样本', url: '' };
+  for (const prefix of ['mixed', 'media']) {
+    const gate = Promise.withResolvers();
+    botRuntime.whenIdle = () => gate.promise;
+    const before = delivered.length;
+    const active = dispatch(prefix, 'active');
+    await t.waitFor(() => assert.equal(delivered.length, before + 1));
+    const batch = prefix === 'mixed' ? [dispatch('text', '说明')] : [];
+    batch.push(dispatch(prefix + '-photo', '', [photo]), dispatch(prefix + '-voice', '', [voice]));
+    await new Promise(resolve => setImmediate(resolve));
+    gate.resolve();
+    await Promise.all([active, ...batch]);
+    assert.equal(delivered.length, before + 2);
+    const result = delivered.at(-1);
+    assert.equal(result.senderId, 'U1');
+    assert.equal(result.replyTarget.targetId, 'U1');
+    assert.equal(result.replyTarget.msgId, prefix === 'mixed' ? 'text' : 'media-photo');
+    assert.equal(result.text.match(/fixture\.png/g)?.length, 1);
+    assert.equal(result.text.match(/转写样本/g)?.length, 1);
+    assert.match(result.recallQuery, /转写样本/);
+    await transport.stop();
+    await transport.start();
+    await dispatch(prefix + '-voice', '', [voice]);
+    await dispatch(prefix + '-photo', '', [photo]);
+    assert.equal(delivered.length, before + 2);
+  }
+});
+
+for (const card of [false, true]) test('私聊合并逐条重放：首条为' + (card ? '卡片' : '文本') + '，后续为文字', async t => {
+  const sdk = await import('@tencent-connect/qqbot-nodejs');
+  const { dispatchEvent } = await import('@tencent-connect/qqbot-nodejs/protocol');
+  class OfflineBot extends sdk.QQBot {
+    async start() { await this.emit('ready'); }
+    stop() {}
+    async send() { throw new Error('unexpected send'); }
+  }
+  const { transport, botRuntime, delivered } = createRig({
+    sdk: { ...sdk, QQBot: OfflineBot, typingIndicator: () => (_, next) => next() },
+    settings: { reply: { enabled: true, c2cEnabled: true } },
+  });
+  const gate = Promise.withResolvers();
+  botRuntime.whenIdle = () => gate.promise;
+  await transport.start();
+  t.after(async () => { gate.resolve(); await transport.stop(); });
+  const dispatch = id => {
+    const { msg } = dispatchEvent('C2C_MESSAGE_CREATE', {
+      id, author: { user_openid: 'U1' }, content: id,
+    }, 'app-1');
+    if (card && id === 'first') Object.assign(msg, { content: '', msgType: 3 });
+    return transport.bot.handleInboundMessage(msg);
+  };
+  const active = dispatch('active');
+  await t.waitFor(() => assert.equal(delivered.length, 1));
+  const next = [dispatch('first'), dispatch('second')];
+  await new Promise(resolve => setImmediate(resolve));
+  gate.resolve();
+  await Promise.all([active, ...next]);
+  assert.equal(delivered.length, 2);
+  assert.match(delivered[1].text, card ? /卡片.*\nsecond/s : /first\nsecond/);
+  await transport.stop();
+  await transport.start();
+  for (const id of ['first', 'second', 'fresh']) await dispatch(id);
+  assert.deepEqual(delivered.map(d => d.replyTarget.msgId), ['active', 'first', 'fresh']);
+});
+
+test('自适应批次准备会话期间停机，不提交旧批次，换实例后允许重投', async t => {
+  const { transport, botRuntime, delivered } = createRig({
+    settings: { reply: { enabled: true, mode: 'adaptive', debounceMs: 0 } },
+  });
+  const gate = Promise.withResolvers();
+  const create = botRuntime.getOrCreate;
+  let preparing = false;
+  botRuntime.getOrCreate = async peer => {
+    preparing = true;
+    await gate.promise;
+    return create(peer);
+  };
+  const dispatch = () => transport.bot.dispatchMessage({
+    message: { kind: 'group', content: 'test?', messageId: 'pending', groupOpenid: 'G1', senderId: 'U1' },
+    state: {}, replyTarget: { scope: 'group', targetId: 'G1', msgId: 'pending' },
+  });
+  await transport.start();
+  t.after(async () => { gate.resolve(); await transport.stop(); });
+  await dispatch();
+  await t.waitFor(() => assert.ok(preparing));
+  await transport.stop();
+  await transport.start();
+  gate.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(delivered.length, 0);
+  await dispatch();
+  await t.waitFor(() => assert.equal(delivered.length, 1));
+});
+
+test('自适应批次接管后移除对方已处理的末条，正文和回复目标都归剩余消息', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.exec("INSERT INTO bots(id,name,created_at,updated_at) VALUES ('bot-1','fixture',0,0)");
+  const { transport, delivered, botRuntime } = createRig({
+    db, settings: { reply: { enabled: true, mode: 'adaptive', debounceMs: 0 } },
+  });
+  const writer = createReplayGuard({ db, botId: 'bot-1' });
+  const open = botRuntime.getOrCreate;
+  botRuntime.getOrCreate = async peer => {
+    botRuntime.getOrCreate = open;
+    await writer.submit('app-1', peer, 'old', async () => ({ ok: true }));
+    return open(peer);
+  };
+  await transport.start();
+  t.after(() => transport.stop());
+  for (const id of ['new', 'old']) await transport.bot.dispatchMessage({
+    message: { kind: 'group', content: id + '?', messageId: id, groupOpenid: 'G1', senderId: 'user-' + id },
+    state: {}, replyTarget: { scope: 'group', targetId: 'G1', msgId: id },
+  });
+  await t.waitFor(() => assert.equal(delivered.length, 1));
+  assert.equal(delivered[0].replyTarget.msgId, 'new');
+  assert.equal(delivered[0].senderId, 'user-new');
+  assert.doesNotMatch(delivered[0].text, /old/);
+});
+
+test('私聊合并写权交接：逐条核对首尾和整批重复，不复用被过滤的目标', async t => {
+  const sdk = await import('@tencent-connect/qqbot-nodejs');
+  const { dispatchEvent } = await import('@tencent-connect/qqbot-nodejs/protocol');
+  class OfflineBot extends sdk.QQBot {
+    async start() { await this.emit('ready'); }
+    stop() {}
+    async send() { throw new Error('unexpected send'); }
+  }
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.exec("INSERT INTO bots(id,name,created_at,updated_at) VALUES ('bot-1','fixture',0,0)");
+  const { transport, botRuntime, delivered } = createRig({
+    db, sdk: { ...sdk, QQBot: OfflineBot, typingIndicator: () => (_, next) => next() },
+    settings: { reply: { enabled: true, c2cEnabled: true } },
+  });
+  const writer = createReplayGuard({ db, botId: 'bot-1' });
+  await transport.start();
+  t.after(() => transport.stop());
+  for (const [user, old] of [['left', ['a']], ['right', ['c']], ['all', ['a', 'b', 'c']]]) {
+    const gate = Promise.withResolvers();
+    const entered = Promise.withResolvers();
+    botRuntime.whenIdle = () => { entered.resolve(); return gate.promise; };
+    const dispatch = id => {
+      const { msg } = dispatchEvent('C2C_MESSAGE_CREATE', {
+        id, author: { user_openid: user }, content: id,
+      }, 'app-1');
+      return transport.bot.handleInboundMessage(msg);
+    };
+    const active = dispatch('active');
+    await entered.promise;
+    const batch = ['a', 'b', 'c'].map(dispatch);
+    await new Promise(resolve => setImmediate(resolve));
+    await writer.submit('app-1', 'c2c:' + user, old, async () => ({ ok: true }));
+    gate.resolve();
+    await Promise.all([active, ...batch]);
+  }
+  assert.deepEqual(delivered.filter(d => d.replyTarget.msgId !== 'active')
+    .map(d => [d.peer, d.replyTarget.msgId, d.text]), [['c2c:left', 'b', 'b\nc'], ['c2c:right', 'a', 'a\nb']]);
 });

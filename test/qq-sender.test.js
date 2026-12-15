@@ -35,16 +35,32 @@ function makeBot(handler) {
 
 function setup(options = {}) {
   const bot = options.bot || makeBot(options.handler);
+  const stats = options.stats ?? {};
   const sender = createSender({
     getBot: () => bot,
+    stats,
     settings: options.settings || makeSettings(),
     budgets: options.budgets,
     limits: options.limits,
     proactive: options.proactive,
     logger: noopLogger,
   });
-  return { bot, sender };
+  return { bot, sender, stats };
 }
+
+test('发送回执只记录计数与时间，缺失 ID 单独统计，诊断异常不触发重发', async () => {
+  const results = [{ id: 'private-id' }, { id: ' ' }, undefined, 'legacy-id'];
+  const { bot, sender, stats } = setup({ handler: (_, i) => results[i] });
+  const target = { scope: 'group', targetId: 'g1', msgId: 'm1' };
+  for (const _ of results) assert.equal((await sender.sendPlain(target, 'ok')).ok, true);
+  assert.equal(stats.sendReceipts, 2);
+  assert.equal(stats.sendsWithoutReceipt, 2);
+  assert.ok(stats.lastReceiptAt > 0);
+  assert.doesNotMatch(JSON.stringify(stats), /private-id|legacy-id/);
+  Object.freeze(stats);
+  assert.equal((await sender.sendPlain(target, 'ok')).ok, true);
+  assert.equal(bot.calls.length, 5);
+});
 
 test('单聊被动回复 4 次用满后直接走主动（不再白撞一次）', async () => {
   const { bot, sender } = setup();
@@ -114,10 +130,12 @@ test('消息被去重（40054005）换 msg_seq 重试一次', async () => {
     if (!opts.extra || opts.extra.msg_seq === undefined) throw apiError(40054005);
     return { id: 'dedupe-ok' };
   });
-  const { sender } = setup({ bot });
+  const { sender, stats } = setup({ bot });
   const res = await sender.sendMarkdown({ scope: 'group', targetId: 'g1', msgId: 'm1' }, 'hi');
   assert.equal(res.ok, true);
   assert.equal(res.dedupeRetry, true);
+  assert.equal(stats.sendFailures, 1);
+  assert.equal(stats.sendReceipts, 1);
   assert.equal(typeof bot.calls[1].extra.msg_seq, 'number');
   assert.ok(bot.calls[1].extra.msg_seq >= 1 && bot.calls[1].extra.msg_seq <= 65535);
 });
@@ -194,6 +212,14 @@ test('事件被动回复（event_id）与 msg_id 互斥', async () => {
   assert.equal(res.mode, 'passive');
   assert.equal(bot.calls[0].extra.event_id, 'evt-1');
   assert.equal(bot.calls[0].target.msgId, undefined);
+});
+
+test('互动回复遇到平台去重拒绝时不换序号、不转主动', async () => {
+  const { bot, sender } = setup({ handler: () => { throw apiError(40054005); } });
+  const res = await sender.sendEvent({ scope: 'group', targetId: 'g1' }, 'click', '继续');
+  assert.equal(res.ok, false);
+  assert.equal(bot.calls.length, 1);
+  assert.equal(res.code, '40054005');
 });
 
 test('错误码分类覆盖窗口/格式/去重/频控/永久/网络/未知', () => {
@@ -332,7 +358,7 @@ test('长度超限（40054007）：自动拆成多条送达，返回 split', asy
     sent.push(text);
     return { id: 'part-' + sent.length, ext_info: {} };
   });
-  const { sender } = setup({ bot });
+  const { sender, stats } = setup({ bot });
   const text = '第一段：精灵公主的技能树用洞察点解锁，节点一级一级往上点。\n\n'
     + '第二段：背刺在 120 度内没有其他玩家时必定成功，优先级低于冰冻。\n\n'
     + '第三段：榕猫帽靠喂肉升级，BOSS 战给夜视效果。';
@@ -341,6 +367,8 @@ test('长度超限（40054007）：自动拆成多条送达，返回 split', asy
   assert.equal(res.split, true);
   assert.ok(res.parts >= 2, '应该拆成至少两条');
   assert.ok(sent.length >= 2);
+  assert.equal(stats.sendReceipts, sent.length);
+  assert.deepEqual(res.delivery, { receipts: sent.length, withoutReceipt: 0, failed: 0, unknown: 0 });
   for (const part of sent) assert.ok(part.length <= LIMIT, '每条都不超过平台上限');
   const rejoined = sent.join('\n\n').replace(/\s+/g, '');
   assert.equal(rejoined, text.replace(/\s+/g, ''), '拆条后内容不能丢字');
@@ -394,4 +422,64 @@ test('群聊不允许发 URL（40054010）：去掉链接后重发，不整条�
   const body = last.markdown ? last.markdown.content : last.content;
   assert.ok(!/https?:\/\//.test(body), '重发内容里不能再带 URL');
   assert.ok(body.includes('这个测试版更新'), '链接文字要保留');
+});
+
+test('响应超时、连接中断、服务端错误和解析失败都不转主动、不补文本', async () => {
+  const target = { scope: 'group', targetId: 'g1', msgId: 'm1' };
+  const card = { title: '标题', description: '内容', url: 'https://example.com' };
+  for (const error of [
+    Object.assign(new Error('timeout'), { httpStatus: 0 }),
+    Object.assign(new Error('connection lost'), { cause: { code: 'ECONNRESET' } }),
+    Object.assign(apiError(50001), { httpStatus: 503 }),
+    Object.assign(new Error('invalid JSON'), { httpStatus: 200 }),
+    new Error('no confirmation'),
+  ]) {
+    const { sender, bot, stats } = setup({ handler() { throw error; } });
+    for (const pending of [
+      () => sender.sendMarkdown(target, 'hi'),
+      () => sender.sendCard(target, card),
+      () => sender.sendProactive(target, 'hi'),
+    ]) {
+      const result = await pending();
+      assert.equal(result.ok, false);
+      assert.equal(result.code, 'UNKNOWN_DELIVERY');
+      assert.equal(result.deliveryUnknown, true);
+    }
+    assert.deepEqual(bot.calls.map(o => o.msgType), [2, 8, 2]);
+    assert.equal(stats.unknownDeliveries, 3);
+    assert.equal(stats.sendFailures, 3);
+    assert.equal(stats.sendReceipts, undefined);
+  }
+});
+
+test('去重换序号后超时不发第三次，连接确实未建立仍可按策略兜底', async () => {
+  const target = { scope: 'c2c', targetId: 'u1', msgId: 'm1' };
+  const retry = setup({ handler(_, i) {
+    if (i === 0) throw apiError(40054005);
+    throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+  } });
+  assert.equal((await retry.sender.sendPlain(target, 'hi')).code, 'UNKNOWN_DELIVERY');
+  assert.equal(retry.bot.calls.length, 2);
+  assert.equal(retry.stats.unknownDeliveries, 1);
+  const connect = setup({ handler(_, i) {
+    if (i === 0) throw Object.assign(new Error('no connection'), { code: 'ECONNREFUSED' });
+    return { id: 'ok' };
+  } });
+  const result = await connect.sender.sendPlain(target, 'hi');
+  assert.equal(result.mode, 'proactive');
+  assert.equal(connect.bot.calls.length, 2);
+  assert.equal(connect.stats.unknownDeliveries, undefined);
+});
+
+test('拆分后的首段结果不明，后续分段拒绝不能覆盖送达未知', async () => {
+  const { sender, bot } = setup({ handler(_, i) {
+    if (i === 0) throw apiError(40054007);
+    if (i === 1) throw new Error('timeout');
+    throw apiError(40034006);
+  } });
+  const result = await sender.sendMarkdown({ scope: 'group', targetId: 'g1', msgId: 'm1' }, '字'.repeat(500));
+  assert.equal(result.code, 'UNKNOWN_DELIVERY');
+  assert.equal(result.deliveryUnknown, true);
+  assert.equal(bot.calls.length, 3);
+  assert.deepEqual(result.delivery, { receipts: 0, withoutReceipt: 0, failed: 1, unknown: 1 });
 });

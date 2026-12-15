@@ -4,7 +4,7 @@
  *
  * 验收目标：同一个 bot+peer 上，首轮 assembly 与「dispose 后从持久化 resume」的冷会话
  * assembly 必须完全一致：
- *   - agent 可见工具集合（agentCtx.tools.view(agent).visible）两次相同；
+ *   - agent 可见工具集合（0.2 resolve / 0.3 getAll）两次相同；
  *   - 我们的 qqbot:* prompt 段两次都存在且文本一致；
  *   - 记录各 section 名字/摘要、assembly 工具声明、contexts、variables，供文档引用。
  *
@@ -34,6 +34,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const IS_PLUGIN = process.env.QQBOT_PROBE_PLUGIN === '1';
@@ -133,10 +134,30 @@ async function captureSnapshot(host, agent) {
   const agentCtx = agent.ctx;
   if (!agentCtx) throw new Error('agent.ctx 不可用（无法读取 scoped 工具视图）');
   const toolsService = serviceOf(agentCtx, 'tools');
-  if (!toolsService || typeof toolsService.view !== 'function') throw new Error('宿主 tools.view 不可用');
+  if (!toolsService) throw new Error('宿主 tools 不可用');
 
-  const assembly = await sp.assemble({ agent, scope: agent });
-  const view = toolsService.view(agent);
+  let assembly;
+  let view;
+  let source;
+  if (typeof toolsService.getAll === 'function') {
+    source = 'getAll';
+    assembly = await sp.assemble({ agent, scope: agent });
+    view = { visible: new Map(toolsService.getAll(agent).map(tool => [tool.name, tool])) };
+  } else {
+    // 0.2 的裸 view 包括尚未通过 when 的工具，必须按模型步 resolve。
+    const current = agent.model?.current?.() ?? agent.session?.requestHeader?.()?.config;
+    const configured = current?.provider && current?.model;
+    const modelSelection = configured ? current : { provider: 'probe', model: 'probe' };
+    source = configured ? 'resolve' : 'resolve-probe-route';
+    const signal = new AbortController().signal;
+    const toolSet = await toolsService.resolve({ agent, modelSelection, signal });
+    try {
+      assembly = await sp.assemble({ agent, scope: agent, modelSelection, signal, toolSet });
+      view = { ...toolsService.view(agent), visible: new Map(toolSet.view(agent)) };
+    } finally {
+      toolSet.dispose();
+    }
+  }
   const sections = (Array.isArray(assembly.sections) ? assembly.sections : []).map((section) => ({
     name: textOf(section && section.name),
     chars: textOf(section && section.text).length,
@@ -165,6 +186,19 @@ async function captureSnapshot(host, agent) {
     .map((section) => renderSectionText(textOf(section && section.text), variables))
     .filter((text) => text.length > 0)
     .join('\n\n');
+  // 在截断预览前计量。只记录长度与工具声明的有序摘要，不把字符换算成计费 Token。
+  const tools = Array.isArray(assembly.tools) ? assembly.tools : [];
+  const schemas = JSON.stringify(tools);
+  const contextBudget = {
+    source: 'assembly',
+    unit: 'utf16',
+    schemaArrayChars: schemas.length,
+    schemaDigest: createHash('sha256').update(schemas).digest('hex'),
+    toolSizes: tools.map(tool => ({ name: tool.name, schemaChars: JSON.stringify(tool).length })),
+    renderedPromptChars: promptText.length,
+    runtimeContextChars: (assembly.contexts ?? []).reduce((sum, entry) =>
+      sum + renderSectionText(entry.text, variables).length, 0),
+  };
   const session = agent && agent.session ? agent.session : null;
   const variableValues = {};
   for (const [variableName, value] of Object.entries(variables)) {
@@ -193,6 +227,8 @@ async function captureSnapshot(host, agent) {
       return { name: contextName, chars: rendered.length, rendered: truncate(rendered, 400) };
     }).filter((item) => item.name.startsWith('qqbot:')),
     assemblyToolNames: (Array.isArray(assembly.tools) ? assembly.tools : []).map((tool) => textOf(tool && tool.name)).sort(),
+    toolSource: source,
+    contextBudget,
     visibleToolNames: [...view.visible.keys()].map(String).sort(),
     knownToolNames: view.knownNames instanceof Set ? [...view.knownNames].map(String).sort() : [],
     restrictableToolNames: view.restrictableNames instanceof Set ? [...view.restrictableNames].map(String).sort() : [],
@@ -262,7 +298,9 @@ async function runProbe(out) {
     step('写 persona.md 失败（继续）: ' + errText(err).split('\n')[0]);
   }
   const dshHome = textOf(process.env.DSH_HOME);
-  const sessionPersisted = () => {
+  const persistence = serviceOf(host.ctx, 'sessionPersistence');
+  const sessionPersisted = async () => {
+    if (typeof persistence?.stat === 'function') return !!(await persistence.stat(firstSessionId()));
     if (dshHome === '') return false;
     const root = path.join(dshHome, 'sessions');
     try {
@@ -287,14 +325,14 @@ async function runProbe(out) {
 
   // 释放 agent（模拟会话结束 / 冷路径），并清掉宿主 live 缓存，下一次 getOrCreate 才会走 resume
   await SLEEP(300);
-  const persistedBeforeDispose = sessionPersisted();
+  const persistedBeforeDispose = await sessionPersisted();
   step('释放 agent（handle.dispose）并清 live 缓存');
   try { await firstRecord.handle.dispose(); } catch (err) { step('dispose 抛错（记录后继续）: ' + errText(err).split('\n')[0]); }
   try { instance.sessions.delete(peer); } catch { /* ignore */ }
   try { host.sessionIndex.delete(String(firstRecord.sessionId)); } catch { /* ignore */ }
   await SLEEP(800);
-  const persistedBeforeResume = sessionPersisted();
-  step('会话持久化文件: dispose 前=' + persistedBeforeDispose + ' resume 前=' + persistedBeforeResume);
+  const persistedBeforeResume = await sessionPersisted();
+  step('会话持久化记录: dispose 前=' + persistedBeforeDispose + ' resume 前=' + persistedBeforeResume);
 
   step('冷路径重新 getOrCreate（应走 dsh 持久化 resume）');
   const secondRecord = await instance.getOrCreate(peer);
@@ -334,7 +372,17 @@ async function runProbe(out) {
     sessionIdStable: { pass: sessionIdStable, first: first.sessionId, second: second.sessionId },
     agentRecreated: { pass: agentRecreated, note: '释放后重新建/恢复了不同的 agent 实例' },
     toolsStable: { pass: toolsStable, count: first.visibleToolNames.length, diff: toolsDiff },
+    admissionMatchesAssembly: {
+      pass: [first, second].every(snapshot => sameStringSet(snapshot.visibleToolNames, snapshot.assemblyToolNames)),
+      first: diffList(first.visibleToolNames, first.assemblyToolNames),
+      second: diffList(second.visibleToolNames, second.assemblyToolNames),
+    },
     assemblyToolsStable: { pass: sameStringSet(first.assemblyToolNames, second.assemblyToolNames), diff: diffList(first.assemblyToolNames, second.assemblyToolNames) },
+    orderedSchemasStable: {
+      pass: first.contextBudget.schemaDigest === second.contextBudget.schemaDigest,
+      firstChars: first.contextBudget.schemaArrayChars,
+      secondChars: second.contextBudget.schemaArrayChars,
+    },
     qqbotSectionsPresent: { pass: qqbotPresent, required: legacyQqbotNames, first: first.qqbotSectionNames, second: second.qqbotSectionNames },
     qqbotSectionNamesStable: { pass: qqbotNamesStable },
     qqbotTextStable: {
@@ -414,9 +462,9 @@ async function runProbe(out) {
   try { third = await captureSnapshot(host, secondRecord.agent); } catch (err) {
     recallDebug.snapshotError = errText(err).split('\n')[0];
   }
-  const recallSection = (snapshot, sectionName) => {
-    if (!snapshot) return {};
-    return snapshot.qqbotSections.find((item) => item.name === sectionName) || {};
+  checks.followupAccepted = {
+    pass: recallDebug.followup?.value?.ok === true,
+    note: '只验证投递到 Agent，模型回复和 QQ 发送另测',
   };
   // 记忆/知识现在是运行时上下文（user-role 快照），从 contextSections 读
   const recallContext = (snapshot, contextName) => {
@@ -474,6 +522,7 @@ async function runProbe(out) {
       memoryMarker,
       kbMarker,
       debug: recallDebug,
+      contextBudget: third?.contextBudget ?? null,
       qqbotSections: third ? third.qqbotSections : null,
     },
     steps,

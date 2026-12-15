@@ -5,10 +5,11 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
-export function Drawer({ open, title, subtitle, onClose, children, footer, width }: {
+export function Drawer({ open, title, subtitle, targetBot, onClose, children, footer, width }: {
   open: boolean;
   title: string;
   subtitle?: ReactNode;
+  targetBot?: { id: string; name?: string };
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
@@ -66,6 +67,12 @@ export function Drawer({ open, title, subtitle, onClose, children, footer, width
         <header className="drawer-head">
           <div>
             <h2 className="drawer-title">{title}</h2>
+            {targetBot && (
+              <p className="drawer-target">
+                目标机器人 · {targetBot.name && targetBot.name !== targetBot.id ? targetBot.name + ' · ' : ''}
+                <bdi className="mono">{targetBot.id}</bdi>
+              </p>
+            )}
             {subtitle ? <p className="drawer-subtitle">{subtitle}</p> : null}
           </div>
           <button type="button" className="icon-btn drawer-close" onClick={onClose} aria-label="关闭">×</button>

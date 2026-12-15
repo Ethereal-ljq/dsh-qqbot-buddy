@@ -24,6 +24,7 @@ import { Badge } from '../components/Status';
 import { actionFeedback } from '../lib/actions';
 import { fmtTimeSmart, searchModeLabel, searchModeTone, truncate } from '../lib/format';
 import { navigate } from '../router';
+import { useDrawerDraft } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
@@ -531,6 +532,9 @@ export function MemoryPage() {
     },
   ];
 
+  const closeEditor = useDrawerDraft(createOpen, form, '「' + (bot?.name || botId) + '」的新记忆', () => setCreateOpen(false));
+  const closeEditDrawer = useDrawerDraft(editTarget !== null, editForm, '「' + (bot?.name || botId) + '」的记忆', () => setEditTarget(null));
+
   if (bots.length === 0) {
     return (
       <div className="page">
@@ -793,6 +797,7 @@ export function MemoryPage() {
       </section>
 
       <Drawer
+        targetBot={{ id: botId, name: bot?.name }}
         open={extractOpen}
         title="立即提炼"
         subtitle="直接从本地 SQLite 消息库补跑失败/待处理会话，无需手动粘贴文本；也支持粘贴自定义对话测试。"
@@ -981,13 +986,14 @@ export function MemoryPage() {
       </Drawer>
 
       <Drawer
+        targetBot={{ id: botId, name: bot?.name }}
         open={createOpen}
         title="新增记忆"
         subtitle="写入会做近似去重：与已有记忆高度相似时只刷新并合并标签。"
-        onClose={() => { if (!creating) setCreateOpen(false); }}
+        onClose={() => { if (!creating) closeEditor(); }}
         footer={(
           <>
-            <button type="button" className="btn btn-ghost" disabled={creating} onClick={() => setCreateOpen(false)}>取消</button>
+            <button type="button" className="btn btn-ghost" disabled={creating} onClick={closeEditor}>取消</button>
             <button type="button" className="btn btn-primary" disabled={creating} onClick={() => void submitCreate()}>
               {creating ? '保存中…' : '保存'}
             </button>
@@ -1050,13 +1056,14 @@ export function MemoryPage() {
       </Drawer>
 
       <Drawer
+        targetBot={{ id: botId, name: bot?.name }}
         open={editTarget !== null}
         title={'编辑记忆 #' + (editTarget?.id ?? '')}
         subtitle="模型写错的记忆可以就地修正措辞/类型/标签；id、来源会话与创建时间保留。"
-        onClose={() => { if (!savingEdit) setEditTarget(null); }}
+        onClose={() => { if (!savingEdit) closeEditDrawer(); }}
         footer={(
           <>
-            <button type="button" className="btn btn-ghost" disabled={savingEdit} onClick={() => setEditTarget(null)}>取消</button>
+            <button type="button" className="btn btn-ghost" disabled={savingEdit} onClick={closeEditDrawer}>取消</button>
             <button type="button" className="btn btn-primary" disabled={savingEdit} onClick={() => void submitEdit()}>
               {savingEdit ? '保存中…' : '保存修改'}
             </button>
@@ -1099,6 +1106,7 @@ export function MemoryPage() {
       </Drawer>
 
       <Drawer
+        targetBot={{ id: botId, name: bot?.name }}
         open={promptOpen}
         title="记忆提炼提示词与模型路由"
         subtitle="只读展示实际发给旁路 LLM 的系统提示词、任务模板与当前生效路由；可在配置档单独指定提炼模型。"

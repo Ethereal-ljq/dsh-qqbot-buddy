@@ -435,7 +435,7 @@ function WidgetInput({ item, widget, id, value, onChange, disabled, optionsRevis
 }
 
 export function SchemaForm({
-  payload, values, dirty, onChange, scopes, showScope = true, disabled = false, sectionId, optionsRevision, onRestore,
+  payload, values, dirty, onChange, scopes, showScope = true, showProfileSource = false, disabled = false, sectionId, optionsRevision, onRestore,
 }: {
   payload: SchemaPayload;
   values: Record<string, unknown>;
@@ -443,6 +443,7 @@ export function SchemaForm({
   onChange: (key: string, value: unknown) => void;
   scopes?: Array<'global' | 'bot' | 'profile'>;
   showScope?: boolean;
+  showProfileSource?: boolean;
   disabled?: boolean;
   /** 系统设置页：把控制台覆盖值恢复为启动配置。 */
   onRestore?: (key: string) => void;
@@ -486,7 +487,8 @@ export function SchemaForm({
   const renderField = (item: SchemaItem) => {
     const widget = resolveWidget(item);
     const isDirty = Object.prototype.hasOwnProperty.call(dirty, item.key);
-    const value = isDirty ? dirty[item.key] : getPath(values, item.key, item.default);
+    const saved = getPath(values, item.key);
+    const value = isDirty ? dirty[item.key] : saved === undefined ? item.default : saved;
     const wide = widget === 'textarea' || widget === 'json' || widget === 'tags';
     return (
       <Field
@@ -494,6 +496,11 @@ export function SchemaForm({
         label={(
           <span className="field-label-text">
             <span>{item.label || item.key}</span>
+            {showProfileSource && item.scope === 'profile' && !item.source && (
+              <span className={'meta-badge ' + (isDirty ? 'apply-bot-restart' : saved === undefined ? 'source-startup' : 'source-console')}>
+                {isDirty ? '未保存' : saved === undefined ? '内置默认' : '配置档值'}
+              </span>
+            )}
             {item.source ? (
               <span className={'meta-badge source-' + item.source}>
                 {item.source === 'console' ? '控制台' : '启动配置'}

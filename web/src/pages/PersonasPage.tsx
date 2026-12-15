@@ -20,6 +20,7 @@ import { PageHeader } from '../components/PageHeader';
 import { Badge } from '../components/Status';
 import { fmtTimeSmart, truncate } from '../lib/format';
 import { navigate } from '../router';
+import { useDrawerDraft } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
@@ -189,6 +190,8 @@ export function PersonasPage() {
     },
   ];
 
+  const closeEditor = useDrawerDraft(drawer !== null, form, '「' + (bot?.name || botId) + '」的人格卡', () => setDrawer(null));
+
   if (bots.length === 0) {
     return (
       <div className="page">
@@ -323,13 +326,14 @@ export function PersonasPage() {
       </section>
 
       <Drawer
+        targetBot={{ id: botId, name: bot?.name }}
         open={drawer !== null}
         title={drawer?.mode === 'edit' ? '编辑人格卡' : '新建人格卡'}
         subtitle={drawer?.mode === 'edit' && drawer.persona?.active ? '该卡生效中：保存内容会同步 persona.md' : '人设文本只影响提示段，不改数据与工具策略'}
-        onClose={() => { if (!saving) setDrawer(null); }}
+        onClose={() => { if (!saving) closeEditor(); }}
         footer={(
           <>
-            <button type="button" className="btn btn-ghost" disabled={saving} onClick={() => setDrawer(null)}>取消</button>
+            <button type="button" className="btn btn-ghost" disabled={saving} onClick={closeEditor}>取消</button>
             <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void save()}>
               {saving ? '保存中…' : '保存'}
             </button>
