@@ -20,7 +20,7 @@
 
 ## 预览包准备与升级核对
 
-[支持矩阵](SUPPORT.md)列出各 host、Node、SDK 和 profile 的实际验证范围。首个预览版 `1.1.0-alpha.1` 已发布至 `next`。预检使用当前清单版本，验收通过并获准发布前仅供本地核对。
+[支持矩阵](SUPPORT.md)列出各 host、Node、SDK 和 profile 的实际验证范围。第二个预览版 `1.1.0-alpha.2` 已发布至 `next`。预检使用当前清单版本，验收通过并获准发布前仅供本地核对。
 
 ```bash
 node scripts/verify-standalone-install.mjs --pack-only --keep --json .work/pack-check.json

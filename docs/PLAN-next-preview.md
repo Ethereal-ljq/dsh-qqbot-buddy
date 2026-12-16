@@ -52,3 +52,7 @@
 - 候选归档共 206 个文件，SHA-256 为 8061c020ac277351584efd1764d172eac5d3bcc00b324a586d6ba9a05f8cda97。本机报告和 GitHub 建议范围位于 .work/rc1-handoff/alpha2.hY1GNJ，验收过的归档已另存为 .work/rc1-handoff/alpha2.hY1GNJ/dsh-qqbot-buddy-1.1.0-alpha.2.tgz。归档排除测试、临时资料、代理配置和截图。GitHub 清单已列出本地代理配置排除项，尚未暂存。
 - 未连接 QQ 或更改生产环境。下一步根据授权提交、推送、打标签和发布到 next。发布前再次核对归档摘要并保持 latest。
 - Gemini Neon High 完成只读发布清单盘点。其报告基于切版前快照，最终验收数字以实测报告为准。交接和设计样稿在 GitHub 建议清单中单独可审阅，未暂存，也均不在 npm 归档中。
+
+## alpha.2 发布回读
+
+2026-12-16 已推送 v2 和标签 v1.1.0-alpha.2，发布提交为 662d5b1。npm next 已指向 1.1.0-alpha.2，latest 保持 1.0.0-rc.2。公开下载归档与上方新装、升级使用的归档逐字节一致。发布后仅补充文档，标签仍指向验收代码。

@@ -1,10 +1,10 @@
 # Buddy 1.1.0 新会话交接
 
-2026-12-16 · 分支 `v2` · 基线 `c2a686a` · 当前阶段 **1.1.0-alpha.2 候选已验收，npm next 仍为已发布的 alpha.1**
+2026-12-16 · 分支 `v2` · 基线 `c2a686a` · 当前阶段 **1.1.0-alpha.2 已发布至 npm next**
 
 **发布候选** 工作区已切到 1.1.0-alpha.2。Node 24.22.3、DSH 0.3.0-rc.2 和 QQ SDK 1.1.0 下，全量 1075/1075、Agent Loop 十阶段、最终归档新装 68/68。锁定同一归档通过合成 v14 → v21、重启和独立 v14 备份重开。详见[候选验收](docs/PLAN-next-preview.md#alpha2-候选验收)。
 
-**下一步** 审阅 GitHub 提交范围，再按授权提交、推送、打标签和发布。最终安装报告为 .work/rc1-handoff/alpha2.hY1GNJ/final-install.json，建议提交清单为 .work/rc1-handoff/alpha2.hY1GNJ/github-scope.txt。另存的候选归档为 .work/rc1-handoff/alpha2.hY1GNJ/dsh-qqbot-buddy-1.1.0-alpha.2.tgz，与新装报告内的原归档摘要一致。发布时复用这份归档，保持 latest 不变。当前未暂存、提交、推送、打标签或发布，未运行真实平台联调。
+**发布完成** 2026-12-16，GitHub 标签 v1.1.0-alpha.2 指向 662d5b1。npm next 已指向 1.1.0-alpha.2，latest 保持 1.0.0-rc.2。已从公开仓库回读归档，与通过验收的归档逐字节一致。后续文档提交只记录结果，不移动发布标签。部署与回退信息仅保留在本机交接。
 
 **当前进度** 2026-12-16 [配置档压缩策略与会话健康](docs/PLAN-context-1.1.md#配置档压缩策略与会话健康)已完成隔离验收。保存策略后，已加载会话自然释放并由 Buddy 恢复时生效，保留原会话 ID 和历史。健康总览按机器人分批只读检查。DSH RC.2 两进程恢复、自定义阈值压缩、28 项专项和 Chromium 两种宽度通过，已同步 web/dist。生产库、生产会话与 Bot 未操作，未提交、切版或发布。
 
