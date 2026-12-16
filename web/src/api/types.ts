@@ -29,6 +29,7 @@ export interface Health {
 }
 
 export interface Bot {
+  avatarToken?: string;
   id: string;
   name: string;
   appId: string;
@@ -554,6 +555,7 @@ export interface MemorySaveResult extends Memory {
 }
 
 export interface Member {
+  avatarToken?: string;
   id: number;
   botId?: string;
   openid: string;

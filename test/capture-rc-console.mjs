@@ -41,8 +41,8 @@ try {
   await page.route('**/*', route => new URL(route.request().url()).origin === h.baseUrl ? route.continue() : route.abort());
   page.on('pageerror', e => { throw e; });
   for (const [route, target, theme = 'light', mobile = false] of [
-    ['overview', '.valley-hero'], ['profiles', '#profile-name'], ['tasks', '.daily-plan'],
-    ['knowledge', '.cell-title'], ['memory', '.memory-text', 'dark'], ['tasks', '.daily-plan', 'dark', true],
+    ['overview', '.valley-hero'], ['profiles', '.profile-content .profile-row'], ['tasks', '.daily-plan'],
+    ['knowledge', '.document-open'], ['memory', '.memory-text', 'dark'], ['tasks', '.daily-plan', 'dark', true],
   ]) {
     await page.emulateMedia({ colorScheme: theme });
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 });

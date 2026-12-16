@@ -80,6 +80,31 @@ function readPath(): string {
 
 // React 可能在 hashchange 到达前重新读取快照。只发布通过离页检查的地址。
 let acceptedPath = readPath();
+let homeId = readHomeId();
+let setup = readSetup();
+
+function readSetup() {
+  const mode = currentQuery().get('setup');
+  if (acceptedPath !== '/bots') return '';
+  if (mode === 'renew' && homeId) return 'renew';
+  return mode === '1' ? 'setup' : '';
+}
+
+export function useBotSetup() {
+  return useSyncExternalStore(subscribe, () => setup, () => '');
+}
+
+function readHomeId() {
+  return acceptedPath === '/bots' ? currentQuery().get('detail') || '' : '';
+}
+
+export function useBotHomeId() {
+  return useSyncExternalStore(subscribe, () => homeId, () => '');
+}
+
+export function botHomePath(id: string, overview = false) {
+  return '/bots?detail=' + encodeURIComponent(id) + (overview ? '&from=overview' : '');
+}
 const listeners = new Set<() => void>();
 
 // 只登记可读的作用域名称，不保存草稿内容。页面与嵌套编辑器可以同时有修改。
@@ -127,6 +152,8 @@ function subscribe(listener: () => void): () => void {
 
 function notify(): void {
   acceptedPath = readPath();
+  homeId = readHomeId();
+  setup = readSetup();
   for (const listener of listeners) listener();
 }
 

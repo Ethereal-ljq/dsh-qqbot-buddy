@@ -29,6 +29,48 @@ function setup(t) {
 
 const toolOf = (tools, name) => tools.find((t) => t.name === name);
 
+for (const [name, limit] of [['chat_history_recent', 200], ['chat_history_search', 300]]) {
+  test(name + '：模型可见文本按原长度预算裁剪，不产生孤立代理项', async () => {
+    const prefix = '文'.repeat(limit - 1);
+    const fits = '文'.repeat(limit - 2) + '🙂';
+    const cases = [
+      [prefix + '🙂尾', prefix],
+      [fits + '尾', fits],
+      [prefix + '字🙂', prefix + '字'],
+      ['中文\t \n🙂\\ud83d', '中文 🙂\\ud83d'],
+      ['坏\ud83d字\udc00', '坏�字�'],
+    ];
+    for (const [content, expected] of cases) {
+      const read = () => [{ peer: 'group:G1', senderName: '甲', content }];
+      const tool = toolOf(buildHistoryTools({
+        messages: { list: read, search: read }, botId: 'bot-a', resolvePeer: () => 'group:G1', logger: {},
+      }), name);
+      const value = await tool.execute({}, { agent: {} });
+      const text = value.results ? value.results[0].text : value.messages[0].split('：')[1];
+      assert.equal(text, expected);
+      const rendered = tool.output.render({}, value)[0].text;
+      assert.ok(rendered.isWellFormed());
+      assert.ok(rendered.endsWith('甲：' + expected));
+    }
+  });
+}
+
+test('历史工具：多个真实库行拼接后最后一行仍完整，限定当前机器人和群', async (t) => {
+  const { messages, tools } = setup(t);
+  for (const botId of ['bot-a', 'bot-b']) {
+    messages.save({ botId, peer: 'group:G1', senderName: '甲', messageId: 'm4-' + botId,
+      content: 'a'.repeat(199) + '🙂尾' });
+  }
+  for (const tool of tools) {
+    const result = await tool.execute({}, { agent: {} });
+    const text = tool.output.render({}, result)[0].text;
+    assert.equal(text.split('\n').length, 3);
+    assert.ok(text.isWellFormed());
+    assert.ok(!text.includes('私聊'));
+    await assert.rejects(tool.execute({ peer: 'group:G2' }, { agent: {} }), /不允许跨会话/);
+  }
+});
+
 test('构造出两个工具：chat_history_search / chat_history_recent', (t) => {
   const { tools } = setup(t);
   assert.deepEqual(tools.map((x) => x.name), ['chat_history_search', 'chat_history_recent']);

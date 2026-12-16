@@ -36,6 +36,22 @@ import { useApi } from '../state/useApi';
 
 type SystemTab = 'runtime' | 'conversation' | 'security' | 'data';
 
+const helpText: Record<string, string> = {
+  'web.grouping': '调整 DSH Web 侧栏的分组，不改变文件目录。已有会话需要单独同步。',
+  'workspace.perPeer': '每个群聊和私聊使用自己的子目录。关闭后保留旧目录。',
+  autoStart: '关闭后，需要从机器人主页手动启动。',
+  'access.c2cMode': '选择谁能通过私聊调用助手。使用白名单时，未登记的账号无法访问。',
+  'access.groupMode': '选择哪些群聊可以调用助手。使用白名单时，未登记的群无法访问。',
+  'access.groupAllow': '填写群 OpenID，可在访问拦截记录中查找。群号不能直接使用。',
+  'access.c2cAllow': '填写用户 OpenID，可在访问拦截记录中查找。',
+};
+
+function accessLabel(mode?: string, count = 0) {
+  if (mode === 'open') return '全部放行';
+  if (mode === 'disabled') return '全部拒绝';
+  return mode === 'allowlist' ? '白名单 ' + count + ' 项' : '待同步';
+}
+
 const TABS: Array<{ id: SystemTab; label: string }> = [
   { id: 'runtime', label: '常规与工作区' },
   { id: 'conversation', label: '对话与限流' },
@@ -119,6 +135,7 @@ export function SystemPage() {
   const backups = useApi((signal) => api.listBackups(signal), []);
 
   const [tab, setTab] = useState<SystemTab>(initialSystemTab);
+  const [query, setQuery] = useState('');
   const [dirty, setDirty] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
   const [restartBots, setRestartBots] = useState(true);
@@ -155,7 +172,7 @@ export function SystemPage() {
     for (const item of payload?.items ?? []) {
       const id = item.section || 'other';
       const list = map.get(id) ?? [];
-      list.push({ ...item, source: payload?.sources?.[item.key] ?? item.source, apply: item.apply });
+      list.push({ ...item, help: helpText[item.key] ?? item.help, source: payload?.sources?.[item.key] ?? item.source, apply: item.apply });
       map.set(id, list);
     }
     return map;
@@ -572,46 +589,59 @@ export function SystemPage() {
   const error = settings.error || info.error;
   const loading = settings.loading && !payload;
 
+  const sectionTabs: Record<string, SystemTab> = {
+    'system.runtime': 'runtime', 'system.conversation': 'conversation',
+    'system.access': 'security', 'system.console': 'security', 'system.data': 'data',
+  };
+  const keyword = query.trim().toLowerCase();
+  const searchable = (payload?.items ?? []).filter(item =>
+    item.section && sectionTabs[item.section] && !['debug', 'log.level'].includes(item.key));
+  const results = keyword ? searchable.filter(item =>
+    [item.label, item.key, item.help, helpText[item.key]].some(text => text?.toLowerCase().includes(keyword))) : [];
+  const tabs = TABS.map(entry => ({
+    ...entry, count: searchable.filter(item => sectionTabs[item.section!] === entry.id && item.key in dirty).length || undefined,
+  }));
+  function reveal(item: SchemaItem) {
+    setTab(sectionTabs[item.section!]);
+    setQuery('');
+    requestAnimationFrame(() => {
+      const label = document.querySelector<HTMLLabelElement>('label[for="schema-' + CSS.escape(item.key) + '"]');
+      const row = label?.closest('.field') ?? document.getElementById('schema-' + item.key);
+      row?.scrollIntoView({ block: 'center' });
+      const control = row?.matches('input') ? row : row?.querySelector<HTMLElement>('.switch, input, select, textarea, .seg-btn');
+      if (control instanceof HTMLElement) control.focus({ preventScroll: true });
+    });
+  }
   return (
-    <div className="page">
+    <div className="page preferences system-settings">
       <PageHeader
         title="系统设置"
-        description={<span>影响所有机器人。这里管理工作区、访问控制、控制台与数据维护。保存后按每项标注的方式生效（即时 / 重启机器人 / 重启 dsh）。</span>}
-        meta={systemInfo ? (
-          <span className="cell-inline sys-meta">
-            <Badge tone="info">v{systemInfo.version}</Badge>
-            <span className="muted mono">工作区 {systemInfo.workspace.root}</span>
-            <span className="muted mono">数据 {systemInfo.paths.dataDir}</span>
-          </span>
-        ) : undefined}
-        actions={(
-          <div className="row-actions">
-            <button type="button" className="btn btn-ghost" onClick={reloadAll} disabled={settings.loading || info.loading}>刷新</button>
-            <button type="button" className="btn btn-primary" onClick={() => void save()} disabled={dirtyCount === 0 || saving || saveBlocked}>
-              {saving ? '保存中…' : dirtyCount > 0 ? '保存 ' + dirtyCount + ' 项' : '已保存'}
-            </button>
-          </div>
-        )}
+        description="更改会影响所有机器人。每项设置会标明何时生效。"
+        actions={<>
+          <input className="input settings-search" data-search-input type="search" placeholder="查找设置，如白名单、备份" aria-label="查找系统设置"
+            value={query} onChange={event => setQuery(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === 'Escape') setQuery('');
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing && results.length) reveal(results[0]);
+            }} />
+          <button type="button" className="btn btn-ghost" onClick={reloadAll} disabled={settings.loading || info.loading}>刷新</button>
+        </>}
       />
-
-      {systemInfo ? (
-        <div className="sys-strip">
-          <span className="sys-chip"><span className="muted">工作区</span><span className="mono ellipsis">{systemInfo.workspace.root}</span></span>
-          <span className="sys-chip"><span className="muted">数据库</span><span className="mono">{fmtBytes(systemInfo.db.totalBytes)}</span></span>
-          <span className="sys-chip"><span className="muted">控制台</span><span className="mono ellipsis">{systemInfo.console.url || (systemInfo.console.host + ':' + systemInfo.console.port)}</span></span>
-          <span className="sys-chip"><span className="muted">运行时长</span><span className="mono">{fmtDuration(systemInfo.uptimeMs)}</span></span>
-        </div>
-      ) : null}
-
+      {keyword && <section className="panel settings-matches">
+        <p role="status">{results.length ? '找到 ' + results.length + ' 项设置' : '没有匹配项，请换一个关键词。'}</p>
+        {results.map(item => <button type="button" key={item.key} onClick={() => reveal(item)}>
+          <span>{item.label || item.key}</span><span>{TABS.find(t => t.id === sectionTabs[item.section!])?.label} ›</span>
+        </button>)}
+      </section>}
       {error ? <ErrorNote error={error} onRetry={reloadAll} /> : null}
 
       {loading ? <section className="panel"><div className="panel-pad"><span className="skeleton skeleton-block" /></div></section> : null}
 
       {payload ? (
         <>
-          <div className="sys-tabs">
-            <Tabs items={TABS} value={tab} onChange={(id) => setTab(id as SystemTab)} />
-          </div>
+          <div className="settings-workspace">
+            <Tabs items={tabs} value={tab} onChange={id => { setQuery(''); setTab(id as SystemTab); window.scrollTo(0, 0); }} />
+            <div className="settings-content">
 
           {payload.warnings && payload.warnings.length > 0 ? (
             <div className="note note-warn">
@@ -624,7 +654,7 @@ export function SystemPage() {
             <div className="sys-stack">
               <Panel
                 title="工作区目录"
-                desc="对话（agent 会话）落地在哪个目录；每个 bot 默认 cwd = <根>/bots/<botId>。修改后只影响新建机器人，老 bot 保持原 cwd。"
+                desc="设置新机器人的工作目录。已有机器人继续使用原目录。"
                 tools={(
                   <div className="row-actions">
                     <Badge tone={workspaceSource === 'console' ? 'info' : 'idle'}>
@@ -637,6 +667,7 @@ export function SystemPage() {
                 <div className="sys-path-row">
                   <input
                     className="input mono"
+                    id="schema-workspaceRoot" aria-label="工作区目录"
                     value={workspaceDraftValue}
                     placeholder={systemInfo?.workspace.dshCwd || '留空 = dsh 启动目录'}
                     disabled={saving}
@@ -654,14 +685,21 @@ export function SystemPage() {
                     >恢复启动配置</button>
                   ) : null}
                 </div>
-                <dl className="kv sys-kv-spaced">
-                  <Kv label="当前生效根"><span className="mono">{systemInfo?.workspace.root || '—'}</span></Kv>
+                <details className="settings-info">
+                  <summary>查看生效路径与运行信息</summary>
+                  <dl className="kv sys-kv-spaced">
+                  <Kv label="控制台版本">{systemInfo?.version || '—'}</Kv>
+                  <Kv label="运行时长">{systemInfo ? fmtDuration(systemInfo.uptimeMs) : '—'}</Kv>
+                  <Kv label="当前工作区"><span className="mono">{systemInfo?.workspace.root || '—'}</span></Kv>
                   <Kv label="新机器人落点"><span className="mono">{systemInfo?.workspace.botPattern || '—'}</span></Kv>
                   <Kv label="dsh 启动目录"><span className="mono">{systemInfo?.workspace.dshCwd || '—'}</span></Kv>
-                  <Kv label="沙箱提示">
+                  </dl>
+                </details>
+                <dl className="kv sys-kv-spaced">
+                  <Kv label="工作区权限">
                     {systemInfo?.workspace.outsideDsh
-                      ? <Badge tone="warn">在当前 dsh 工作区之外：工具写文件需要 danger-full-access</Badge>
-                      : <Badge tone="ok">在 dsh 工作区内，沙箱可写</Badge>}
+                      ? <Badge tone="warn">目录在宿主工作区外，写文件需要 danger-full-access 权限</Badge>
+                      : <Badge tone="ok">目录位于宿主工作区内，可写入</Badge>}
                   </Kv>
                 </dl>
               </Panel>
@@ -774,27 +812,27 @@ export function SystemPage() {
             <div className="sys-stack">
               {openNow ? (
                 <div className="note note-error">
-                  <span className="note-title">访问策略为 open（危险）</span>
-                  <span className="note-text">任何能私聊机器人、或在群里 @ 它的人都可以驱动这台机器上的 agent。建议改回 allowlist，只放行需要的 openid。</span>
+                  <span className="note-title">已选择全部放行，请核对访问范围</span>
+                  <span className="note-text">全部放行的渠道允许任何用户调用本机助手。建议使用白名单限制范围。</span>
                 </div>
               ) : null}
               {systemInfo?.access.emptyAllowlist ? (
                 <div className="note note-warn">
-                  <span className="note-title">白名单为空：当前谁都不理</span>
-                  <span className="note-text">这是默认拒绝语义。把你自己的 openid 加进私聊白名单，或把群 openid 加进群白名单。</span>
+                  <span className="note-title">部分渠道的白名单为空</span>
+                  <span className="note-text">使用白名单的渠道只允许名单中的用户或群聊发起对话。空名单会拒绝该渠道的所有消息。</span>
                 </div>
               ) : null}
 
               <Panel
                 title="QQ 访问控制"
-                desc="谁可以驱动这台机器上的 Agent；由 QQ 传输层启动时装配，保存后需重启机器人。"
+                desc="决定谁可以发起对话。保存后重启受影响的机器人才能生效。"
                 tools={(
                   <div className="row-actions">
                     <Badge tone={systemInfo?.access.c2cMode === 'open' ? 'danger' : 'idle'}>
-                      私聊 {systemInfo?.access.c2cMode || '—'} ({systemInfo?.access.c2cCount ?? 0})
+                      私聊 {accessLabel(systemInfo?.access.c2cMode, systemInfo?.access.c2cCount)}
                     </Badge>
                     <Badge tone={systemInfo?.access.groupMode === 'open' ? 'danger' : 'idle'}>
-                      群聊 {systemInfo?.access.groupMode || '—'} ({systemInfo?.access.groupCount ?? 0})
+                      群聊 {accessLabel(systemInfo?.access.groupMode, systemInfo?.access.groupCount)}
                     </Badge>
                     <button type="button" className="btn btn-sm" onClick={() => navigate('/logs?tab=denied')}>
                       访问拦截记录{systemInfo && systemInfo.accessDenied.length > 0 ? ' (' + systemInfo.accessDenied.length + ')' : ''} →
@@ -816,7 +854,7 @@ export function SystemPage() {
               </Panel>
 
               {openDirty ? (
-                <Panel title="二次确认" desc="把任一访问策略改成 open 需要显式确认，避免误操作把整机暴露出去。">
+                <Panel title="二次确认" desc="请确认允许所有能通过该渠道联系机器人的用户调用本机助手。">
                   <Field label="输入 OPEN 以确认" htmlFor="sys-open-confirm" help="确认后会写审计 access.mode，并在保存后重启受影响机器人。">
                     <input
                       id="sys-open-confirm"
@@ -901,7 +939,8 @@ export function SystemPage() {
             <div className="sys-stack">
               <Panel title="数据目录" desc="运行数据（DB / 日志 / token）；改目录属于启动项，需要重启 dsh。">
                 <dl className="kv">
-                  <Kv label="dataDir"><span className="mono ellipsis" title={systemInfo?.paths.dataDir}>{systemInfo?.paths.dataDir || '—'}</span></Kv>
+                  <Kv label="数据目录"><span className="mono ellipsis" title={systemInfo?.paths.dataDir}>{systemInfo?.paths.dataDir || '—'}</span></Kv>
+                  <Kv label="数据库大小">{systemInfo ? fmtBytes(systemInfo.db.totalBytes) : '—'}</Kv>
                   <Kv label="数据库文件"><span className="mono ellipsis" title={systemInfo?.paths.dbPath}>{systemInfo?.paths.dbPath || '—'}</span></Kv>
                   <Kv label="体积">{fmtBytes(systemInfo?.db.bytes ?? 0)}<span className="muted"> + WAL {fmtBytes(systemInfo?.db.walBytes ?? 0)}</span></Kv>
                   <Kv label="主要行数">
@@ -1026,10 +1065,16 @@ export function SystemPage() {
             </div>
           ) : null}
 
+            </div>
+          </div>
           {dirtyCount > 0 ? (
             <div className="sys-savebar">
               <div className="sys-savebar-main">
                 <span>已修改 <strong>{dirtyCount}</strong> 项</span>
+                {saveBlocked && <button type="button" className="link-btn" onClick={() => {
+                  setTab('security');
+                  requestAnimationFrame(() => document.getElementById('sys-open-confirm')?.focus());
+                }}>前往确认全部放行 →</button>}
                 {restartNeeded ? (
                   <label className="checkline">
                     <input type="checkbox" checked={restartBots} onChange={(event) => setRestartBots(event.target.checked)} />

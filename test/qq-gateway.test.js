@@ -860,6 +860,20 @@ test('连接前 ERROR：start() 立即 reject（带 SDK 错误信息）并清理
   assert.equal(transport.bot, null, '失败后应清理 QQBot 实例');
 });
 
+test('腾讯 100016 提示核对扫码后的凭据，不回显平台响应', async () => {
+  const sdk = createFakeSdk();
+  sdk.QQBot.prototype.start = async () => {
+    throw new Error('Failed to get access_token: {"code":100016,"msg":"invalid appSecret fixture-private"}');
+  };
+  const { transport, log } = createRig({ sdk });
+  await assert.rejects(transport.start(), err => {
+    assert.match(err.message, /100016.*扫码.*AppSecret/);
+    assert.doesNotMatch(err.message, /fixture-private/);
+    return true;
+  });
+  assert.doesNotMatch(JSON.stringify(log.entries), /fixture-private/);
+});
+
 test('READY 超时：start() reject 超时错误，提示含排查顺序与 appId（不无限等待）', async () => {
   const sdk = createFakeSdk({ startBehavior: 'silent' });
   const { transport } = createRig({ sdk, readyTimeoutMs: 100 });
@@ -1300,7 +1314,7 @@ test('自适应批次逐条重放：换实例后过滤已入箱的历史和当�
   assert.deepEqual(delivered.map(d => d.replyTarget.msgId), ['last', 'fresh']);
 });
 
-async function sdkInboundRig(t) {
+async function sdkInboundRig(t, options = {}) {
   const sdk = await import('@tencent-connect/qqbot-nodejs');
   const { dispatchEvent } = await import('@tencent-connect/qqbot-nodejs/protocol');
   class OfflineBot extends sdk.QQBot {
@@ -1309,6 +1323,7 @@ async function sdkInboundRig(t) {
     async send() { throw new Error('unexpected send'); }
   }
   const rig = createRig({
+    ...options,
     sdk: { ...sdk, QQBot: OfflineBot, typingIndicator: () => (_, next) => next() },
     settings: { reply: { enabled: true, c2cEnabled: true, mode: 'mention' } },
   });
@@ -1316,6 +1331,43 @@ async function sdkInboundRig(t) {
   t.after(() => rig.transport.stop());
   return { ...rig, dispatchEvent };
 }
+
+test('机器人头像仅采用当前应用 READY 的机器人身份', async t => {
+  const seen = [];
+  const { transport, log } = createRig({ members: { avatars: { rememberBot: (...args) => seen.push(args) } } });
+  await transport.start();
+  t.after(() => transport.stop());
+  const user = { bot: true, avatar: 'https://q.qlogo.cn/fixture-self' };
+  transport.bot.emitHandlers('ready', { app_id: 'other', user });
+  transport.bot.emitHandlers('ready', { user: { ...user, bot: false } });
+  transport.bot.emitHandlers('ready', { app_id: 'app-1', user });
+  assert.deepEqual(seen, [['bot-1', 'app-1', user.avatar]]);
+  assert.doesNotMatch(JSON.stringify(log.entries), /fixture-self/);
+});
+
+test('群友头像只收录已放行且作者身份一致的群消息', async t => {
+  const seen = [];
+  const members = {
+    upsert: input => ({ ...input, id: 7 }),
+    avatars: { remember: (...args) => seen.push(args) },
+  };
+  const { transport, delivered, dispatchEvent, log } = await sdkInboundRig(t, {
+    members, cfg: { access: { groupMode: 'allowlist', groupAllow: ['G1'] } },
+  });
+  const avatar = 'https://q.qlogo.cn/fixture-private';
+  for (const [id, group] of [['deny', 'G2'], ['mismatch', 'G1'], ['good', 'G1']]) {
+    const { msg } = dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+      id, group_openid: group, content: '<@app-1> test', author: { member_openid: 'M1', avatar },
+    }, 'app-1');
+    if (id === 'mismatch') msg.senderId = 'M2';
+    await transport.bot.handleInboundMessage(msg);
+  }
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0][0].openid, 'M1');
+  assert.deepEqual(seen[0].slice(1), ['app-1', avatar]);
+  assert.equal(delivered.length, 1);
+  assert.doesNotMatch(JSON.stringify([delivered, log.entries]), /fixture-private/);
+});
 
 test('SDK 1.1 作者对象在缺少旧群成员字段时保留身份和昵称', async t => {
   const { transport, delivered, dispatchEvent } = await sdkInboundRig(t);

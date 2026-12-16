@@ -11,8 +11,7 @@ import { api, toApiError } from '../api/client';
 import type { Persona } from '../api/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CopyButton } from '../components/CopyButton';
-import { DataTable, type Column } from '../components/DataTable';
-import { Drawer } from '../components/Drawer';
+import { ContentEditor } from '../components/ContentEditor';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { Field } from '../components/Field';
@@ -30,7 +29,7 @@ export function PersonasPage() {
   const { botId, bots, bot, profiles, activeProfile, notify } = useApp();
   const personas = useApi((signal) => (botId ? api.listPersonas(botId, signal) : Promise.resolve([])), [botId]);
   const [filter, setFilter] = useState('');
-  const [drawer, setDrawer] = useState<{ mode: 'create' | 'edit'; persona: Persona | null } | null>(null);
+  const [editor, setEditor] = useState<{ mode: 'create' | 'edit'; persona: Persona | null } | null>(null);
   const [form, setForm] = useState({ name: '', content: '' });
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -74,13 +73,15 @@ export function PersonasPage() {
   const openCreate = () => {
     setForm({ name: '', content: '' });
     setFormError(null);
-    setDrawer({ mode: 'create', persona: null });
+    setPreview(false);
+    setEditor({ mode: 'create', persona: null });
   };
 
   const openEdit = (persona: Persona) => {
     setForm({ name: persona.name, content: persona.content });
     setFormError(null);
-    setDrawer({ mode: 'edit', persona });
+    setPreview(false);
+    setEditor({ mode: 'edit', persona });
   };
 
   const save = async () => {
@@ -92,14 +93,14 @@ export function PersonasPage() {
     setSaving(true);
     setFormError(null);
     try {
-      if (drawer?.mode === 'edit' && drawer.persona) {
-        await api.updatePersona(drawer.persona.id, botId, { name, content: form.content });
-        notify('ok', '已保存人格卡：' + name + (drawer.persona.active ? '（生效卡已同步 persona.md）' : ''));
+      if (editor?.mode === 'edit' && editor.persona) {
+        await api.updatePersona(editor.persona.id, botId, { name, content: form.content });
+        notify('ok', '已保存人格卡：' + name + (editor.persona.active ? '（生效卡已同步 persona.md）' : ''));
       } else {
         await api.createPersona({ botId, name, content: form.content });
         notify('ok', '已创建人格卡：' + name);
       }
-      setDrawer(null);
+      setEditor(null);
       personas.reload();
     } catch (err) {
       setFormError(toApiError(err).message);
@@ -112,7 +113,7 @@ export function PersonasPage() {
     setActivatingId(persona.id);
     try {
       await api.activatePersona(persona.id, botId);
-      notify('ok', '已设为人格卡生效：' + persona.name);
+      notify('ok', '已设为机器人默认人设「' + persona.name + '」');
       personas.reload();
     } catch (err) {
       const error = toApiError(err);
@@ -138,59 +139,11 @@ export function PersonasPage() {
     }
   };
 
-  const columns: Array<Column<Persona>> = [
-    {
-      key: 'name',
-      title: '人格卡',
-      width: '220px',
-      render: (persona) => (
-        <div className="cell-stack">
-          <span className="cell-title">
-            {persona.name}
-            {persona.active ? <Badge tone="ok">生效中</Badge> : null}
-          </span>
-          <CopyButton text={persona.id} label="复制 ID" />
-        </div>
-      ),
-    },
-    {
-      key: 'content',
-      title: '人设内容',
-      render: (persona) => (
-        <span className={'persona-preview' + (persona.content ? '' : ' muted')} title={persona.content}>
-          {persona.content ? truncate(persona.content.replace(/\s+/g, ' '), 140) : '（空白，可稍后编辑）'}
-        </span>
-      ),
-    },
-    {
-      key: 'updatedAt',
-      title: '更新时间',
-      width: '136px',
-      render: (persona) => <span className="mono cell-sub">{fmtTimeSmart(persona.updatedAt)}</span>,
-    },
-    {
-      key: 'actions',
-      title: '',
-      width: '200px',
-      align: 'right',
-      render: (persona) => (
-        <div className="row-actions">
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
-            disabled={persona.active || activatingId === persona.id}
-            onClick={() => void activate(persona)}
-          >
-            {activatingId === persona.id ? '激活中…' : persona.active ? '已生效' : '设为生效'}
-          </button>
-          <button type="button" className="btn btn-sm btn-ghost" onClick={() => openEdit(persona)}>编辑</button>
-          <button type="button" className="btn btn-sm btn-danger-text" onClick={() => setDeleteTarget(persona)}>删除</button>
-        </div>
-      ),
-    },
-  ];
+  const linkedProfiles = (id: string) => profiles.filter(profile => readActiveCardId(profile.data) === id);
+  const defaultCard = personas.data?.find(card => card.active);
+  const [preview, setPreview] = useState(false);
 
-  const closeEditor = useDrawerDraft(drawer !== null, form, '「' + (bot?.name || botId) + '」的人格卡', () => setDrawer(null));
+  const closeEditor = useDrawerDraft(editor !== null, form, '「' + (bot?.name || botId) + '」的人格卡', () => setEditor(null));
 
   if (bots.length === 0) {
     return (
@@ -219,58 +172,27 @@ export function PersonasPage() {
   }
 
   return (
-    <div className="page">
+    <>
+    <div className="page library-page" hidden={editor !== null}>
       <PageHeader
         title="人格卡"
-        description={'当前机器人：' + (bot?.name || botId) + '。激活一张卡会原子写入 bot 工作目录的 persona.md；同 bot 只有一张生效。'}
+        description="配置档可以单独指定人格卡。未指定时使用机器人的默认人设。"
         actions={<button type="button" className="btn btn-primary" onClick={openCreate}>新建人格卡</button>}
       />
 
-      <div className="hint-strip">
-        <span className="hint-label">生效链路</span>
-        <span className="hint-text">
-          {activeProfile ? (
-            <>
-              默认配置档「{activeProfile.name}」：
-              {activeProfileCardId
-                ? (activeProfileCard
-                  ? <>绑定人格卡 <strong>{activeProfileCard.name}</strong></>
-                  : <Badge tone="danger">引用的卡 {activeProfileCardId} 不存在</Badge>)
-                : '未指定 activeCardId（回退读取 bot 目录 persona.md）'}
-              。
-            </>
-          ) : 'Profile 设置项 persona.activeCardId → 命中的人格卡内容进入提示段；留空则读取 bot 目录下的 persona.md。'}
-        </span>
-        <div className="row-actions">
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
-            onClick={() => navigate('/profiles?group=dialog&section=persona')}
-          >
-            人设与提示设置 →
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
-            onClick={() => navigate('/profiles?editor=preview')}
-          >
-            提示词预览 →
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
-            onClick={() => navigate('/models?tab=llm')}
-          >
-            对话模型 →
-          </button>
-        </div>
+      <div className="library-context">
+        <span>机器人默认人设 · <strong>{defaultCard?.name || '工作目录中的人设文件'}</strong></span>
+        {activeProfile && <span>默认配置档「{activeProfile.name}」 · {activeProfileCardId ? activeProfileCard?.name || '引用已失效' : '跟随机器人'}</span>}
+        <a href="#/profiles?group=dialog&section=persona">设置人设</a>
+        <a href="#/profiles?editor=preview">预览提示词</a>
+        <a href="#/models?tab=llm">对话模型</a>
       </div>
 
       {brokenBindings.length > 0 ? (
         <div className="note note-error" role="alert">
           <span className="note-title">检测到 {brokenBindings.length} 份配置档引用了不存在的人格卡</span>
           <span className="note-text">
-            {brokenBindings.map((b) => '「' + b.profileName + '」(' + b.cardId + ')').join('、')}，请前往对应配置档重新选择生效人格卡或清空回退 persona.md。
+            {brokenBindings.map((b) => '「' + b.profileName + '」(' + b.cardId + ')').join('、')}，请重新选择人格卡或恢复跟随机器人。
           </span>
           <button
             type="button"
@@ -286,7 +208,7 @@ export function PersonasPage() {
         <header className="panel-head">
           <div>
             <h2 className="panel-title">全部人格卡</h2>
-            <p className="panel-desc">共 {personas.data?.length ?? 0} 张；生效卡排在首位。</p>
+            <p className="panel-desc">显示 {rows.length} / {personas.data?.length ?? 0} 张</p>
           </div>
           <div className="panel-tools">
             <label className="toolbar-search">
@@ -294,7 +216,7 @@ export function PersonasPage() {
               <input
                 className="input search-input"
                 data-search-input
-                placeholder="按名称 / 内容过滤"
+                aria-label="筛选人格卡" placeholder="搜索名称或人设内容"
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
               />
@@ -303,33 +225,39 @@ export function PersonasPage() {
           </div>
         </header>
         <div className="panel-body flush">
-          {personas.error && !personas.error.unimplemented && !personas.data ? (
+          {personas.error ? (
             <div className="panel-pad"><ErrorNote error={personas.error} onRetry={personas.reload} /></div>
           ) : (
-            <DataTable
-              columns={columns}
-              rows={rows}
-              rowKey={(persona) => persona.id}
-              loading={personas.loading}
-              empty={(
-                <EmptyState
-                  title={filter ? '没有匹配的人格卡' : '还没有人格卡'}
-                  description={filter ? '换个关键词试试。' : '人格卡只存人设文本；模型、回复策略等放在配置档里。'}
-                  action={filter
-                    ? <button type="button" className="btn btn-sm" onClick={() => setFilter('')}>清空过滤</button>
-                    : <button type="button" className="btn btn-primary btn-sm" onClick={openCreate}>新建人格卡</button>}
-                />
-              )}
-            />
+            personas.loading ? <p className="panel-pad" role="status">正在读取人格卡…</p> : rows.length ? rows.map(card => {
+              const linked = linkedProfiles(card.id);
+              return <article key={card.id} className="library-row persona-row">
+                <span className="persona-initial" aria-hidden="true">{Array.from(card.name)[0]}</span>
+                <div className="library-summary">
+                  <div className="library-title">
+                    <button type="button" onClick={() => openEdit(card)}>{card.name}</button>
+                    {card.active && <Badge tone="ok">机器人默认</Badge>}
+                  </div>
+                  <p>{truncate(card.content.replace(/\s+/g, ' '), 100) || '尚未填写人设'}</p>
+                  <div className="library-meta">{linked.length ? '指定使用 · ' + linked.map(p => p.name).join('、') : '没有配置档单独指定'} · {fmtTimeSmart(card.updatedAt)} 更新</div>
+                </div>
+                <div className="row-actions">
+                  {!card.active && <button type="button" className="btn btn-sm btn-ghost" disabled={!!activatingId} onClick={() => void activate(card)}>
+                    {activatingId === card.id ? '设置中…' : '设为默认'}</button>}
+                  <button type="button" className="btn btn-sm" onClick={() => openEdit(card)}>编辑</button>
+                  <button type="button" className="btn btn-sm btn-danger-text" onClick={() => setDeleteTarget(card)}>删除</button>
+                </div>
+              </article>;
+            }) : <EmptyState title={filter ? '没有匹配的人格卡' : '还没有人格卡'}
+              description={filter ? '换个关键词试试。' : '新建一张人格卡，描述机器人的角色与说话方式。'}
+              action={filter ? <button className="btn" type="button" onClick={() => setFilter('')}>清空筛选</button> : undefined} />
           )}
         </div>
       </section>
-
-      <Drawer
+    </div>
+      {editor !== null && <ContentEditor back="人格卡" busy={saving}
         targetBot={{ id: botId, name: bot?.name }}
-        open={drawer !== null}
-        title={drawer?.mode === 'edit' ? '编辑人格卡' : '新建人格卡'}
-        subtitle={drawer?.mode === 'edit' && drawer.persona?.active ? '该卡生效中：保存内容会同步 persona.md' : '人设文本只影响提示段，不改数据与工具策略'}
+        title={editor?.mode === 'edit' ? '编辑人格卡' : '新建人格卡'}
+        subtitle={editor?.mode === 'edit' && editor.persona?.active ? '这是机器人的默认人设，保存时会同步到 persona.md。' : '人设决定助手的角色和说话方式。模型与工具权限由配置档管理。'}
         onClose={() => { if (!saving) closeEditor(); }}
         footer={(
           <>
@@ -341,7 +269,11 @@ export function PersonasPage() {
         )}
       >
         <div className="form-stack">
-          <Field label="名称" htmlFor="persona-name" required help="例如：默认人设 / 深夜模式 / 客服口径。">
+          {editor.persona && <div className="library-context">
+            <span>指定使用 · {linkedProfiles(editor.persona.id).map(p => p.name).join('、') || '暂无'}</span>
+            <CopyButton text={editor.persona.id} label="复制人格卡 ID" />
+          </div>}
+          <Field label="人格卡名称" htmlFor="persona-name" required>
             <input
               id="persona-name"
               className="input"
@@ -349,7 +281,23 @@ export function PersonasPage() {
               onChange={(event) => setForm({ ...form, name: event.target.value })}
             />
           </Field>
-          <Field label="人设内容" htmlFor="persona-content" wide help="Markdown 纯文本；会作为 persona 段注入提示词。">
+          <div className="library-title">
+            <div className="segmented" role="group" aria-label="人设视图">
+              <button type="button" className={'seg-btn' + (!preview ? ' active' : '')} aria-pressed={!preview} onClick={() => setPreview(false)}>编辑人设</button>
+              <button type="button" className={'seg-btn' + (preview ? ' active' : '')} aria-pressed={preview} onClick={() => setPreview(true)}>阅读预览</button>
+            </div>
+            <span className="library-meta">{Array.from(form.content).length} 字</span>
+            {!preview && form.content === '' && <button type="button" className="btn btn-ghost btn-sm"
+              onClick={() => {
+                setForm({ ...form, content: '## 角色\n\n\n## 说话方式\n\n\n## 回答边界\n' });
+                requestAnimationFrame(() => {
+                  const text = document.querySelector<HTMLTextAreaElement>('#persona-content');
+                  text?.focus();
+                  text?.setSelectionRange(6, 6);
+                });
+              }}>插入人设提纲</button>}
+          </div>
+          {preview ? <div className="document-body">{form.content || '尚未填写人设'}</div> : <Field label="人设内容" htmlFor="persona-content" wide help="可按角色、说话方式和回答边界分段，保留原有 Markdown。">
             <textarea
               id="persona-content"
               className="input textarea persona-editor"
@@ -358,10 +306,10 @@ export function PersonasPage() {
               placeholder={CONTENT_PLACEHOLDER}
               onChange={(event) => setForm({ ...form, content: event.target.value })}
             />
-          </Field>
+          </Field>}
           {formError ? <p className="field-error" role="alert">{formError}</p> : null}
         </div>
-      </Drawer>
+      </ContentEditor>}
 
       <ConfirmDialog
         open={deleteTarget !== null}
@@ -369,7 +317,8 @@ export function PersonasPage() {
         message={(
           <span>
             删除 <strong>{deleteTarget?.name}</strong>？
-            {deleteTarget?.active ? '它是当前生效卡：删除后 persona.activeCardId 指向的卡将不存在，需要重新选择。' : '该操作不可撤销。'}
+            {deleteTarget?.active ? '它是机器人的默认人设。' : '该操作不可撤销。'}
+            {deleteTarget && linkedProfiles(deleteTarget.id).length > 0 && '以下配置档将失去引用：' + linkedProfiles(deleteTarget.id).map(p => p.name).join('、') + '。'}
             {' '}persona.md 文件不会被删除。
           </span>
         )}
@@ -378,6 +327,6 @@ export function PersonasPage() {
         onCancel={() => { if (!deleting) setDeleteTarget(null); }}
         onConfirm={() => void confirmDelete()}
       />
-    </div>
+    </>
   );
 }

@@ -12,6 +12,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { EmptyState } from './EmptyState';
 import { ErrorNote } from './ErrorNote';
 import { SchemaForm } from './SchemaForm';
+import { modelPairError } from '../lib/modelFields';
 import { Tabs } from './Tabs';
 import { pathsToPatch } from '../lib/objects';
 import { useDraftGuard } from '../state/useDraftGuard';
@@ -86,6 +87,8 @@ export function DefaultsEditor() {
 
   const save = async () => {
     if (dirtyCount === 0 || saving) return;
+    const issue = modelPairError(values, dirty);
+    if (issue) return notify('error', issue);
     setSaving(true);
     setError('');
     try {

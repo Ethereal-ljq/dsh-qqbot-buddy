@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Buddy · 记忆页布局与夜间配色试读</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 system-ui,"Microsoft Yahei",sans-serif;color-scheme:dark;--bg:#191c22;--panel:#252830;--ink:#dedfe4;--sub:#b9bec9;--note:#9da5b3;--line:#393e47;--control:#747e91;--accent:#b2a9e5;--on:#252036}
+body.cool{--bg:#111324;--panel:#1d2139;--ink:#f0f0ff;--sub:#c8cce8;--note:#a1a9cb;--line:#343955;--control:#545a79;--accent:#b5abff;--on:#0c1516}
+main,header{max-width:1000px;margin:auto;padding:20px 28px}header,.bar,.row,.tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.bar,.row{justify-content:space-between}header{font-size:14px;color:var(--sub);border-bottom:1px solid var(--line)}
+button,input,select{background:var(--panel);color:var(--ink);border:1px solid var(--control);border-radius:8px;font:inherit;padding:8px 13px;min-height:44px;max-width:100%}button,select,summary{cursor:pointer}
+button.primary{background:var(--accent);color:var(--on);border-color:transparent;font-weight:600}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}button:hover{border-color:var(--accent)}
+h1{font-size:26px;margin:6px 0}h2{font-size:17px;margin:0}p{margin:6px 0;color:var(--sub)}small,footer{color:var(--note);font-size:14px}
+section{background:var(--panel);border-radius:12px;margin:16px 0;padding:6px 20px}
+.row{padding:18px 0}.row+.row{border-top:1px solid var(--line)}.row div{flex:1;min-width:0;overflow-wrap:anywhere}
+.tools input{flex:1;min-width:130px}summary{padding:13px 0;color:var(--sub)}details p{padding-bottom:12px}
+#health section{padding:20px}#health .metrics{border:1px solid var(--line);padding:20px;display:flex;gap:28px;flex-wrap:wrap;margin:14px 0}
+.metrics b{display:block;font-size:22px}#health .empty{padding:22px;text-align:center;border:1px dashed var(--control)}
+#health{display:none}.dense #health{display:block}.dense #compact{display:none}.dense section{border:1px solid var(--line)}
+footer{margin:26px 0}label{display:flex;gap:8px;align-items:center}#editor input{display:block;width:100%;margin:14px 0}#editor{padding:20px}
+[hidden]{display:none!important} @media(max-width:620px){main,header{padding:14px 16px}header strong{width:100%}header label{flex:1;display:grid;gap:4px}select{width:100%}section{padding:4px 14px}.row{gap:8px}.tools{gap:8px}.bar .tools{width:100%}}
+</style>
+<header><strong>Buddy　/　夜间试读</strong>
+<label>布局<select id="layout"><option>列表优先</option><option>维护优先</option></select></label>
+<label>配色<select id="palette"><option>柔和石墨</option><option>现版靛蓝</option></select></label></header>
+<main>
+<small>山谷读书会　/　数据</small>
+<div class="bar"><h1>记忆</h1><button class="primary" id="add">新增记忆</button></div>
+<div id="health">
+<section><h2>提炼健康度</h2><p>自动提炼最近的处理结果，按会话统计。</p>
+<div class="metrics"><span>最近提炼<b>—</b></span><span>今日提炼<b>0</b></span><span>连续失败<b>0</b></span></div><div class="empty">还没有提炼记录</div></section>
+<section><h2>睡眠整理与向量增强</h2><p>查看过期记忆清理与向量检索进度。</p>
+<div class="metrics"><span>睡眠整理<b>0</b></span><span>过期情景<b>0</b></span><span>向量增强<b>未启用</b></span></div></section>
+</div>
+<details id="compact"><summary>记忆维护 · 暂无提炼记录，向量检索未启用</summary>
+<p>今日提炼 0 次，连续失败 0 次，过期情景 0 条。仍可使用关键词检索。</p></details>
+<div class="tools"><input type="search" id="query" aria-label="搜索记忆" placeholder="搜索记忆内容"><small id="count"></small></div>
+<section id="editor" hidden><h2 id="heading"></h2><input aria-label="记忆内容" id="draft"><div class="tools"><button class="primary" id="save">保存到示例</button><button id="cancel">取消</button></div></section>
+<section id="list"></section>
+<footer>交互草图 · 仅使用示例数据，刷新即还原。切换布局只比较内容顺序，切换配色只比较颜色。现版布局为简化示意。</footer>
+</main>
+<script>
+const by=id=>document.getElementById(id), items=['读书会每周六晚上八点开始，提前十分钟开放讨论。','阿梨喜欢用简短的要点回顾上周读过的章节。','下次活动的主题是城市与自然，地点待定。','周末徒步遇雨改为室内分享。'];
+let index=-1,trigger;
+by('layout').onchange=e=>document.body.classList.toggle('dense',!!e.target.selectedIndex);
+by('palette').onchange=e=>document.body.classList.toggle('cool',!!e.target.selectedIndex);
+function edit(i,button){trigger=button;index=i;by('heading').textContent='山谷读书会 · '+(i<0?'新增':'编辑')+'记忆';by('draft').value=items[i]||'';by('editor').hidden=false;by('list').hidden=true;by('add').disabled=by('query').disabled=true;by('draft').focus()}
+function draw(){
+const list=by('list');list.replaceChildren();
+items.forEach((text,i)=>{if(!text.includes(by('query').value.trim()))return;
+const row=document.createElement('div'),col=document.createElement('div'),note=document.createElement('small'),button=document.createElement('button');
+row.className='row';col.textContent=text;note.textContent='手动录入 · 山谷读书会';col.append(document.createElement('br'),note);button.textContent='编辑';button.onclick=()=>edit(i,button);row.append(col,button);list.append(row)});
+by('count').textContent=list.childElementCount+' 条';if(!list.childElementCount)list.textContent='没有匹配的记忆'}
+function closeEdit(){by('list').hidden=false;by('editor').hidden=true;by('add').disabled=by('query').disabled=false;trigger.focus()}
+by('cancel').onclick=closeEdit;by('add').onclick=e=>edit(-1,e.currentTarget);
+by('save').onclick=()=>{const value=by('draft').value.trim();if(!value)return by('draft').focus();if(index<0)items.unshift(value);else items[index]=value;closeEdit();draw();by('query').focus()};
+by('query').oninput=draw;draw();
+</script>
+</html>

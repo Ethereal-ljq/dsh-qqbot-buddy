@@ -14,6 +14,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import { api, toApiError } from '../api/client';
+import { modelPairError } from '../lib/modelFields';
 import type {
   ModelSlot, TtsAudioList, TtsField, TtsGroup, TtsKind, TtsPrepareResult, TtsProvider, TtsProviderInput,
   TtsTestResult,
@@ -90,6 +91,18 @@ function audioDataUrl(result: TtsTestResult): string {
   return 'data:' + mime + ';base64,' + (result.audioBase64 ?? '');
 }
 
+const modelLabels: Record<string, { label: string; help?: string }> = {
+  'model.provider': { label: '模型供应商', help: '选择已在宿主中配置的服务。' },
+  'model.model': { label: '对话模型', help: '选择与供应商对应的模型。' },
+  'model.reasoningEffort': { label: '推理强度', help: '留空时由模型决定。' },
+  'model.preset': { label: '助手预设', help: '留空使用内置精简组合。' },
+  'vision.provider': { label: '视觉供应商', help: '留空时由宿主选择服务。' },
+  'vision.model': { label: '识图模型', help: '供独立识图和读图工具使用。' },
+  'vision.inlineImages': { label: '直接发送图片', help: '仅在对话模型看图时有效。' },
+  'voice.enabled': { label: '启用语音回复', help: '开启后，助手可以向 QQ 发送语音。' },
+  'voice.provider': { label: '语音供应商', help: '留空使用全局默认供应商。' },
+};
+
 export function ModelsPage() {
   const { bot, botId, bots, profiles, activeProfile, notify, reloadState } = useApp();
 
@@ -149,7 +162,6 @@ export function ModelsPage() {
   useEffect(() => { setDirty({}); }, [selectedId]);
 
   const slotList = slots.data?.slots ?? [];
-  const readySlots = slotList.filter((slot) => slot.status === 'ready');
   const plannedSlots = slotList.filter((slot) => slot.status === 'planned');
 
   const modelTabs = useMemo<ModelTab[]>(() => {
@@ -192,6 +204,8 @@ export function ModelsPage() {
     if (keys.length === 0) return;
     const patch: Record<string, unknown> = {};
     for (const key of keys) patch[key] = dirty[key];
+    const issue = modelPairError(selected.data, patch);
+    if (issue) return notify('error', issue);
     setSaving(true);
     try {
       await api.updateProfile(selected.id, { data: pathsToPatch(patch) });
@@ -438,8 +452,8 @@ export function ModelsPage() {
         <EmptyState
           tone="pending"
           compact
-          title="设置 schema 尚未装配"
-          description="core/config/schema.js 的 schemaPayload() 提供字段元数据；装配后本页自动出现对应设置项。"
+          title="暂时无法读取模型设置"
+          description="请检查插件是否已正常加载。"
           endpoint="GET /api/schema"
         />
       );
@@ -458,12 +472,14 @@ export function ModelsPage() {
     }
     return (
       <SchemaForm
-        payload={schema.data}
+        payload={{ ...schema.data, items: schema.data.items
+          .filter(item => item.key !== 'vision.mode')
+          .map(item => ({ ...item, ...modelLabels[item.key] })) }}
         sectionId={section}
         values={selected?.data ?? {}}
         dirty={dirty}
         scopes={['profile']}
-        showScope={false} showProfileSource
+        showScope={false} showProfileSource disabled={saving}
         optionsRevision={optionsRevision}
         onChange={(key, value) => setDirty((prev) => ({ ...prev, [key]: value }))}
       />
@@ -474,11 +490,12 @@ export function ModelsPage() {
   const saveBarFor = (section: string): ReactNode => {
     const count = dirtyCountFor(section);
     const others = totalDirtyCount - count;
+    if (!count && !others && !saving) return null;
     return (
       <footer className="panel-foot save-bar">
         <span className={'save-hint' + (count > 0 ? ' dirty' : '')}>
-          {count > 0 ? '本页 ' + count + ' 项未保存' : '本页修改已保存'}
-          {others > 0 ? '；其他 tab 另有 ' + others + ' 项' : ''}
+          {count > 0 ? '本页 ' + count + ' 项未保存' : '本页没有待保存的修改'}
+          {others > 0 ? '，其他分区还有 ' + others + ' 项未保存' : ''}
         </span>
         <div className="row-actions">
           <button
@@ -720,7 +737,6 @@ export function ModelsPage() {
 
   const renderProviderGroup = (view: { group: TtsGroup; kinds: TtsKind[]; providers: TtsProvider[] }): ReactNode => {
     const { group, kinds: groupKinds, providers: groupProviders } = view;
-    const groupDefault = groupProviders.find((provider) => provider.id === defaultProvider) || null;
     return (
       <section className="provider-group" key={group.id}>
         <header className="provider-group-head">
@@ -728,7 +744,6 @@ export function ModelsPage() {
             <h3 className="provider-group-title">
               {group.label}
               <span className="provider-group-count mono">{groupProviders.length} 个</span>
-              {groupDefault ? <Badge tone="info">全局默认：{groupDefault.name}</Badge> : null}
             </h3>
             <p className="provider-group-desc">{group.desc || '该类供应商用于语音合成。'}</p>
           </div>
@@ -744,25 +759,7 @@ export function ModelsPage() {
           </div>
         </header>
         {groupProviders.length === 0 ? (
-          <div className="provider-group-empty">
-            {groupKinds.length === 0 ? (
-              <span className="muted">该分组暂无可用的供应商类型（等后端 kinds 元数据接入）。</span>
-            ) : (
-              <>
-                <span className="muted">
-                  {group.id === 'default'
-                    ? '还没有默认音色供应商；'
-                    : group.id === 'clone'
-                      ? '还没有克隆供应商；'
-                      : '还没有文字设计供应商；'}
-                  新增一个后即可在下方配置档选用或试听。
-                </span>
-                <button type="button" className="btn btn-sm btn-primary" onClick={() => openCreateProvider(group.id)}>
-                  新增{group.label}
-                </button>
-              </>
-            )}
-          </div>
+          <p className="provider-group-empty">{groupKinds.length ? '尚未添加供应商。' : '暂时没有可用的供应商类型。'}</p>
         ) : (
           <div className="provider-grid">{groupProviders.map(renderProviderCard)}</div>
         )}
@@ -774,14 +771,10 @@ export function ModelsPage() {
     <section className="panel">
       <header className="panel-head">
         <div>
-          <h2 className="panel-title">TTS 供应商（全局）</h2>
-          <p className="panel-desc">
-            四类能力分开配置：<strong>默认音色</strong>（内置/预置音色）、<strong>音色克隆</strong>（选本机音频样本）、<strong>文字设计</strong>（自然语言描述声音）、<strong>语音识别 ASR</strong>（入站语音转文字，不参与合成）。
-            所有配置档共用；API Key 只写不读，列表只显示是否已配置。
-          </p>
+          <h2 className="panel-title">语音供应商 · 全局</h2>
+          <p className="panel-desc">所有机器人共用。语音识别负责把收到的语音转成文字，其他分组用于生成语音。</p>
         </div>
         <div className="panel-tools">
-          {defaultProvider !== '' ? <Badge tone="info">全局默认：{defaultProviderName}</Badge> : <span className="muted">未设置全局默认</span>}
           <button type="button" className="btn btn-sm btn-ghost" onClick={() => providers.reload()} disabled={providers.loading}>刷新</button>
         </div>
       </header>
@@ -820,35 +813,37 @@ export function ModelsPage() {
           ? providerGroups.map(renderProviderGroup)
           : null}
       </div>
-      <p className="panel-note mono">
-        数据来源 GET /api/models/tts/providers · kinds/groups GET /api/models/tts/kinds · 克隆样本选择 GET /api/models/tts/audio/list · 试听 POST /api/models/tts/providers/:id/test
-      </p>
     </section>
   );
 
   // ── 各 tab 内容 ──────────────────────────────────────────
+  const routeValue = (key: string) => String(dirty[key] ?? getPath(selected?.data, key) ?? '').trim();
+  const provider = routeValue('model.provider');
+  const model = routeValue('model.model');
+  const extraction = routeValue('memory.extractModel');
+  const extractionProvider = routeValue('memory.extractProvider');
   const llmContent = currentTab ? (
     <>
-      <div className="hint-strip">
-        <span className="hint-label">说明</span>
-        <span className="hint-text">
-          供应商由宿主管控：provider / model 候选来自宿主 llm 服务，本页只保存配置档级别的覆盖，留空表示跟随宿主默认。
-        </span>
-        {catalog.data?.warning ? (
-          <span className="hint-warning">{catalog.data.warning}</span>
-        ) : catalog.data ? (
-          <span className="muted mono">{catalog.data.providers.length} provider · {catalog.data.models.length} model</span>
-        ) : null}
-      </div>
       <section className="panel">
         <header className="panel-head">
           <div>
-            <h2 className="panel-title">对话模型路由</h2>
-            <p className="panel-desc">推理强度 / agent preset 由本插件按配置档覆盖；保存后对运行中的机器人下一条消息生效。</p>
+            <h2 className="panel-title">对话模型</h2>
+            <p className="panel-desc">更换模型会同步到使用此配置档的会话。留空时沿用会话选择，新会话使用宿主默认模型。</p>
           </div>
         </header>
+        {catalog.error && <ErrorNote error={catalog.error} onRetry={catalog.reload} compact />}
+        {catalog.data?.warning && <p className="panel-pad hint-warning">{catalog.data.warning}</p>}
         <div className="panel-body">{renderSchemaSection(currentTab.section)}</div>
         {saveBarFor(currentTab.section)}
+      </section>
+      <section className="panel model-uses">
+        <h2 className="panel-title">其他任务使用的模型</h2>
+        <p className="panel-desc">{dirtyCountFor('model') ? '按当前编辑内容预览，保存后生效。' : '按当前配置档显示。'}</p>
+        <dl className="kv">
+          <div className="kv-row"><dt>群日报与关系评估</dt><dd>{provider && model ? provider + ' / ' + model : '宿主默认'}</dd></div>
+          <div className="kv-row"><dt>记忆提炼</dt><dd>{extraction && extractionProvider ? extractionProvider + ' / ' + extraction : '跟随对话模型'}</dd></div>
+        </dl>
+        <a href={'#/profiles?section=memory&profile=' + encodeURIComponent(selectedId)}>调整记忆提炼设置 →</a>
       </section>
     </>
   ) : null;
@@ -856,6 +851,7 @@ export function ModelsPage() {
   // 模式卡片可直接点击切换；dirty 优先，保存前也能看到选中态。
   const visionMode = String(dirty['vision.mode'] ?? getPath(selected?.data ?? {}, 'vision.mode', 'llm'));
   const pickVisionMode = (mode: 'llm' | 'dedicated') => {
+    if (mode === visionMode || saving) return;
     setDirty((prev) => ({ ...prev, 'vision.mode': mode }));
   };
   const visionContent = currentTab ? (
@@ -869,13 +865,13 @@ export function ModelsPage() {
           onClick={() => pickVisionMode('llm')}
         >
           <div className="mode-card-head">
-            <span className="mode-name">跟随 LLM 自带视觉</span>
+            <span className="mode-name">对话模型看图</span>
             {visionMode !== 'dedicated' ? <Badge tone="ok">当前</Badge> : null}
           </div>
           <p className="mode-desc">
-            图片处理走 LLM 自身的多模态能力：图片直接内联进对话上下文，不需要额外模型；同一模型既看文字也看图片。
+            直接把图片交给支持看图的对话模型。
           </p>
-          <p className="mode-desc muted">适合绝大多数场景；内联按「每轮最多图片 / 图片总字节上限」裁剪。</p>
+
         </button>
         <button
           type="button"
@@ -889,9 +885,9 @@ export function ModelsPage() {
             {visionMode === 'dedicated' ? <Badge tone="ok">当前</Badge> : null}
           </div>
           <p className="mode-desc">
-            图片不内联，改由下方指定的视觉模型通过 qqbot_describe_image 阅读：可以用更强的视觉模型配更便宜的对话模型。
+            先由独立模型读图，再把文字结果交给对话模型。
           </p>
-          <p className="mode-desc muted">需填写 provider / model；读图结果会作为文本回填给对话模型。</p>
+
         </button>
       </div>
       <section className="panel">
@@ -899,8 +895,7 @@ export function ModelsPage() {
           <div>
             <h2 className="panel-title">视觉模型设置</h2>
             <p className="panel-desc">
-              按配置档生效：默认跟随 LLM（内联图片）；选「独立视觉模型」后当前消息图片不再内联、改由下方模型阅读。
-              无论哪种模式，显式调用 qqbot_describe_image 时都会优先使用这里配置的 provider / model。
+              {visionMode === 'dedicated' ? '请为独立识图选择供应商和模型。' : '直接看图时，下方识图模型仅供专用读图工具使用。'}
             </p>
           </div>
         </header>
@@ -912,11 +907,10 @@ export function ModelsPage() {
 
   const voiceContent = currentTab ? (
     <>
-      {providerPanel}
       <section className="panel">
         <header className="panel-head">
           <div>
-            <h2 className="panel-title">当前配置档：{selected?.name ?? '—'}</h2>
+            <h2 className="panel-title">语音回复</h2>
             <p className="panel-desc">
               语音合成按配置档生效；供应商留空跟随全局默认
               {defaultProvider !== ''
@@ -924,16 +918,14 @@ export function ModelsPage() {
                 : '（当前未设置，回退到第一个启用的供应商）'}。
             </p>
           </div>
-          <div className="panel-tools">
-            <span className="muted">全局默认在上方「TTS 供应商（全局）」里设置</span>
-          </div>
+
         </header>
         <div className="panel-body">
           <div className="form-stack">
-            {providerList.length === 0 && !providers.loading && !providers.error ? (
+            {ttsProviderList.length === 0 && !providers.loading && !providers.error ? (
               <div className="note note-pending compact">
                 <span className="note-title">还没有 TTS 供应商</span>
-                <span className="note-text">先在上方「TTS 供应商」里新增一个；否则语音合成不可用，供应商选择只能留空。</span>
+                <span className="note-text">请在下方添加语音供应商后再启用语音回复。</span>
               </div>
             ) : null}
             {renderSchemaSection('voice')}
@@ -941,6 +933,7 @@ export function ModelsPage() {
         </div>
         {saveBarFor('voice')}
       </section>
+      {providerPanel}
     </>
   ) : null;
 
@@ -969,17 +962,11 @@ export function ModelsPage() {
 
   const genericContent = currentTab ? (
     <>
-      <div className="hint-strip">
-        <span className="hint-label">扩展</span>
-        <span className="hint-text">{currentTab.slot?.desc || '该模型类型由 model-slots 注册，表单来自 settings schema。'}</span>
-      </div>
       <section className="panel">
         <header className="panel-head">
           <div>
             <h2 className="panel-title">{currentTab.label}</h2>
-            <p className="panel-desc">
-              这是 model-slots 注册的扩展类型，表单来自 settings schema 的「{currentTab.section}」分节；新增类型无需改前端。
-            </p>
+            <p className="panel-desc">{currentTab.slot?.desc}</p>
           </div>
           {currentTab.id === 'embedding' ? (
             <div className="panel-tools">
@@ -1002,17 +989,11 @@ export function ModelsPage() {
 
   const moreContent = (
     <>
-      <div className="hint-strip">
-        <span className="hint-label">扩展点</span>
-        <span className="hint-text">
-          模型类型由 core/model-slots.js 的插槽注册表声明：ready 类型自动出现 tab，planned 类型只展示规划；新增类型不需要改前端页面。
-        </span>
-        <span className="muted mono">ready {readySlots.length} · planned {plannedSlots.length}</span>
-      </div>
+      <p className="page-desc">以下能力仍在规划中，暂时无法配置。</p>
       {plannedSlots.length === 0 ? (
         <EmptyState
           title="暂无预留类型"
-          description="所有已注册的模型类型都已接入；后续新增类型只要在 core/model-slots.js 注册即可出现在这里。"
+          description="目前没有其他待接入的模型类型。"
           endpoint="GET /api/models/slots"
         />
       ) : (
@@ -1024,13 +1005,6 @@ export function ModelsPage() {
                 <Badge tone="idle">预留</Badge>
               </div>
               <p className="slot-desc">{slot.desc || '尚未提供说明。'}</p>
-              {slot.extend ? (
-                <div className="slot-extend">
-                  <span className="slot-extend-label">扩展点</span>
-                  {slot.extend}
-                </div>
-              ) : null}
-              <p className="slot-meta mono">slot id: {slot.id}</p>
             </article>
           ))}
         </div>
@@ -1041,7 +1015,7 @@ export function ModelsPage() {
   // ── 渲染 ────────────────────────────────────────────────
   const tabItems = modelTabs.map((item) => ({
     id: item.id,
-    label: item.label,
+    label: item.id === 'llm' ? '对话模型' : item.id === 'vision' ? '图片理解' : item.id === 'voice' ? '语音' : item.label,
     count: item.id === MORE_TAB ? plannedSlots.length : dirtyCountFor(item.section) || undefined,
   }));
 
@@ -1053,8 +1027,8 @@ export function ModelsPage() {
     <section className="panel"><div className="panel-pad">
       <EmptyState
         tone="pending"
-        title="模型类型插槽尚未装配"
-        description="core/model-slots.js 的 slotsPayload() 会声明可用的模型类型；装配后本页自动出现对应 tab。"
+        title="暂时没有可配置的模型类型"
+        description="请检查插件是否已正常加载。"
         endpoint="GET /api/models/slots"
       />
     </div></section>
@@ -1108,14 +1082,14 @@ export function ModelsPage() {
   }
 
   return (
-    <div className="page">
+    <div className="page preferences model-settings">
       <PageHeader
-        title="模型"
-        description="LLM / 视觉 / 语音的统一入口：TTS 供应商为全局配置，其余按配置档生效。"
+        title="模型中心"
+        description="按配置档选择模型，语音供应商由所有机器人共用。"
         meta={(
           <span className="cell-inline">
             <Badge tone="info">{bot?.name || botId}</Badge>
-            {selected && activeProfile?.id === selected.id ? <Badge tone="ok">默认配置档</Badge> : null}
+
             {totalDirtyCount > 0 ? <Badge tone="warn">{totalDirtyCount} 项未保存</Badge> : null}
           </span>
         )}
@@ -1141,17 +1115,16 @@ export function ModelsPage() {
       />
 
       {slotsBody ?? (
-        <>
-          <Tabs items={tabItems} value={currentTab?.id ?? ''} onChange={setTab} />
+        <div className="settings-workspace">
+          <Tabs items={tabItems} value={currentTab?.id ?? ''} onChange={id => { setTab(id); window.scrollTo(0, 0); }} />
+          <div className="settings-content">
           {currentTab?.id === MORE_TAB ? moreContent
             : currentTab?.id === 'llm' ? llmContent
             : currentTab?.id === 'vision' ? visionContent
             : currentTab?.id === 'voice' ? voiceContent
             : genericContent}
-          <p className="page-foot mono">
-            数据来源 GET /api/models/slots · tab 由插槽注册表驱动（ready {readySlots.length} / planned {plannedSlots.length}）
-          </p>
-        </>
+          </div>
+        </div>
       )}
 
       <ConfirmDialog

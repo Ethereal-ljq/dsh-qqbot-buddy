@@ -1,4 +1,4 @@
-// 用法：node test/verify-agent-loop.mjs /path/to/dsh-0.3/node_modules [QQ SDK 的 node_modules] [--crash-only|--parallel-only|--compact-only|--reconnect-only|--tools-only|--leases-only|--schedule-only|--budget-only|--maintenance-only]
+// 用法：node test/verify-agent-loop.mjs /path/to/dsh-0.3/node_modules [QQ SDK 的 node_modules] [--crash-only|--parallel-only|--compact-only|--reconnect-only|--tools-only|--leases-only|--schedule-only|--budget-only|--maintenance-only|--models-only|--care-only|--pressure-only|--policy-only|--custom-pressure-only|--member-text-only]
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -32,6 +32,7 @@ try {
   }
   const fixture = join(profile, 'probe.mjs');
   cpSync(join(root, 'test/agent-loop.fixture.mjs'), fixture);
+  cpSync(join(root, 'test/session-care.fixture.mjs'), join(profile, 'care.mjs'));
   cpSync(join(root, 'test/parallel.fixture.mjs'), join(profile, 'parallel.mjs'));
   cpSync(join(root, 'test/crash.fixture.mjs'), join(profile, 'crash.mjs'));
   cpSync(join(root, 'test/reconnect.fixture.mjs'), join(profile, 'reconnect.mjs'));
@@ -47,6 +48,12 @@ try {
   // 同一份临时 profile 和数据依次交给不同 CLI 进程，不共享 Agent 或进程内缓存。
   const crash = ['crash-before', 'crash-after', 'crash-recover'];
   const phases = maintenanceOnly ? ['maintenance']
+    : process.argv.includes('--member-text-only') ? ['member-text']
+    : process.argv.includes('--policy-only') ? ['care-policy', 'care-policy-resume']
+    : process.argv.includes('--custom-pressure-only') ? ['care-custom']
+    : process.argv.includes('--pressure-only') ? ['care-pressure']
+    : process.argv.includes('--care-only') ? ['care-seed', 'care-repair', 'care-reopen', 'care-verify', 'care-rollback']
+    : process.argv.includes('--models-only') ? ['models', 'models-resume']
     : process.argv.includes('--budget-only') ? ['budget']
     : process.argv.includes('--schedule-only') ? ['schedule']
     : process.argv.includes('--leases-only') ? ['leases']
@@ -57,6 +64,23 @@ try {
     : process.argv.includes('--crash-only') ? crash
     : ['main', 'resume', 'no-model', 'gateway', 'reconnect', 'replay', ...crash, 'parallel'];
   for (const phase of phases) {
+    if (phase === 'care-seed' || phase === 'care-repair') {
+      // 仅在临时 profile 重现旧工具截断代理对的实现。
+      const file = 'lib/tools/history-tools.js';
+      const fixed = readFileSync(join(root, file), 'utf8');
+      writeFileSync(join(plugin, file), phase === 'care-seed'
+        ? fixed.replace("import { promptText } from '../core/text/prompt.js';", 'const promptText = (text, limit) => String(text).slice(0, limit);') : fixed);
+    }
+    if (phase === 'care-rollback') {
+      // 在前一个进程彻底退出后还原此临时会话，绝不从外部传入路径。
+      const { sessionId, backup: folder } = JSON.parse(readFileSync(join(profile, 'care.json')));
+      assert.match(folder, /^qqbot-[a-f0-9]{16}-[a-zA-Z0-9]+$/);
+      const root = join(home, 'sessions');
+      const file = readdirSync(root, { recursive: true }).find(f => basename(dirname(f)) === sessionId && f.endsWith('.jsonl.zstd'));
+      const source = join(dir, 'data/backups/sessions', folder, basename(file));
+      renameSync(join(root, file), join(dir, 'after-care.zstd'));
+      cpSync(source, join(root, file));
+    }
     writeFileSync(join(profile, 'cordis.patch.yml'), JSON.stringify([
       { id: 'session-title-llm', disabled: true },
       phase === 'no-model' ? { id: 'agent-default-model', disabled: true } : { id: 'agent-default-model', config: { provider: 'buddy-fixture', model: 'local' } },
@@ -81,6 +105,20 @@ try {
       throw new Error('Agent Loop 探针失败 ' + phase + ' ' + errors.slice(-8).join('\n'));
     }
     console.log(result);
+    if (phase === 'member-text') {
+      const request = readFileSync(join(dir, 'member-request.json'), 'utf8');
+      // JSON.parse 接受孤立代理项，模型端的严格解析器可能拒绝。正常的代理对直接写成 UTF-8。
+      const messages = JSON.parse(request, (key, value) => {
+        assert.ok(key.isWellFormed() && (typeof value !== 'string' || value.isWellFormed()));
+        return value;
+      });
+      assert.ok(Array.isArray(messages));
+      if (process.env.BUDDY_STRICT_JSON) {
+        const check = spawnSync(process.env.BUDDY_STRICT_JSON, { input: request, encoding: 'utf8' });
+        assert.equal(check.status, 0);
+        assert.equal(check.stdout.trim(), 'OK');
+      }
+    }
     if (phase === 'main') {
       // 只操作这次临时 HOME 内的第二个测试会话，两个宿主进程均已停止。
       const { damaged } = JSON.parse(readFileSync(join(profile, 'checkpoint.json'), 'utf8'));

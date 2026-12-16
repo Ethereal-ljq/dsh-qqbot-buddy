@@ -40,7 +40,7 @@ function applyTheme(next: ResolvedTheme, mode: ThemeMode): void {
   root.setAttribute('data-theme-mode', mode);
   root.style.colorScheme = next;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', next === 'dark' ? '#101618' : '#eceee9');
+  if (meta) meta.setAttribute('content', next === 'dark' ? '#191c22' : '#f2f4fa');
 }
 
 let mode: ThemeMode = readMode();

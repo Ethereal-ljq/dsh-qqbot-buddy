@@ -6,7 +6,7 @@
  *  - POST /api/memories/sleep-cleanup（手动执行当前 bot 睡眠整理）
  *  - POST /api/memories/backfill（手动触发当前 bot 向量回填）
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { api, toApiError } from '../api/client';
 import { fmtDateTime, fmtRelative, truncate } from '../lib/format';
@@ -30,11 +30,13 @@ export function MemoryMaintenancePanel({
   botId,
   refreshKey = 0,
   onMutated,
+  onWarning,
 }: {
   botId: string;
   refreshKey?: number;
   /** 睡眠整理或向量回填完成后触发父页面刷新记忆与情景列表。 */
   onMutated?: () => void;
+  onWarning?: (message: string) => void;
 }) {
   const { notify } = useApp();
   const status = useApi(
@@ -47,6 +49,11 @@ export function MemoryMaintenancePanel({
   const data = status.data;
   const sleep = data?.sleepCleanup;
   const emb = data?.embedding;
+
+  const warning = status.error ? '维护状态读取失败'
+    : sleep?.lastRun?.outcome === 'error' ? '最近一次睡眠整理失败'
+    : emb?.lastRun?.outcome === 'error' ? '最近一次向量回填失败' : '';
+  useEffect(() => { onWarning?.(warning); }, [warning, onWarning]);
 
   const triggerSleepCleanup = async () => {
     if (!botId || cleaning) return;

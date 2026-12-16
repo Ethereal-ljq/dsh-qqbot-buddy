@@ -430,6 +430,84 @@ async function maintenanceUsage(model) {
   return { memory: groups(botId), relation: groups(other), replies: sent.length };
 }
 
+async function modelSwitch(ctx, model, resume) {
+  const { host, config } = getRuntime();
+  const { modelSelectionProjectionDefinition: projection } = await import('@deepseek-ai/dsh-agent');
+  async function webSelection(agent) {
+    const events = await agent.session.readEvents();
+    const selection = events.reduce((state, event) => projection.apply(state, event), projection.init());
+    return projection.wire.view(selection).next;
+  }
+  const state = new URL('./model-session.json', import.meta.url);
+  const resolve = model.resolveModel.bind(model);
+  model.resolveModel = async (...args) => ({ ...await resolve(...args), context: { contextWindow: 128000 } });
+  const route = model => ({ provider: 'buddy-fixture', model });
+  if (resume) {
+    const { id, sessionId, profileId } = JSON.parse(readFileSync(state));
+    config.updateProfile(profileId, { data: { model: route('after-restart') } });
+    const { instance } = attach(host, id);
+    const restored = await instance.getOrCreate(peer);
+    assert.equal(restored.sessionId, sessionId);
+    assert.deepEqual(restored.agent.model.current(), route('after-restart'));
+    assert.deepEqual(await webSelection(restored.agent), route('after-restart'));
+    const manual = await instance.getOrCreate('group:other');
+    assert.deepEqual(manual.agent.model.current(), route('manual'));
+    return { restored: true };
+  }
+  const { instance, sent } = setup('model-change');
+  const id = instance.id;
+  const profileId = config.listProfiles(id)[0].id;
+  const other = config.createProfile(id, { name: 'other', data: { model: route('other') } });
+  config.upsertBinding(id, 'qq:group:other', other.id);
+  const isolated = await instance.getOrCreate('group:other');
+  assert.deepEqual(await webSelection(isolated.agent), route('other'));
+  const { agent, sessionId } = await instance.getOrCreate(peer);
+  const adapter = createSessionAdapter({ botRuntime: instance });
+  const { handleCommand } = await import('./node_modules/dsh-qqbot-buddy/lib/qq/commands.js');
+  const query = peerId => handleCommand({ name: 'model', scope: 'group', peerId, manager: adapter });
+  const { routes } = await import('./node_modules/dsh-qqbot-buddy/lib/console/api/profiles.js');
+  const patch = routes.find(r => r.method === 'PATCH');
+  const save = data => patch.handler({ deps: { config }, params: { id: profileId }, body: { data } });
+  const pending = model.pauseNext();
+  await qq(instance, 'before');
+  await pending.entered.promise;
+  try {
+    await save({ model: route('second') });
+    assert.equal(agent.session.requestHeader().config.model, 'local');
+    assert.deepEqual(await webSelection(agent), route('second'));
+  } finally {
+    pending.release.resolve();
+  }
+  await instance.whenIdle(peer);
+  assert.deepEqual(agent.model.current(), route('second'));
+  assert.deepEqual(isolated.agent.model.current(), route('other'));
+  assert.match(await query('fixture'), /buddy-fixture.*second/s);
+  assert.match(await query('cold'), /配置.*second/s);
+  assert.equal(instance.sessions.size, 2);
+  assert.equal(model.calls, 1);
+  await qq(instance, 'after');
+  await instance.whenIdle(peer);
+  assert.equal(agent.session.requestHeader().config.model, 'second');
+  assert.equal(sent.length, 2);
+  isolated.agent.model.select(route('manual'));
+  agent.model.select(route('web'));
+  await save({ reply: { enabled: true } });
+  assert.deepEqual(agent.model.current(), route('web'));
+  assert.match(await query('fixture'), /buddy-fixture.*web/s);
+  await save({ model: { reasoningEffort: 'high' } });
+  assert.deepEqual(agent.model.current(), { ...route('web'), reasoningEffort: 'high' });
+  await save({ model: { reasoningEffort: '' } });
+  config.upsertBinding(id, 'qq:group:fixture', other.id);
+  assert.deepEqual(agent.model.current(), route('other'));
+  config.deleteBinding(config.listBindings(id).find(b => b.scope === 'qq:group:fixture').id);
+  assert.deepEqual(agent.model.current(), route('second'));
+  assert.deepEqual(await webSelection(agent), route('second'));
+  assert.ok(await ctx.get('sessions').flush(agent.session));
+  assert.ok(await ctx.get('sessions').flush(isolated.agent.session));
+  writeFileSync(state, JSON.stringify({ id, sessionId, profileId }));
+  return { modelCalls: model.calls, replies: sent.length, isolated: true };
+}
+
 async function modelBudget(model) {
   // RC.1 切换目标模型前，压缩服务需要适配器声明目标上下文容量。
   const resolve = model.resolveModel.bind(model);
@@ -546,6 +624,41 @@ async function leaseTurn(model) {
 
 async function run(ctx, model, phase) {
   while (!getRuntime()?.host) await delay(30);
+  if (phase === 'member-text') {
+    const { members, config } = getRuntime();
+    const { instance, sent } = setup('member-text');
+    const other = setup('member-text-other');
+    config.patchSettings(instance.id, { members: { enabled: true, injectSender: true } });
+    const affinity = { note: 'a'.repeat(39) + '🌤尾' };
+    const note = 'b'.repeat(79) + '🌤尾';
+    const nicknames = ['c'.repeat(296) + '🌤尾'];
+    members.upsert({ botId: instance.id, openid: 'sender', nickname: '甲', note, profile: { affinity, tags: ['旧\ud800'] } });
+    members.upsert({ botId: instance.id, openid: 'mentioned', nickname: '小乙', profile: { nicknames } });
+    members.upsert({ botId: other.instance.id, openid: 'sender', nickname: '隔离对照', note: 'FOREIGN_MEMBER_MARKER' });
+    let requestJson;
+    model.script = function* (request) {
+      requestJson = JSON.stringify(request.messages);
+      assert.match(requestJson, /【群友】/);
+      assert.ok(requestJson.includes('关系 普通（' + 'a'.repeat(39) + '）'));
+      assert.ok(requestJson.includes('；' + 'b'.repeat(79) + '；'));
+      assert.ok(requestJson.includes('称呼 ' + 'c'.repeat(296)));
+      assert.ok(requestJson.includes('标签 旧�'));
+      assert.doesNotMatch(requestJson, /FOREIGN_MEMBER_MARKER|🌤尾/);
+      yield { type: 'text-delta', index: 0, text: '收到' };
+      yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 1, totalTokens: 11 } };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    };
+    const result = await instance.followup(peer, {
+      text: '小乙今天有空吗', senderId: 'sender', replyTarget: { scope: 'group', targetId: 'fixture', msgId: 'member-text' },
+    });
+    assert.equal(result.ok, true, result.error);
+    await instance.whenIdle(peer);
+    assert.deepEqual(sent, [['member-text', '收到']]);
+    assert.equal(model.calls, 1);
+    assert.equal(members.get({ botId: instance.id, openid: 'sender' }).note, note);
+    writeFileSync('member-request.json', requestJson + '\n');
+    return { calls: model.calls, replies: sent.length, isolated: true };
+  }
   if (phase === 'schedule') {
     const { rootCtx, daily, config } = getRuntime();
     const { routes } = await import('./node_modules/dsh-qqbot-buddy/lib/console/api/reports.js');
@@ -558,6 +671,8 @@ async function run(ctx, model, phase) {
     return { available: result.hostSchedule.available, modelCalls: model.calls };
   }
   if (phase === 'maintenance') return maintenanceUsage(model);
+  if (phase.startsWith('care-')) return (await import('./care.mjs')).runCare({ ctx, model, phase, setup, attach, qq, peer, runtime: getRuntime() });
+  if (phase === 'models' || phase === 'models-resume') return modelSwitch(ctx, model, phase === 'models-resume');
   if (phase === 'budget') return modelBudget(model);
   if (phase === 'leases') return leaseTurn(model);
   if (phase === 'compact') return compactTurn(model);

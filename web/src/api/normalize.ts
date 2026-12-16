@@ -90,6 +90,7 @@ export function normBot(raw: unknown): Bot {
     name: str(val(r, 'name'), id),
     appId: str(val(r, 'appId', 'app_id')),
     appSecret,
+    avatarToken: str(val(r, 'avatarToken')) || undefined,
     hasSecret: bool(val(r, 'hasSecret', 'hasAppSecret'), appSecret !== ''),
     enabled: bool(val(r, 'enabled'), true),
     cwd: val(r, 'cwd') === undefined || val(r, 'cwd') === null ? null : str(val(r, 'cwd')),
@@ -677,6 +678,7 @@ export function normMember(raw: unknown): Member {
   const r = rec(raw);
   return {
     id: num(val(r, 'id')),
+    avatarToken: str(val(r, 'avatarToken')) || undefined,
     botId: val(r, 'botId') === undefined ? undefined : str(val(r, 'botId')),
     openid: str(val(r, 'openid')),
     nickname: val(r, 'nickname') === undefined || val(r, 'nickname') === null ? null : str(val(r, 'nickname')),

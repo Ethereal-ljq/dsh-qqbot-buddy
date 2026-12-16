@@ -189,6 +189,22 @@ test('异常/中止的 turn 不发残留文本；异常只发提示', async () =
   assert.deepEqual(aborted.sent, []);
 });
 
+test('请求 JSON 解析失败与上下文超限分别提示一次，不向群里回显上游细节', async () => {
+  for (const [code, message, hint] of [
+    ['INVALID_REQUEST', 'Failed to parse the request body as JSON: messages[1536] unexpected end of hex escape', '请求格式'],
+    ['CONTEXT_WINDOW_EXCEEDED', 'too many tokens', '上下文超出'],
+  ]) {
+    const { sent, stats, handler } = makeRig();
+    const error = { code, message: message + ' (request_id: private-id)' };
+    handler({ id: 's1' }, { type: 'turn/end', data: { reason: { kind: 'error', error } } });
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.ok(sent[0].includes(hint));
+    assert.ok(!sent[0].includes('private-id'));
+    assert.equal(stats.replies, 0);
+  }
+});
+
 test('turn 没有文本时不发送', async () => {
   const { sent, handler } = makeRig();
   handler({ header: { id: 's1' } }, { type: 'assistant/message', data: { message: { content: [{ type: 'reasoning', text: '' }] } } });

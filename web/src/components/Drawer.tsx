@@ -38,9 +38,10 @@ export function Drawer({ open, title, subtitle, targetBot, onClose, children, fo
       const active = document.activeElement;
       if (active && active instanceof HTMLElement && panel.contains(active)) return;
       // 优先第一个输入控件；没有输入控件才退回按钮（避免把焦点给头部关闭按钮）。
-      const target = panel.querySelector<HTMLElement>('input:not([type="hidden"]), textarea, select')
+      const target = panel.querySelector<HTMLElement>('[data-initial-focus]')
+        ?? panel.querySelector<HTMLElement>('input:not([type="hidden"]), textarea, select')
         ?? panel.querySelector<HTMLElement>('button');
-      target?.focus();
+      target?.focus({ preventScroll: target.hasAttribute('data-initial-focus') });
     }, 40);
     return () => {
       document.removeEventListener('keydown', onKeyDown);

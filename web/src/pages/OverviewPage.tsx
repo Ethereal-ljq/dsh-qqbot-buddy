@@ -10,13 +10,14 @@ import { useState } from 'react';
 import { api, toApiError } from '../api/client';
 import { useApi } from '../state/useApi';
 import type { Bot } from '../api/types';
+import { BotAvatar } from '../components/BotAvatar';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { StatusDot, qqTone } from '../components/Status';
 import { actionFeedback, summarizeActionResult } from '../lib/actions';
 import { fmtDateTime, fmtDuration, fmtNumber, fmtTimeSmart, summarizeEvent, truncate } from '../lib/format';
-import { navigate } from '../router';
+import { botHomePath, navigate } from '../router';
 import { useApp } from '../state/AppContext';
 
 type BotAction = 'start' | 'stop' | 'restart';
@@ -69,6 +70,7 @@ export function OverviewPage() {
 
   const [pending, setPending] = useState<{ bot: Bot; action: BotAction } | null>(null);
   const bots = (state?.bots ?? []).filter(bot => !botId || bot.id === botId);
+  const first = state?.bots.length === 0 && !stateError;
   const runtime = state?.runtime;
   const enabledCount = bots.filter(bot => bot.enabled).length;
   const online = bots.filter(bot => runtime?.bots[bot.id]?.connection?.state === 'connected').length;
@@ -118,7 +120,7 @@ export function OverviewPage() {
         <h1>运行总览</h1>
         <p>{!state ? '正在读取状态' : sse !== 'live' || stateError ? '同步中断 · 显示上次快照'
           : bots.length ? online + ' 台 QQ 在线 · ' + enabledCount + ' 台已启用' : '从第一台机器人开始'}</p>
-        <button type="button" className="btn" onClick={() => navigate('/bots?action=create')}>＋ 新建机器人</button>
+        <button type="button" className="btn" onClick={() => navigate('/bots?setup=1')}>{first ? '接入第一台机器人' : '＋ 新建机器人'}</button>
       </section>
       {stateError && <ErrorNote error={stateError} onRetry={() => void reloadState()} />}
       <ConfirmDialog open={!!pending} title={pending ? ACTION_VERB[pending.action] + '「' + pending.bot.name + '」' : ''}
@@ -143,7 +145,7 @@ export function OverviewPage() {
             <button className="btn btn-sm btn-ghost" onClick={() => navigate('/bots')}>管理机器人 →</button>
           </header>
           {!state && loadingState ? <p className="panel-pad">正在加载…</p> : !bots.length && !stateError ?
-            <EmptyState compact title="还没有机器人" description="新建机器人后，配置 QQ 应用凭据和访问白名单。" /> : null}
+            <EmptyState compact title="还没有机器人" description="准备好 QQ 应用的 AppID 和 AppSecret，保存后再核对访问范围与回复设置。" /> : null}
           {[...issues, ...bots.filter(bot => !issues.includes(bot))].map(bot => {
             const run = runtime?.bots[bot.id];
             const connection = run?.connection;
@@ -152,9 +154,9 @@ export function OverviewPage() {
             const action = running ? 'stop' : 'start';
             return (
               <div key={bot.id} className="fleet-row">
-                <span className="fleet-avatar" aria-hidden="true">{Array.from(bot.name)[0] || 'Q'}</span>
+                <BotAvatar botId={bot.id} />
                 <div className="cell-stack">
-                  <strong>{bot.name}</strong>
+                  <a className="bot-home-link" href={'#' + botHomePath(bot.id, true)}>{bot.name}</a>
                   <span className="cell-sub">{bot.enabled ? '已启用' : '已停用'} · {bot.appId || '未配置 AppID'}</span>
                   {botErrors[bot.id] && <span className="cell-error">{truncate(botErrors[bot.id], 50)}</span>}
                 </div>
@@ -165,8 +167,10 @@ export function OverviewPage() {
                     : connection?.reconnects ? '已发起重连 ' + connection.reconnects + ' 次' : null}</span>
                 </div>
                 <div className="row-actions">
-                  <button className="btn btn-sm" disabled={!!busyAction || (!running && !bot.enabled)}
-                    onClick={() => running ? setPending({ bot, action }) : void runAction(bot, action)}>{ACTION_VERB[action]}</button>
+                  {!running && !bot.enabled && bot.hasSecret && bot.appId
+                    ? <a className="btn btn-sm" href={'#' + botHomePath(bot.id) + '&setup=1'}>继续接入</a>
+                    : <button className="btn btn-sm" disabled={!!busyAction || (!running && !bot.enabled)}
+                    onClick={() => running ? setPending({ bot, action }) : void runAction(bot, action)}>{ACTION_VERB[action]}</button>}
                   {running && <button className="btn btn-sm btn-ghost" disabled={!!busyAction} onClick={() => setPending({ bot, action: 'restart' })}>重启</button>}
                   <button className="btn btn-sm btn-ghost" onClick={() => { setBotId(bot.id); navigate('/profiles'); }}>配置</button>
                 </div>

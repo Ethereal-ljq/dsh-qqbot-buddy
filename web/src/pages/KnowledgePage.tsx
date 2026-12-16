@@ -1,17 +1,16 @@
 /**
- * pages/KnowledgePage —— 知识库：文档列表、Markdown 入库、检索验证。
+ * pages/KnowledgePage —— 知识库：文档列表、Markdown 入库、全文检索。
  *
  * bot 级共享：切换配置档不影响知识库。检索语义由 core/kb/store 决定
  * （query < 3 字符走 LIKE，否则 FTS5 trigram bm25），页面只呈现 mode 与 score。
  */
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
 
 import { api, toApiError } from '../api/client';
 import type { ApiError } from '../api/client';
 import type { KbDoc, KbDocDetail, KbHit } from '../api/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { DataTable, type Column } from '../components/DataTable';
-import { Drawer } from '../components/Drawer';
+import { ContentEditor } from '../components/ContentEditor';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { Field } from '../components/Field';
@@ -29,6 +28,15 @@ const KB_AUTHORITY_LABEL: Record<string, string> = { admin: '管理员', member:
 
 function kindLabelOf(kind?: string | null): string {
   return kind ? (KB_KIND_LABEL[kind] || kind) : '未分类';
+}
+
+function documentFields(detail: KbDocDetail) {
+  return {
+    title: detail.title || '', text: detail.chunks.map(chunk => chunk.text).join('\n\n'),
+    kind: detail.kind || '', confidence: detail.confidence ?? 50,
+    authority: detail.authority || 'model', pinned: Boolean(detail.pinned),
+    sourceUrl: String(detail.meta?.sourceUrl || ''), fetchedAt: String(detail.meta?.fetchedAt || ''),
+  };
 }
 
 export function KnowledgePage() {
@@ -139,7 +147,7 @@ export function KnowledgePage() {
     } catch (err) {
       const error = toApiError(err);
       const feedback = actionFeedback(error);
-      setIngestError(error.unimplemented ? 'URL 入库动作尚未装配（deps.actions 未注入）。' : feedback.message);
+      setIngestError(error.unimplemented ? '当前服务暂不支持网页导入，请改用粘贴文本。' : feedback.message);
       setIngestErrorDetail(feedback.detail ?? null);
       notify(error.unimplemented ? 'info' : 'error', 'URL 入库失败：' + feedback.message, feedback.detail);
     } finally {
@@ -173,7 +181,7 @@ export function KnowledgePage() {
     } catch (err) {
       const error = toApiError(err);
       if (error.unimplemented) {
-        setIngestError('知识库内核尚未装配（M4），入库接口返回 501。');
+        setIngestError('知识库暂不可用，请检查服务状态。');
       } else {
         setIngestError(error.message);
         setIngestErrorDetail(error.code + (error.requestId ? ' · requestId ' + error.requestId : ''));
@@ -183,58 +191,53 @@ export function KnowledgePage() {
     }
   };
 
-  const openEdit = async (doc: KbDoc) => {
+  const [reading, setReading] = useState(false);
+  const opener = useRef<Element | null>(null);
+  const [searchMode, setSearchMode] = useState(false);
+  const openDocument = async (id: number, read = false) => {
+    if (loadingEdit) return;
+    opener.current = document.activeElement;
     setEditError(null);
     setLoadingEdit(true);
     try {
-      const detail = await api.getKbDoc(botId, doc.id);
+      const detail = await api.getKbDoc(botId, id);
+      if (detail.botId !== botId || detail.id !== id) throw new Error('文档与当前机器人不匹配。');
+      setReading(read || !!detail.staleAt);
       setEditTarget(detail);
-      setEditForm({
-        title: detail.title || '',
-        text: detail.chunks.map((chunk) => chunk.text).join(String.fromCharCode(10, 10)),
-        kind: detail.kind || 'fact',
-        confidence: detail.confidence ?? 50,
-        authority: detail.authority || 'model',
-        pinned: Boolean(detail.pinned),
-        sourceUrl: String(detail.meta && detail.meta.sourceUrl ? detail.meta.sourceUrl : ''),
-        fetchedAt: String(detail.meta && detail.meta.fetchedAt ? detail.meta.fetchedAt : ''),
-      });
+      setEditForm(documentFields(detail));
     } catch (err) {
-      const error = toApiError(err);
-      notify('error', '读取文档失败：' + error.message, error.code);
+      notify('error', '读取文档失败', toApiError(err).message);
     } finally {
       setLoadingEdit(false);
     }
   };
 
   const submitEdit = async () => {
-    if (!editTarget) return;
-    if (editForm.text.trim() === '') {
-      setEditError('文档内容不能为空。');
-      return;
+    if (!editTarget || savingEdit) return;
+    if (!editForm.text.trim()) return setEditError('文档内容不能为空。');
+    if (!editForm.title.trim() && editTarget.title) return setEditError('请保留文档标题。');
+    if (editForm.confidence < 0 || editForm.confidence > 100) return setEditError('置信度应在 0 到 100 之间。');
+    const original = documentFields(editTarget);
+    const { title, text, ...fields } = editForm;
+    const changes = Object.fromEntries(Object.entries(fields).filter(([key, value]) => value !== original[key as keyof typeof original]));
+    if (editForm.kind === 'lookup' && !editForm.sourceUrl.trim() && (changes.kind || original.sourceUrl)) {
+      return setEditError('请展开「分类、来源与常驻设置」填写查证来源网址。');
     }
+    const rewrite = title.trim() !== original.title.trim() || text !== original.text;
+    if (!rewrite && !Object.keys(changes).length) return setEditTarget(null);
     setSavingEdit(true);
     setEditError(null);
     try {
-      const result = await api.updateKbDoc({
-        botId,
-        id: editTarget.id,
-        title: editForm.title.trim() || undefined,
-        text: editForm.text,
-        kind: editForm.kind,
-        confidence: editForm.confidence,
-        authority: editForm.authority,
-        pinned: editForm.pinned,
-        sourceUrl: editForm.sourceUrl.trim() || undefined,
-        fetchedAt: editForm.fetchedAt.trim() || undefined,
-      });
-      notify('ok', '已更新文档：' + (result.doc?.title || editForm.title || ('#' + editTarget.id)) + (result.chunks ? ' · ' + result.chunks + ' 个分块' : ''));
+      const target = { botId, id: editTarget.id };
+      if (rewrite) await api.updateKbDoc({ ...target, title: title.trim(), text, ...changes });
+      else await api.updateKbDocMeta(target.id, { botId, ...changes });
+      notify('ok', '已更新文档「' + (title.trim() || editTarget.source) + '」');
       setEditTarget(null);
       docs.reload();
+      setHits(null);
       await reloadState();
     } catch (err) {
-      const error = toApiError(err);
-      setEditError(error.unimplemented ? '知识库内核尚未装配，编辑接口返回 501。' : error.message);
+      setEditError(toApiError(err).message);
     } finally {
       setSavingEdit(false);
     }
@@ -309,82 +312,8 @@ export function KnowledgePage() {
     }
   };
 
-  const columns: Array<Column<KbDoc>> = [
-    {
-      key: 'title',
-      title: '文档',
-      render: (doc) => (
-        <div className="cell-stack">
-          <span className="cell-inline">
-            <span className="cell-title">{doc.title || doc.source || '（未命名）'}</span>
-            <span className={'badge ' + (doc.kind === 'rule' ? 'info' : doc.kind === 'meme' ? 'warn' : 'idle')}>{kindLabelOf(doc.kind)}</span>
-            {doc.pinned ? <span className="badge ok" title="常驻：每轮注入，且不参与自动清理">常驻</span> : null}
-            {doc.staleAt ? <span className="badge danger" title={doc.staleReason || ''}>已归档</span> : null}
-          </span>
-          <span className="mono cell-sub ellipsis" title={doc.source}>{truncate(doc.source, 90)}</span>
-        </div>
-      ),
-    },
-    {
-      key: 'confidence',
-      title: '置信度',
-      width: '104px',
-      render: (doc) => (
-        <div className="cell-stack">
-          <span className="mono">{doc.confidence === null || doc.confidence === undefined ? '—' : doc.confidence}</span>
-          <span className="cell-sub">{doc.authority ? (KB_AUTHORITY_LABEL[doc.authority] || doc.authority) : '未标注'}</span>
-        </div>
-      ),
-    },
-    {
-      key: 'recall',
-      title: '召回',
-      width: '72px',
-      align: 'right',
-      render: (doc) => <span className="mono" title={doc.lastRecalledAt ? '最近召回 ' + fmtTimeSmart(doc.lastRecalledAt) : '从未被召回'}>{fmtNumber(doc.recallCount || 0)}</span>,
-    },
-    {
-      key: 'protection',
-      title: '保护',
-      width: '86px',
-      align: 'center',
-      render: (doc) => (
-        <button
-          type="button"
-          className={'btn btn-sm ' + (doc.pinned ? 'btn-primary' : 'btn-ghost')}
-          title={doc.pinned ? '常驻 + 不参与自动清理；点击取消' : '设为常驻（每轮注入、永不自动清理）'}
-          onClick={() => void togglePin(doc)}
-        >
-          {doc.staleAt ? '—' : doc.pinned ? '常驻' : '设常驻'}
-        </button>
-      ),
-    },
-    {
-      key: 'updatedAt',
-      title: '更新时间',
-      width: '128px',
-      render: (doc) => <span className="mono cell-sub">{fmtTimeSmart(doc.updatedAt || doc.createdAt)}</span>,
-    },
-    {
-      key: 'actions',
-      title: '',
-      width: '132px',
-      align: 'right',
-      render: (doc) => (
-        <div className="row-actions">
-          {doc.staleAt ? (
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => void restoreDoc(doc)}>恢复</button>
-          ) : (
-            <button type="button" className="btn btn-sm btn-ghost" disabled={loadingEdit} onClick={() => void openEdit(doc)}>编辑</button>
-          )}
-          <button type="button" className="btn btn-sm btn-danger-text" onClick={() => setDeleteTarget(doc)}>删除</button>
-        </div>
-      ),
-    },
-  ];
-
   const closeEditor = useDrawerDraft(ingestOpen, form, '「' + (bot?.name || botId) + '」的入库文档', () => setIngestOpen(false));
-  const closeEditDrawer = useDrawerDraft(editTarget !== null, editForm, '「' + (bot?.name || botId) + '」的文档', () => setEditTarget(null));
+  const closeDocument = useDrawerDraft(editTarget !== null, editForm, '「' + (bot?.name || botId) + '」的文档', () => setEditTarget(null));
 
   if (bots.length === 0) {
     return (
@@ -415,23 +344,22 @@ export function KnowledgePage() {
   const docsError = docs.error;
 
   return (
-    <div className="page">
+    <>
+    <div className="page library-page" hidden={ingestOpen || !!editTarget}>
       <PageHeader
         title="知识库"
-        description={'当前机器人：' + (bot?.name || botId) + '。Markdown 标题优先分块，FTS5 trigram 检索；短查询自动回退 LIKE。'}
-        actions={(
-          <div className="row-actions">
-            <button type="button" className="btn btn-ghost" onClick={() => openIngest('url')}>URL 入库</button>
-            <button type="button" className="btn btn-primary" onClick={() => openIngest('text')}>入库文档</button>
-          </div>
-        )}
+        description="点击标题阅读文档，或检索机器人能找到的相关片段。"
+        actions={<button type="button" className="btn btn-primary" disabled={loadingEdit} onClick={() => openIngest('text')}>入库文档</button>}
       />
-
-      <section className="panel">
+      <div className="tabs" role="group" aria-label="知识库视图">
+        <button type="button" className={'tab' + (!searchMode ? ' active' : '')} aria-pressed={!searchMode} onClick={() => setSearchMode(false)}>文档列表</button>
+        <button type="button" className={'tab' + (searchMode ? ' active' : '')} aria-pressed={searchMode} onClick={() => setSearchMode(true)}>全文检索</button>
+      </div>
+      {searchMode ? <section className="panel">
         <header className="panel-head">
           <div>
             <h2 className="panel-title">检索验证</h2>
-            <p className="panel-desc">query 少于 3 个字符时 trigram 无法命中，会回退 LIKE 并标记模式。</p>
+            <p className="panel-desc">输入问题或关键词，最多返回 8 个相关片段。</p>
           </div>
         </header>
         <div className="panel-body">
@@ -441,10 +369,10 @@ export function KnowledgePage() {
               data-search-input
               value={query}
               placeholder="输入问题或关键词，回车检索知识库"
-              onChange={(event) => setQuery(event.target.value)}
+              disabled={searching} onChange={(event) => { setQuery(event.target.value); setHits(null); }}
             />
             <button type="submit" className="btn btn-primary" disabled={searching}>{searching ? '检索中…' : '检索'}</button>
-            {hits !== null || searchError ? (
+            {!searching && (hits !== null || searchError) ? (
               <button
                 type="button"
                 className="btn btn-ghost"
@@ -457,7 +385,7 @@ export function KnowledgePage() {
 
           {searchError ? (
             searchError.unimplemented
-              ? <EmptyState compact tone="pending" title="检索内核尚未装配" description="知识库检索依赖 core/kb/store，M4 交付后可用。" endpoint="POST /api/kb/search" />
+              ? <EmptyState compact tone="pending" title="暂时无法检索" description="请检查知识库服务是否已启用。" />
               : <ErrorNote error={searchError} />
           ) : hits !== null ? (
             hits.length === 0 ? (
@@ -467,12 +395,11 @@ export function KnowledgePage() {
                 {hits.map((hit, index) => (
                   <li className="hit" key={(hit.chunkId ?? index) + '-' + index}>
                     <div className="hit-head">
-                      <span className="hit-title">{hit.title || '未命名文档'}</span>
+                      {hit.docId ? <button className="link-btn" type="button" disabled={loadingEdit} onClick={() => void openDocument(hit.docId!, true)}>{hit.title || '打开文档'}</button> : <span>{hit.title}</span>}
                       {hit.mode ? (
-                        <Badge tone={searchModeTone(hit.mode)} mono>{searchModeLabel(hit.mode)}</Badge>
+                        <span title={searchModeLabel(hit.mode)}><Badge tone={searchModeTone(hit.mode)}>{hit.mode === 'like' ? '文本匹配' : '全文匹配'}</Badge></span>
                       ) : null}
-                      {hit.score !== undefined ? <span className="mono hit-score">score {hit.score.toFixed(3)}</span> : null}
-                      {hit.docId !== undefined ? <span className="mono hit-doc">doc #{hit.docId}</span> : null}
+                      {hit.score !== undefined ? <span className="mono hit-score">相关度 {hit.score.toFixed(3)}</span> : null}
                     </div>
                     <p className="hit-text">{hit.text}</p>
                   </li>
@@ -481,13 +408,11 @@ export function KnowledgePage() {
             )
           ) : null}
         </div>
-      </section>
-
-      <section className="panel">
+      </section> : <section className="panel">
         <header className="panel-head">
           <div>
             <h2 className="panel-title">文档</h2>
-            <p className="panel-desc">共 {docs.data?.length ?? 0} 篇；按 source 幂等重入，hash 去重。</p>
+            <p className="panel-desc">当前 {rows.length} 篇</p>
           </div>
           <div className="panel-tools">
             <label className="toolbar-search">
@@ -495,25 +420,17 @@ export function KnowledgePage() {
               <input
                 className="input search-input"
                 data-search-input
-                placeholder="按标题 / source 过滤"
+                placeholder="搜索标题或来源" aria-label="筛选文档"
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
               />
             </label>
-            <div className="segmented" role="group" aria-label="按分类筛选">
-              {([['', '全部'], ['meme', '梗'], ['fact', '事实'], ['lookup', '查证'], ['rule', '群规'], ['other', '其他']] as Array<[string, string]>).map(([id, label]) => (
-                <button
-                  key={id || 'all'}
-                  type="button"
-                  className={'seg-btn' + (kindFilter === id ? ' active' : '')}
-                  onClick={() => setKindFilter(id)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <select className="input select-compact" aria-label="按分类筛选" value={kindFilter} onChange={event => setKindFilter(event.target.value)}>
+              <option value="">全部分类</option>
+              {Object.entries(KB_KIND_LABEL).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            </select>
             <label className="toolbar-field">
-              <span className="toolbar-label">归档</span>
+              <span className="toolbar-label">显示已归档</span>
               <input type="checkbox" checked={includeArchived} onChange={(event) => setIncludeArchived(event.target.checked)} />
             </label>
             <button type="button" className="btn btn-sm" disabled={hygieneBusy || !botId} onClick={() => void previewHygiene()}>
@@ -540,7 +457,7 @@ export function KnowledgePage() {
                 {hygienePreview ? (
                   <>
                     <button type="button" className="btn btn-sm btn-primary" disabled={hygieneBusy} onClick={() => void applyHygiene()}>
-                      {hygieneBusy ? '执行中…' : '执行归档'}
+                      {hygieneBusy ? '执行中…' : '执行归档与清理'}
                     </button>
                     <button type="button" className="btn btn-sm btn-ghost" disabled={hygieneBusy} onClick={() => setHygienePreview(null)}>关闭</button>
                   </>
@@ -556,39 +473,49 @@ export function KnowledgePage() {
             <div className="panel-pad">
               <EmptyState
                 tone="pending"
-                title="知识库存储尚未装配"
-                description="文档列表接口在 core/kb 装配后可用；当前返回 501。"
-                endpoint="GET /api/kb/docs?bot=…"
+                title="暂时无法读取文档"
+                description="请检查知识库服务是否已启用。"
               />
             </div>
           ) : (
-            <DataTable
-              columns={columns}
-              rows={rows}
-              rowKey={(doc) => doc.id}
-              loading={docs.loading}
-              skeletonRows={4}
-              empty={(
-                <EmptyState
-                  title={filter ? '没有匹配的文档' : '知识库还是空的'}
-                  description={filter ? '换个关键词试试。' : '粘贴 Markdown 入库；标题会优先成为分块边界。'}
-                  action={filter
-                    ? <button type="button" className="btn btn-sm" onClick={() => setFilter('')}>清空过滤</button>
-                    : <button type="button" className="btn btn-primary btn-sm" onClick={() => openIngest('text')}>入库第一篇文档</button>}
-                />
-              )}
-            />
+            docs.loading ? <p className="panel-pad" role="status">正在读取文档…</p> : rows.length ? rows.map(doc => (
+              <article className="library-row document-row" key={doc.id}>
+                <div className="library-summary">
+                  <div className="library-title">
+                    <button type="button" className="document-open" disabled={loadingEdit} onClick={() => void openDocument(doc.id, true)}>{doc.title || doc.source}</button>
+                    <Badge tone="idle">{kindLabelOf(doc.kind)}</Badge>
+                    {doc.pinned && <Badge tone="ok">常驻</Badge>}
+                    {doc.staleAt && <Badge tone="warn">已归档</Badge>}
+                  </div>
+                  <p title={doc.source}>{truncate(doc.source, 90)}</p>
+                  <div className="library-meta">
+                    {fmtTimeSmart(doc.updatedAt || doc.createdAt)} 更新 · {doc.chunkCount} 个片段 · 引用 {fmtNumber(doc.recallCount || 0)} 次
+                    {doc.authority && ' · ' + (KB_AUTHORITY_LABEL[doc.authority] || doc.authority)}
+                    {doc.confidence != null && ' · 置信度 ' + doc.confidence}
+                  </div>
+                </div>
+                <div className="row-actions">
+                  {doc.staleAt ? <button type="button" className="btn btn-sm" onClick={() => void restoreDoc(doc)}>恢复</button> : <>
+                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => void togglePin(doc)}>{doc.pinned ? '取消常驻' : '设为常驻'}</button>
+                    <button type="button" className="btn btn-sm" disabled={loadingEdit} onClick={() => void openDocument(doc.id)}>编辑</button>
+                  </>}
+                  <button type="button" className="btn btn-sm btn-danger-text" onClick={() => setDeleteTarget(doc)}>删除</button>
+                </div>
+              </article>
+            )) : <EmptyState title={filter || kindFilter ? '没有匹配的文档' : '知识库还是空的'}
+              description={filter || kindFilter ? '请更换关键词或分类。' : '点击「入库文档」粘贴正文或导入网页。'}
+              action={filter || kindFilter ? <button type="button" className="btn" onClick={() => { setFilter(''); setKindFilter(''); }}>清空筛选</button> : undefined} />
           )}
         </div>
-      </section>
+      </section>}
+    </div>
 
-      <Drawer
+      {ingestOpen && <ContentEditor back="知识库" busy={ingesting}
         targetBot={{ id: botId, name: bot?.name }}
-        open={ingestOpen}
         title={ingestMode === 'url' ? '从 URL 入库' : '入库文档'}
         subtitle={ingestMode === 'url'
-          ? '抓取网页并抽取正文；同 URL 重复抓取按 hash 幂等'
-          : '同一 source 重入会替换旧文档；内容 hash 相同则视为无变化。'}
+          ? '从网页提取正文。同一网址的内容有变化时更新已有文档。'
+          : '来源标识相同时会替换已有文档。留空时根据标题或内容生成。'}
         onClose={() => { if (!ingesting) closeEditor(); }}
         footer={(
           <>
@@ -621,7 +548,7 @@ export function KnowledgePage() {
 
           {ingestMode === 'url' ? (
             <>
-              <Field label="目标 URL" htmlFor="kb-url" required help="仅支持公网 http/https；默认 2 MiB 上限、15 秒超时，内网/本机地址会被 SSRF 防护拒绝。">
+              <Field label="目标 URL" htmlFor="kb-url" required help="支持公开网页，默认最多读取 2 MiB，超时时间为 15 秒。">
                 <input
                   id="kb-url"
                   className="input mono"
@@ -641,12 +568,12 @@ export function KnowledgePage() {
               </Field>
               <div className="hint-strip">
                 <span className="hint-label">限制</span>
-                <span className="hint-text">仅 HTML / 纯文本 / JSON；重定向最多 3 次；失败时按后端 error.code 给出可读原因。</span>
+                <span className="hint-text">支持网页、纯文本和 JSON，最多跟随 3 次跳转。</span>
               </div>
             </>
           ) : (
             <>
-              <Field label="来源标识 source" htmlFor="kb-source" help="唯一标识（文件路径 / URL / 自定义 id），用于幂等重入。留空由服务端生成。">
+              <Field label="来源标识" htmlFor="kb-source" help="可填写文件名、网址或自定义名称。">
                 <input
                   id="kb-source"
                   className="input mono"
@@ -684,31 +611,22 @@ export function KnowledgePage() {
             </div>
           ) : null}
         </div>
-      </Drawer>
+      </ContentEditor>}
 
-      <Drawer
+      {editTarget && <ContentEditor back="知识库" busy={savingEdit} opener={opener.current}
         targetBot={{ id: botId, name: bot?.name }}
-        open={editTarget !== null}
-        title={'编辑文档 #' + (editTarget?.id ?? '')}
-        subtitle="同一 source 原地更新：docId 不变，分块与 FTS 索引按新内容重建。"
-        onClose={() => { if (!savingEdit) closeEditDrawer(); }}
-        footer={(
-          <>
-            <button type="button" className="btn btn-ghost" disabled={savingEdit} onClick={closeEditDrawer}>取消</button>
-            <button type="button" className="btn btn-primary" disabled={savingEdit} onClick={() => void submitEdit()}>
-              {savingEdit ? '保存中…' : '保存修改'}
-            </button>
-          </>
-        )}
+        title={reading ? editTarget.title || editTarget.source : '编辑文档'}
+        subtitle={reading ? editTarget.source + ' · ' + kindLabelOf(editTarget.kind) : '正文由已保存的片段拼合，交界处可能重叠。修改标题或正文会重新分段。'}
+        onClose={closeDocument}
+        footer={reading ? (!editTarget.staleAt && <button className="btn btn-primary" type="button" onClick={() => setReading(false)}>编辑文档</button>) : <>
+          <button type="button" className="btn btn-ghost" disabled={savingEdit} onClick={closeDocument}>取消</button>
+          <button type="button" className="btn btn-primary" disabled={savingEdit} onClick={() => void submitEdit()}>
+            {savingEdit ? '保存中…' : '保存修改'}
+          </button>
+        </>}
       >
+        {reading ? <article className="document-body">{editTarget.chunks.map(chunk => <p key={chunk.id}>{chunk.text}</p>)}</article> :
         <div className="form-stack">
-          <div className="hint-strip">
-            <span className="hint-label">说明</span>
-            <span className="hint-text">
-              原文不存库，打开时按分块拼回（块边界可能有少量重叠）；保存后以这里的文本为准重建分块。
-              改标题不改 source，重复入库仍会命中同一篇文档。常驻 / 群规类不参与自动清理。
-            </span>
-          </div>
           <Field label="标题" htmlFor="kb-edit-title">
             <input
               id="kb-edit-title"
@@ -718,6 +636,17 @@ export function KnowledgePage() {
               onChange={(event) => setEditForm({ ...editForm, title: event.target.value })}
             />
           </Field>
+          <Field label="内容（Markdown / 纯文本）" htmlFor="kb-edit-text" required wide>
+            <textarea
+              id="kb-edit-text"
+              className="input textarea kb-textarea"
+              rows={14}
+              value={editForm.text}
+              onChange={(event) => setEditForm({ ...editForm, text: event.target.value })}
+            />
+          </Field>
+          <details className="library-more">
+            <summary>分类、来源与常驻设置</summary>
           <div className="form-row">
             <Field label="分类" htmlFor="kb-edit-kind">
               <select
@@ -726,6 +655,7 @@ export function KnowledgePage() {
                 value={editForm.kind}
                 onChange={(event) => setEditForm({ ...editForm, kind: event.target.value })}
               >
+                {!editTarget.kind && <option value="">未分类</option>}
                 {Object.entries(KB_KIND_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </Field>
@@ -752,7 +682,7 @@ export function KnowledgePage() {
                 onChange={(event) => setEditForm({ ...editForm, confidence: Number(event.target.value) })}
               />
             </Field>
-            <Field label="保护位" htmlFor="kb-edit-pinned" help="常驻：每轮注入，且永不自动清理">
+            <Field label="常驻设置" htmlFor="kb-edit-pinned" help="常驻：每轮注入，且永不自动清理">
               <label className="check">
                 <input
                   id="kb-edit-pinned"
@@ -787,22 +717,14 @@ export function KnowledgePage() {
               </Field>
             </div>
           ) : null}
-          <Field label="内容（Markdown / 纯文本）" htmlFor="kb-edit-text" required wide>
-            <textarea
-              id="kb-edit-text"
-              className="input textarea mono kb-textarea"
-              rows={14}
-              value={editForm.text}
-              onChange={(event) => setEditForm({ ...editForm, text: event.target.value })}
-            />
-          </Field>
+          </details>
           {editError ? (
             <div className="note note-error" role="alert">
               <span className="note-title">{editError}</span>
             </div>
           ) : null}
-        </div>
-      </Drawer>
+        </div>}
+      </ContentEditor>}
 
       <ConfirmDialog
         open={deleteTarget !== null}
@@ -813,6 +735,6 @@ export function KnowledgePage() {
         onCancel={() => { if (!deleting) setDeleteTarget(null); }}
         onConfirm={() => void confirmDelete()}
       />
-    </div>
+    </>
   );
 }

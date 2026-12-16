@@ -23,6 +23,7 @@ import { TemplateInstallDrawer } from '../components/TemplateInstallDrawer';
 import { TemplatePreviewFrame } from '../components/TemplatePreviewFrame';
 import { useApi } from '../state/useApi';
 import { useApp } from '../state/AppContext';
+import { currentQuery } from '../router';
 import '../reports.css';
 
 /**
@@ -44,17 +45,17 @@ const MOOD_MODES: ReadonlyArray<{ id: ReportMoodMode; label: string }> = [
 
 /** 模板列表加载失败的下一步建议（501=后端未装 / dataDir 未配置，0=服务未启动）。 */
 function listErrorHint(error: ApiError): string {
-  if (error.status === 0) return '无法连接控制台服务：确认插件进程与控制台端口（默认 127.0.0.1:6198）已启动。';
-  if (error.status === 501) return '模板列表接口未就绪：确认数据目录（dataDir）已配置，且控制台后端已加载日报模块。';
-  return '加载失败可先刷新；仍失败时检查控制台日志与数据目录（dataDir）配置。';
+  if (error.status === 0) return '无法连接控制台，请检查服务是否正常运行。';
+  if (error.status === 501) return '暂时无法列出模板，请检查日报模块是否已启用。';
+  return '请先刷新。若仍然失败，请检查控制台日志和数据目录。';
 }
 
 /** 预览失败的下一步建议（404=模板缺失 / 501=后端未装 / 0=服务未启动）。 */
 function previewErrorHint(error: ApiError): string {
-  if (error.status === 0) return '无法连接控制台服务：确认插件进程与控制台端口（默认 127.0.0.1:6198）已启动。';
-  if (error.status === 501) return '后端未装配模板预览接口：确认控制台版本已加载 lib/console/api/reports.js 的预览路由。';
-  if (error.status === 404) return '模板不存在：可能已被删除，或自定义模板还没装进 <dataDir>/templates/<名字>/index.html；刷新左侧列表后重试。';
-  return '模板读取失败：检查模板文件（index.html 与 assets/ 资源）是否完整；也可以先在左侧换一个模板试试。';
+  if (error.status === 0) return '无法连接控制台，请检查服务是否正常运行。';
+  if (error.status === 501) return '当前服务未提供预览，请检查日报模块是否已启用。';
+  if (error.status === 404) return '找不到这套模板，请刷新列表后重新选择。';
+  return '请检查模板文件是否完整，或换一套模板试试。';
 }
 
 /** 当前配置档的 daily.template；没有返回空串（页面显示“跟随默认 journal”）。 */
@@ -76,10 +77,16 @@ function readDailyVisual(profile: Profile | null): { mode: ReportMoodMode; mood:
 }
 
 export function ReportsPage() {
-  const { activeProfile, reloadState, notify } = useApp();
+  const { botId } = useApp();
+  return <TemplateLibrary key={botId} />;
+}
+
+function TemplateLibrary() {
+  const { activeProfile: defaultProfile, profiles, botId, reloadState, notify } = useApp();
+  const [targetId, setTargetId] = useState(() => currentQuery().get('profile') || '');
+  const activeProfile = targetId ? profiles.find(p => p.id === targetId && p.botId === botId) ?? null : defaultProfile;
   const templates = useApi((signal) => api.listReportTemplates(signal), []);
   const items = useMemo(() => templates.data?.items ?? [], [templates.data]);
-  const dataDir = templates.data?.dataDir ?? '';
   const dailyTemplate = readDailyTemplate(activeProfile);
   const dailyVisual = readDailyVisual(activeProfile);
   const currentTemplateText = dailyTemplate === ''
@@ -95,8 +102,8 @@ export function ReportsPage() {
   // 配置档里的氛围设置回填到预览控件（保存时再写回去）。
   useEffect(() => {
     setMoodMode(dailyVisual.mode);
-    if (dailyVisual.mood !== '') setMood(dailyVisual.mood);
-  }, [dailyVisual.mode, dailyVisual.mood]);
+    setMood(dailyVisual.mood);
+  }, [activeProfile?.id, dailyVisual.mode, dailyVisual.mood]);
   const [renderNonce, setRenderNonce] = useState(0);
   const [zoomOpen, setZoomOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
@@ -174,7 +181,9 @@ export function ReportsPage() {
     ? ''
     : api.reportTemplatePreviewUrl(selectedName, { mood: moodParam });
   const previewLoading = selectedName !== '' && (preview.loading || (!previewData && !preview.error));
-  const inUse = selected !== null && dailyTemplate === selected.name;
+  const inUse = !!activeProfile && selected !== null && (dailyTemplate || 'journal') === selected.name;
+  const moodChanged = moodOptions.length > 0 && (moodMode !== dailyVisual.mode ||
+    (moodMode === 'fixed' && activeMood !== dailyVisual.mood));
   /** 预览实际生效的氛围（auto/random 由后端决定，页面展示返回的 id）。 */
   const previewMood = activePreview?.mood || '';
   const moodLabel = moodOptions.find((item) => item.id === previewMood)?.label ?? previewMood;
@@ -187,7 +196,7 @@ export function ReportsPage() {
       const daily = moodOptions.length > 0
         ? { template: selected.name, visualMode: moodMode, visualMood: moodMode === 'fixed' ? activeMood : '' }
         : { template: selected.name };
-      await api.updateProfile(activeProfile.id, { data: { daily } });
+      await api.updateProfile(activeProfile.id, { data: { daily }, expected: { botId, updatedAt: activeProfile.updatedAt } });
       notify('ok', '已应用模板与氛围：' + selected.label + (moodOptions.length > 0 ? ' · ' + MOOD_MODES.find((m) => m.id === moodMode)?.label : ''));
       await reloadState();
     } catch (err) {
@@ -244,13 +253,12 @@ export function ReportsPage() {
           {items.length === 0 ? (
             <EmptyState
               title="还没有可用模板"
-              description="内置模板（journal / dark）随插件发布；自定义模板放在 <dataDir>/templates/<名字>/index.html 后刷新，或用右上角「新增模板」直接安装。"
-              endpoint="GET /api/reports/templates"
+              description="点击「新增模板」安装自定义模板。"
               action={<button type="button" className="btn btn-primary btn-sm" onClick={() => setInstallOpen(true)}>新增模板</button>}
             />
           ) : (
             <EmptyState
-              title="选择左侧模板"
+              title="选择模板"
               description="右侧会显示该模板用示例数据渲染的真实卡片；切换氛围可换插画。"
             />
           )}
@@ -267,18 +275,18 @@ export function ReportsPage() {
               {' '}
               {selected.builtin ? <Badge tone="idle">内置</Badge> : <Badge tone="ok">自定义</Badge>}
             </h2>
-            <p className="panel-desc">{selected.description || '（模板未写描述）'}</p>
+            {selected.description && <p className="panel-desc">{selected.description}</p>}
           </div>
           <div className="panel-tools">
-            {inUse ? <Badge tone="ok">当前使用</Badge> : (
+            {inUse && !moodChanged ? <Badge tone="ok">当前使用</Badge> : (
               <button
                 type="button"
                 className="btn btn-sm"
                 disabled={!activeProfile || applying}
-                title={activeProfile ? '把当前配置档的 daily.template 设为该模板' : '先选择机器人（并创建配置档）后才能设为当前模板'}
+                title={activeProfile ? '应用到「' + activeProfile.name + '」' : '请先选择配置档'}
                 onClick={() => void applyToProfile()}
               >
-                {applying ? '设置中…' : '应用模板与氛围'}
+                {applying ? '设置中…' : inUse ? '保存氛围' : '应用模板与氛围'}
               </button>
             )}
             {selected.builtin ? null : (
@@ -321,15 +329,15 @@ export function ReportsPage() {
               ) : null}
               <span className="muted tpl-mood-hint">
                 {moodMode === 'auto'
-                  ? '模型没选时按高峰时段兜底'
+                  ? '模型未选择时，根据活跃时段匹配'
                   : moodMode === 'random'
-                    ? '每次预览随机一组（点「重新渲染」再摇）'
+                    ? '点击「换一组」可预览其他氛围'
                     : '固定使用选中的氛围'}
                 {'（保存时写入当前配置档）'}
               </span>
             </>
           ) : (
-            <span className="muted tpl-mood-hint">该模板没有声明插画槽，无氛围切换</span>
+            <span className="muted tpl-mood-hint">这套模板不支持切换氛围</span>
           )}
           <span className="editor-tabs-spacer" />
           <button
@@ -342,7 +350,7 @@ export function ReportsPage() {
               setRenderNonce((value) => value + 1);
             }}
           >
-            重新渲染
+            {moodMode === 'random' ? '换一组' : '刷新预览'}
           </button>
           <button type="button" className="btn btn-sm btn-ghost" disabled={!activePreview} onClick={() => setZoomOpen(true)}>
             放大预览
@@ -369,7 +377,6 @@ export function ReportsPage() {
 
         <footer className="panel-foot tpl-foot">
           <span className="muted mono tpl-foot-meta">模板名：{selected.name} · {selected.builtin ? '内置模板' : '自定义模板'}</span>
-          <span className="muted mono tpl-foot-meta">数据目录：{dataDir || '—'}</span>
         </footer>
       </section>
     );
@@ -379,12 +386,16 @@ export function ReportsPage() {
     <div className="page">
       <PageHeader
         title="群日报"
-        description="群日报卡片模板：左侧选模板，右侧是该模板用示例数据渲染的真实卡片。生成时间、投递方式在「配置档 → 群日报」里设置。"
+        description="预览使用示例数据，只应用到所选配置档。"
         meta={(
           <span className="cell-inline">
-            <Badge tone="info" mono>{items.length} 套模板</Badge>
+            <select className="input tpl-profile" value={activeProfile?.id ?? ''} aria-label="模板应用配置档"
+              disabled={applying || !botId} onChange={event => { manualPick.current = false; setTargetId(event.target.value); }}>
+              {!activeProfile && <option value="" disabled>请选择配置档</option>}
+              {profiles.filter(p => p.botId === botId).map(p => <option value={p.id} key={p.id}>{p.name}</option>)}
+            </select>
             {activeProfile ? (
-              <span className="muted">当前配置档：<span className="mono">{currentTemplateText}</span></span>
+              <span className="muted">使用中 · {items.find(item => item.name === (dailyTemplate || 'journal'))?.label ?? currentTemplateText}</span>
             ) : (
               <span className="muted">未选择机器人 / 配置档</span>
             )}
@@ -392,13 +403,14 @@ export function ReportsPage() {
         )}
         actions={(
           <>
-            <a className="btn btn-sm" href="#/tasks">返回定时任务</a>
+            <a className="btn btn-sm" href={activeProfile ? '#/tasks?profile=' + encodeURIComponent(activeProfile.id) : '#/tasks'}>返回定时任务</a>
             <button
               type="button"
               className="btn btn-sm"
               disabled={templates.loading}
               onClick={() => {
                 templates.reload();
+                void reloadState();
                 setRenderNonce((value) => value + 1);
               }}
             >
@@ -409,18 +421,11 @@ export function ReportsPage() {
         )}
       />
 
-      <div className="hint-strip">
-        <span className="hint-label">预览</span>
-        <span className="hint-text">
-          浏览器里直接渲染模板 HTML，与投递的 JPEG 卡片同源同数据；字体回退以本机为准。氛围切换由模板 meta.json 的 visuals 声明，没有插画槽的模板不显示切换。
-        </span>
-      </div>
-
       <div className="master-detail tpl-layout">
         <aside className="master">
           <header className="master-head">
             <span className="master-title">卡片模板</span>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setInstallOpen(true)}>新增</button>
+            <span className="muted">{items.length} 套</span>
           </header>
           <ul className="master-list">
             {listLoading ? [0, 1, 2].map((index) => (
@@ -440,8 +445,6 @@ export function ReportsPage() {
                   <span className="master-name tpl-master-name" title={item.label}>{item.label}</span>
                   <span className="master-meta tpl-master-meta">
                     {item.builtin ? <Badge tone="idle">内置</Badge> : <Badge tone="ok">自定义</Badge>}
-                    <span className="mono tpl-master-code">{item.name}</span>
-                    {item.name === dailyTemplate ? <Badge tone="info">使用中</Badge> : null}
                   </span>
                 </button>
               </li>
@@ -450,7 +453,7 @@ export function ReportsPage() {
             {!listLoading && !listError && items.length === 0 ? <li className="master-empty">暂无可用模板</li> : null}
           </ul>
           <p className="master-hint">
-            模板目录：&lt;dataDir&gt;/templates/&lt;名字&gt;/index.html；内置模板随插件发布，不可删除。装好自定义模板后刷新即可在这里看到。
+            内置模板不可删除。自定义模板由所有机器人共用。
           </p>
         </aside>
 

@@ -78,7 +78,7 @@ const FORBIDDEN_IN_TARBALL = [
   'package/custom/templates/anime/',
 ];
 
-const RUNTIME_DEPS = ['@tencent-connect/qqbot-nodejs', 'qrcode', 'ws'];
+const RUNTIME_DEPS = ['@tencent-connect/qqbot-connector', '@tencent-connect/qqbot-nodejs', 'qrcode', 'ws'];
 
 function parseArgs(argv) {
   const out = {
@@ -503,7 +503,7 @@ async function verify(opts, localArchive, results, meta) {
   check('安装目录是可执行的包（非仓库符号链接）', pluginManifest.name === 'dsh-qqbot-buddy' && !fs.lstatSync(pluginDir).isSymbolicLink(), pluginDir);
   check('安装版本与发布包一致', pluginManifest.version === PKG.version, String(pluginManifest.version));
   const depMissing = RUNTIME_DEPS.filter((dep) => !fs.existsSync(path.join(profileDir, 'node_modules', dep, 'package.json')));
-  check('运行期依赖已装好（ws/qrcode/qqbot-nodejs）', depMissing.length === 0, depMissing.length === 0 ? RUNTIME_DEPS.join(', ') : '缺少: ' + depMissing.join(', '));
+  check('运行期依赖已装好（ws/qrcode/qqbot-nodejs/qqbot-connector）', depMissing.length === 0, depMissing.length === 0 ? RUNTIME_DEPS.join(', ') : '缺少: ' + depMissing.join(', '));
   const sdk = JSON.parse(readText(path.join(profileDir, 'node_modules/@tencent-connect/qqbot-nodejs/package.json')) || '{}');
   check('已安装 QQ SDK 版本', Boolean(sdk.version), sdk.version);
   const pluginFiles = walkFiles(pluginDir);

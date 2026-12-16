@@ -5,7 +5,7 @@
  * 检索语义与知识库一致：< 3 字符回退 LIKE 并标记 mode，否则 FTS5 trigram + bm25。
  * 写入走真实内核：近似的文本会被近似去重（created=false / deduped=true）。
  */
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 
 import { api, toApiError, type ApiError } from '../api/client';
 import type { Memory, MemoryConsolidateResult, MemoryEpisode, MemoryHit } from '../api/types';
@@ -74,6 +74,8 @@ export function MemoryPage() {
   const [promptOpen, setPromptOpen] = useState(false);
   const [filter, setFilter] = useState('');
   // 手动提炼会写 job_state，完成后让「提炼健康度」面板重取一次
+  const [maintenanceWarning, setMaintenanceWarning] = useState('');
+  const returnToEdit = useRef<{ id: number; refresh: 'none' | 'pending' | 'loading' } | null>(null);
   const [healthKey, setHealthKey] = useState(0);
 
   // 一键整理存量记忆（先 dryRun 预览，绑定预览时的 botId，切 bot 自动失效）
@@ -375,7 +377,21 @@ export function MemoryPage() {
     }
   };
 
+  useEffect(() => {
+    const destination = returnToEdit.current;
+    if (editTarget || !destination) return;
+    if (memories.loading) {
+      if (destination.refresh === 'pending') destination.refresh = 'loading';
+      return;
+    }
+    if (destination.refresh === 'pending') return;
+    const button = document.getElementById('edit-memory-' + destination.id);
+    returnToEdit.current = null;
+    (button ?? document.getElementById('memory-filter'))?.focus();
+  }, [editTarget, memories.loading, memories.data]);
+
   const openEdit = (memory: Memory) => {
+    returnToEdit.current = { id: memory.id, refresh: 'none' };
     setEditTarget(memory);
     setEditForm({ text: memory.text, kind: memory.kind || 'fact', tags: tagsOf(memory).join(', ') });
     setEditError(null);
@@ -394,6 +410,7 @@ export function MemoryPage() {
       const tags = editForm.tags.split(/[,，\s]+/).map((part) => part.trim()).filter(Boolean);
       await api.updateMemory(editTarget.id, editTarget.botId || botId, { text, kind: editForm.kind, tags });
       notify('ok', '已更新记忆 #' + editTarget.id);
+      returnToEdit.current = { id: editTarget.id, refresh: 'pending' };
       setEditTarget(null);
       memories.reload();
     } catch (err) {
@@ -524,7 +541,7 @@ export function MemoryPage() {
           {memory.archivedAt ? (
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => void restoreMemory(memory)}>恢复</button>
           ) : (
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => openEdit(memory)}>编辑</button>
+            <button type="button" className="btn btn-sm btn-ghost" id={'edit-memory-' + memory.id} onClick={() => openEdit(memory)}>编辑</button>
           )}
           <button type="button" className="btn btn-sm btn-danger-text" onClick={() => setDeleteTarget(memory)}>删除</button>
         </div>
@@ -562,83 +579,195 @@ export function MemoryPage() {
   }
 
   return (
-    <div className="page">
+    <div className="page library-page memory-library">
       <PageHeader
         title="记忆"
-        description={'当前机器人：' + (bot?.name || botId) + '。长期记忆按 bot 共享；写入会做近似去重，检索结果标注 fts / like 模式。'}
+        description={(bot?.name || botId) + ' · 所有配置档共享这台机器人的长期记忆。'}
         actions={(
           <div className="row-actions">
-            <button type="button" className="btn btn-ghost" onClick={() => setPromptOpen(true)}>提炼提示词</button>
-            <button type="button" className="btn btn-ghost" disabled={consolidating} onClick={() => void previewConsolidate()}>
-              {consolidating ? '扫描中…' : '整理存量记忆'}
-            </button>
             <button type="button" className="btn btn-ghost" onClick={openExtract}>立即提炼</button>
             <button type="button" className="btn btn-primary" onClick={openCreate}>新增记忆</button>
           </div>
         )}
       />
 
-      <div className="hint-strip">
-        <span className="hint-label">模型与提示词</span>
-        <span className="hint-text">
-          {collectPrompt.data ? (() => {
-            const cfg = collectPrompt.data.collectConfig;
-            const routeText = cfg.effectiveRoute
-              ? cfg.effectiveRoute.provider + '/' + cfg.effectiveRoute.model
-              : '跟随实时对话会话（未显式配置）';
-            const sourceText = cfg.routeSource === 'dedicated'
-              ? '独立提炼模型'
-              : cfg.routeSource === 'chat-model'
-                ? '复用对话模型'
-                : '会话回落';
-            return (
-              <>
-                提炼模型：<code className="inline-code mono">{routeText}</code>（{sourceText}）·{' '}
-                {cfg.enabled
-                  ? (cfg.autoExtractEvery > 0 ? '每 ' + cfg.autoExtractEvery + ' 轮自动提炼' : '自动提炼已关闭')
-                  : '长期记忆已停用'}
-                {' · '}召回 Top {cfg.recallTopK} / {cfg.recallChars} 字符。
-              </>
-            );
-          })() : '可单独为记忆提炼指定模型（留空跟随对话模型），并在配置档调整自动提炼轮次与召回预算。'}
-        </span>
-        <div className="row-actions">
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
-            onClick={() => navigate('/profiles?group=data&section=memory')}
-          >
-            提炼模型 / 记忆设置 →
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
-            onClick={() => navigate('/models?tab=llm')}
-          >
-            对话模型 →
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
-            onClick={() => navigate('/profiles?editor=preview')}
-          >
-            提示词预览 →
-          </button>
+      <details className="memory-utilities">
+        <summary>提炼与维护
+          {failedStates.length > 0 && <span role="status">{failedStates.length} 个会话提炼失败</span>}
+          {maintenanceWarning && <span role="status">{maintenanceWarning}</span>}
+        </summary>
+        <div className="stack">
+          <div className="row-actions">
+            <button type="button" className="btn btn-ghost" onClick={() => setPromptOpen(true)}>提炼提示词</button>
+            <button type="button" className="btn btn-ghost" disabled={consolidating} onClick={() => void previewConsolidate()}>
+              {consolidating ? '扫描中…' : '整理存量记忆'}
+            </button>
+          </div>
+          <div className="hint-strip">
+            <span className="hint-label">模型与提示词</span>
+            <span className="hint-text">
+              {collectPrompt.data ? (() => {
+                const cfg = collectPrompt.data.collectConfig;
+                const routeText = cfg.effectiveRoute
+                  ? cfg.effectiveRoute.provider + '/' + cfg.effectiveRoute.model
+                  : '跟随实时对话会话（未显式配置）';
+                const sourceText = cfg.routeSource === 'dedicated'
+                  ? '独立提炼模型'
+                  : cfg.routeSource === 'chat-model'
+                    ? '复用对话模型'
+                    : '会话回落';
+                return (
+                  <>
+                    提炼模型：<code className="inline-code mono">{routeText}</code>（{sourceText}）·{' '}
+                    {cfg.enabled
+                      ? (cfg.autoExtractEvery > 0 ? '每 ' + cfg.autoExtractEvery + ' 轮自动提炼' : '自动提炼已关闭')
+                      : '长期记忆已停用'}
+                    {' · '}召回 Top {cfg.recallTopK} / {cfg.recallChars} 字符。
+                  </>
+                );
+              })() : '可单独为记忆提炼指定模型（留空跟随对话模型），并在配置档调整自动提炼轮次与召回预算。'}
+            </span>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => navigate('/profiles?group=data&section=memory')}
+              >
+                提炼模型 / 记忆设置 →
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => navigate('/models?tab=llm')}
+              >
+                对话模型 →
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => navigate('/profiles?editor=preview')}
+              >
+                提示词预览 →
+              </button>
+            </div>
+          </div>
+
+          <CollectHealthPanel
+            botId={botId}
+            refreshKey={healthKey}
+            onExtracted={reloadMemoryViews}
+            onStatesChange={setCollectStates}
+          />
+
+          <MemoryMaintenancePanel
+            botId={botId}
+            refreshKey={healthKey}
+            onMutated={reloadMemoryViews}
+            onWarning={setMaintenanceWarning}
+          />
+
         </div>
-      </div>
+      </details>
 
-      <CollectHealthPanel
-        botId={botId}
-        refreshKey={healthKey}
-        onExtracted={reloadMemoryViews}
-        onStatesChange={setCollectStates}
-      />
+      <section className="panel memory-records">
+        <header className="panel-head">
+          <div>
+            <h2 className="panel-title">记忆库</h2>
+            <p className="panel-desc">{filter ? '匹配 ' + rows.length + ' 条 · ' : ''}共 {memories.data?.length ?? 0} 条，最近更新在前。</p>
+          </div>
+          <div className="panel-tools">
+            <label className="cell-inline" style={{ fontSize: 'var(--text-support)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={includeArchived}
+                onChange={(event) => setIncludeArchived(event.target.checked)}
+              />
+              <span>显示已归档</span>
+            </label>
+            <label className="toolbar-search">
+              <span className="search-icon" aria-hidden="true">⌕</span>
+              <input
+                className="input search-input"
+                id="memory-filter"
+                aria-label="过滤记忆库"
+                data-search-input
+                placeholder="按内容 / 类型 / 来源过滤"
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+              />
+            </label>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={memories.reload}>刷新</button>
+          </div>
+        </header>
+        <div className="panel-body flush">
+          {memories.error && !memories.error.unimplemented && !memories.data ? (
+            <div className="panel-pad"><ErrorNote error={memories.error} onRetry={memories.reload} /></div>
+          ) : (
+            <DataTable
+              columns={columns}
+              rows={rows}
+              rowKey={(memory) => memory.id}
+              loading={memories.loading}
+              skeletonRows={5}
+              empty={(
+                <EmptyState
+                  title={filter ? '没有匹配的记忆' : '记忆库还是空的'}
+                  description={filter ? '换个关键词试试。' : '机器人对话中提炼的记忆会出现在这里，也可以手动新增。'}
+                  action={filter
+                    ? <button type="button" className="btn btn-sm" onClick={() => setFilter('')}>清空过滤</button>
+                    : <button type="button" className="btn btn-primary btn-sm" onClick={openCreate}>新增记忆</button>}
+                />
+              )}
+            />
+          )}
+        </div>
+      </section>
 
-      <MemoryMaintenancePanel
-        botId={botId}
-        refreshKey={healthKey}
-        onMutated={reloadMemoryViews}
-      />
+      <section className="panel">
+        <header className="panel-head">
+          <div>
+            <h2 className="panel-title">检索验证</h2>
+            <p className="panel-desc">查看模型召回时能找到哪些记忆。短关键词会改用文本匹配。</p>
+          </div>
+        </header>
+        <div className="panel-body">
+          <form className="search-row" onSubmit={(event) => void search(event)}>
+            <input
+              className="input search-input-lg"
+              value={query}
+              placeholder="输入关键词检索记忆，回车执行"
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            <button type="submit" className="btn btn-primary" disabled={searching}>{searching ? '检索中…' : '检索'}</button>
+            {hits !== null || searchError ? (
+              <button type="button" className="btn btn-ghost" onClick={() => { setHits(null); setSearchError(null); setQuery(''); }}>清空</button>
+            ) : null}
+          </form>
+
+          {searchError ? (
+            <ErrorNote error={searchError} />
+          ) : hits !== null ? (
+            hits.length === 0 ? (
+              <EmptyState compact title="没有匹配的记忆" description="换用至少 3 个字的查询，或先新增一条记忆。" />
+            ) : (
+              <ul className="hit-list">
+                {hits.map((hit, index) => (
+                  <li className="hit" key={hit.id ?? index}>
+                    <div className="hit-head">
+                      <span className="hit-title">{kindLabel(hit.kind)}记忆</span>
+                      {hit.peer ? <span className="mono cell-sub">{hit.peer}</span> : null}
+                      {hit.mode ? (
+                        <Badge tone={searchModeTone(hit.mode)} mono>{searchModeLabel(hit.mode)}</Badge>
+                      ) : null}
+                    </div>
+                    <p className="hit-text">{hit.snippet || hit.text}</p>
+                  </li>
+                ))}
+              </ul>
+            )
+          ) : null}
+        </div>
+      </section>
 
       <section className="panel">
         <header className="panel-head">
@@ -694,105 +823,6 @@ export function MemoryPage() {
               />
             )}
           />
-        </div>
-      </section>
-
-      <section className="panel">
-        <header className="panel-head">
-          <div>
-            <h2 className="panel-title">检索验证</h2>
-            <p className="panel-desc">查询不足 3 个字符时 trigram 无法命中，会回退 LIKE 并标记 mode。</p>
-          </div>
-        </header>
-        <div className="panel-body">
-          <form className="search-row" onSubmit={(event) => void search(event)}>
-            <input
-              className="input search-input-lg"
-              data-search-input
-              value={query}
-              placeholder="输入关键词检索记忆，回车执行"
-              onChange={(event) => setQuery(event.target.value)}
-            />
-            <button type="submit" className="btn btn-primary" disabled={searching}>{searching ? '检索中…' : '检索'}</button>
-            {hits !== null || searchError ? (
-              <button type="button" className="btn btn-ghost" onClick={() => { setHits(null); setSearchError(null); setQuery(''); }}>清空</button>
-            ) : null}
-          </form>
-
-          {searchError ? (
-            <ErrorNote error={searchError} />
-          ) : hits !== null ? (
-            hits.length === 0 ? (
-              <EmptyState compact title="没有匹配的记忆" description="换用至少 3 个字的查询，或先新增一条记忆。" />
-            ) : (
-              <ul className="hit-list">
-                {hits.map((hit, index) => (
-                  <li className="hit" key={hit.id ?? index}>
-                    <div className="hit-head">
-                      <span className="hit-title">{kindLabel(hit.kind)}记忆</span>
-                      {hit.peer ? <span className="mono cell-sub">{hit.peer}</span> : null}
-                      {hit.mode ? (
-                        <Badge tone={searchModeTone(hit.mode)} mono>{searchModeLabel(hit.mode)}</Badge>
-                      ) : null}
-                    </div>
-                    <p className="hit-text">{hit.snippet || hit.text}</p>
-                  </li>
-                ))}
-              </ul>
-            )
-          ) : null}
-        </div>
-      </section>
-
-      <section className="panel">
-        <header className="panel-head">
-          <div>
-            <h2 className="panel-title">记忆库</h2>
-            <p className="panel-desc">共 {memories.data?.length ?? 0} 条；按最近更新排序。</p>
-          </div>
-          <div className="panel-tools">
-            <label className="cell-inline" style={{ fontSize: '12px', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={includeArchived}
-                onChange={(event) => setIncludeArchived(event.target.checked)}
-              />
-              <span>显示已归档</span>
-            </label>
-            <label className="toolbar-search">
-              <span className="search-icon" aria-hidden="true">⌕</span>
-              <input
-                className="input search-input"
-                data-search-input
-                placeholder="按内容 / 类型 / 来源过滤"
-                value={filter}
-                onChange={(event) => setFilter(event.target.value)}
-              />
-            </label>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={memories.reload}>刷新</button>
-          </div>
-        </header>
-        <div className="panel-body flush">
-          {memories.error && !memories.error.unimplemented && !memories.data ? (
-            <div className="panel-pad"><ErrorNote error={memories.error} onRetry={memories.reload} /></div>
-          ) : (
-            <DataTable
-              columns={columns}
-              rows={rows}
-              rowKey={(memory) => memory.id}
-              loading={memories.loading}
-              skeletonRows={5}
-              empty={(
-                <EmptyState
-                  title={filter ? '没有匹配的记忆' : '记忆库还是空的'}
-                  description={filter ? '换个关键词试试。' : '机器人对话中提炼的记忆会出现在这里，也可以手动新增。'}
-                  action={filter
-                    ? <button type="button" className="btn btn-sm" onClick={() => setFilter('')}>清空过滤</button>
-                    : <button type="button" className="btn btn-primary btn-sm" onClick={openCreate}>新增记忆</button>}
-                />
-              )}
-            />
-          )}
         </div>
       </section>
 
@@ -911,7 +941,7 @@ export function MemoryPage() {
                   label="重提策略"
                   help="默认按水位线增量补跑；若之前解析为空（parse-empty）或想重新验证近期对话，可勾选忽略水位线。"
                 >
-                  <label className="cell-inline" style={{ fontSize: '13px', cursor: 'pointer', paddingTop: '6px' }}>
+                  <label className="cell-inline" style={{ fontSize: 'var(--text-support)', cursor: 'pointer', paddingTop: '6px' }}>
                     <input
                       type="checkbox"
                       checked={extractForceRecent}

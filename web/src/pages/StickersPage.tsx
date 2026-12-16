@@ -10,14 +10,14 @@ import { api, toApiError } from '../api/client';
 import type { Sticker } from '../api/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DataTable, type Column } from '../components/DataTable';
-import { Drawer } from '../components/Drawer';
+import { ContentEditor } from '../components/ContentEditor';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { Field } from '../components/Field';
 import { PageHeader } from '../components/PageHeader';
 import { fmtNumber, fmtTimeSmart, truncate } from '../lib/format';
 import { navigate } from '../router';
-import { useDrawerDraft } from '../state/useDraftGuard';
+import { useDraftGuard, useDrawerDraft } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
@@ -89,6 +89,28 @@ export function StickersPage() {
     });
   }, [stickers.data, filter, emotion]);
 
+  const [chosen, setChosen] = useState<number[] | null>(null);
+  const [tag, setTag] = useState('');
+  const batching = chosen !== null;
+  useDraftGuard(batching && tag.trim() !== '', '表情包标签');
+  const stopBatch = () => { setChosen(null); setTag(''); };
+  const applyTag = async () => {
+    if (!chosen?.length || !tag.trim() || saving) return;
+    setSaving(true);
+    try {
+      const { updated } = await api.tagStickers(botId, chosen, tag.trim());
+      notify('ok', '已为 ' + updated + ' 个表情包设置标签「' + tag.trim() + '」');
+      setEmotion('');
+      setFilter('');
+      stopBatch();
+      stickers.reload();
+    } catch (error) {
+      notify('error', '标签未保存', toApiError(error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const openCreate = () => {
     setEditing(null);
     setForm({ name: '', file: '', emotion: '', hash: '' });
@@ -121,7 +143,7 @@ export function StickersPage() {
           emotion: form.emotion.trim() || undefined,
           hash: form.hash.trim() || undefined,
         });
-        notify(saved.created === false ? 'info' : 'ok', saved.created === false ? '相同 hash 已存在，返回已有表情包' : '已登记表情包：' + saved.name);
+        notify(saved.created === false ? 'info' : 'ok', saved.created === false ? '已收藏相同的表情包' : '已登记表情包：' + saved.name);
         quota.reload();
       }
       setEditorOpen(false);
@@ -175,7 +197,7 @@ export function StickersPage() {
       render: (sticker) => (
         <div className="cell-stack">
           <span className="cell-title">{sticker.name}</span>
-          {sticker.emotion ? <span className="tag">{sticker.emotion}</span> : <span className="muted cell-sub">无 emotion</span>}
+          {sticker.emotion ? <span className="tag">{sticker.emotion}</span> : <span className="muted cell-sub">未分类</span>}
         </div>
       ),
     },
@@ -236,42 +258,29 @@ export function StickersPage() {
   }
 
   return (
-    <div className="page">
+    <>
+    <div className="page library-page" hidden={editorOpen}>
       <PageHeader
         title="表情包"
-        description={'当前机器人：' + (bot?.name || botId) + '。按 (bot, hash) 去重；emotion 标签供模型挑选，发送配额由配置档控制。'}
-        actions={<button type="button" className="btn btn-primary" onClick={openCreate}>登记表情包</button>}
+        description={'已加载 ' + fmtNumber(stickers.data?.length ?? 0) + ' 个 · ' + emotions.length + ' 种情绪' + (quota.data ? ' · 今日已发送 ' + fmtNumber(quota.data.count) + ' 次' : '')}
+        actions={<>
+          {!batching && <button type="button" className="btn" disabled={!rows.length || stickers.loading} onClick={() => { setView('gallery'); setChosen([]); }}>批量改标签</button>}
+          {!batching && <button type="button" className="btn btn-primary" onClick={openCreate}>登记表情包</button>}
+        </>}
       />
-
-      <div className="readouts readouts-3">
-        <div className="readout">
-          <span className="readout-num mono">{fmtNumber(stickers.data?.length ?? 0)}</span>
-          <span className="readout-label">收藏总数</span>
-          <span className="readout-sub">{emotions.length} 种 emotion</span>
-        </div>
-        <div className="readout">
-          <span className="readout-num mono">{fmtNumber(quota.data?.count ?? 0)}</span>
-          <span className="readout-label">今日已发送</span>
-          <span className="readout-sub">{quota.data?.day || '—'}</span>
-        </div>
-        <div className="readout">
-          <span className="readout-num mono">{fmtNumber(rows.length)}</span>
-          <span className="readout-label">当前筛选</span>
-          <span className="readout-sub">{emotion || '全部 emotion'}</span>
-        </div>
-      </div>
-
-      <div className="hint-strip">
-        <span className="hint-label">预览</span>
-        <span className="hint-text">表情包图由控制台直接读取登记的文件（GET /api/stickers/:id/file）：点缩略图看大图；文件被移动/清理后会显示「无预览」，不影响其它记录。</span>
-      </div>
 
       <section className="panel">
         <header className="panel-head">
-          <div>
-            <h2 className="panel-title">全部表情包</h2>
-            <p className="panel-desc">共 {stickers.data?.length ?? 0} 个；最近收藏优先。</p>
-          </div>
+          {chosen ? <div className="batch-tools">
+            <strong>已选 {chosen.length} / {rows.length} 个</strong>
+            <button type="button" className="btn btn-sm" disabled={saving} onClick={() => setChosen(chosen.length === rows.length ? [] : rows.map(row => row.id))}>
+              {chosen.length === rows.length ? '取消全选' : '全选当前结果'}
+            </button>
+            <input className="input" aria-label="批量情绪标签" placeholder="输入新情绪标签" list="sticker-tags" value={tag} disabled={saving} onChange={event => setTag(event.target.value)} />
+            <button type="button" className="btn btn-ghost" disabled={saving} onClick={stopBatch}>取消</button>
+            <button type="button" className="btn btn-primary" disabled={!chosen.length || !tag.trim() || saving} onClick={() => void applyTag()}>{saving ? '保存中…' : '应用标签'}</button>
+          </div> : <>
+          <h2 className="panel-title">{filter || emotion ? '筛选结果 · ' + rows.length : '最近收藏'}</h2>
           <div className="panel-tools">
             <div className="segmented" role="group" aria-label="视图">
               <button
@@ -289,8 +298,8 @@ export function StickersPage() {
                 表格
               </button>
             </div>
-            <select className="input select-compact" value={emotion} onChange={(event) => setEmotion(event.target.value)} aria-label="按 emotion 过滤">
-              <option value="">全部 emotion</option>
+            <select className="input select-compact" value={emotion} onChange={(event) => setEmotion(event.target.value)} aria-label="按情绪筛选">
+              <option value="">全部情绪</option>
               {emotions.map((item) => <option key={item} value={item}>{item}</option>)}
             </select>
             <label className="toolbar-search">
@@ -298,18 +307,19 @@ export function StickersPage() {
               <input
                 className="input search-input"
                 data-search-input
-                placeholder="按名称 / 路径 / hash 过滤"
+                placeholder="搜索名称、标签或路径"
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
               />
             </label>
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => { stickers.reload(); quota.reload(); }}>刷新</button>
           </div>
+          </>}
         </header>
         <div className="panel-body flush">
-          {stickers.error && !stickers.error.unimplemented && !stickers.data ? (
+          {stickers.error ? (
             <div className="panel-pad"><ErrorNote error={stickers.error} onRetry={stickers.reload} /></div>
-          ) : view === 'gallery' ? (
+          ) : stickers.loading ? <p className="panel-pad" role="status">正在读取表情包…</p> : view === 'gallery' ? (
             rows.length === 0 ? (
               <div className="panel-pad">
                 <EmptyState
@@ -327,9 +337,13 @@ export function StickersPage() {
                     <button
                       type="button"
                       className="sticker-card-thumb"
-                      onClick={() => setPreview(sticker)}
-                      title={'查看大图：' + sticker.name}
+                      disabled={saving}
+                      aria-pressed={chosen ? chosen.includes(sticker.id) : undefined}
+                      aria-label={(chosen ? '选择' : '预览') + sticker.name}
+                      onClick={() => chosen ? setChosen(chosen.includes(sticker.id) ? chosen.filter(id => id !== sticker.id) : [...chosen, sticker.id]) : setPreview(sticker)}
+                      title={(chosen ? '选择' : '查看大图') + sticker.name}
                     >
+                      {chosen && <span className="sticker-tick" aria-hidden="true">{chosen.includes(sticker.id) && '✓'}</span>}
                       <StickerThumb botId={botId} sticker={sticker} size="lg" />
                     </button>
                     <div className="sticker-card-meta">
@@ -338,7 +352,7 @@ export function StickersPage() {
                     </div>
                     <div className="sticker-card-foot">
                       <span className="mono muted">{fmtTimeSmart(sticker.createdAt)}</span>
-                      {actions(sticker)}
+                      {!chosen && actions(sticker)}
                     </div>
                   </div>
                 ))}
@@ -364,11 +378,12 @@ export function StickersPage() {
         </div>
       </section>
 
-      <Drawer
+    </div>
+      <datalist id="sticker-tags">{emotions.map(item => <option key={item} value={item} />)}</datalist>
+      {editorOpen && <ContentEditor back="表情包" busy={saving}
         targetBot={{ id: botId, name: bot?.name }}
-        open={editorOpen}
         title={editing ? '编辑表情包' : '登记表情包'}
-        subtitle={editing ? '可修改名称和情绪标签。文件路径与 hash 保持不变。' : '登记已有文件，hash 相同时返回已有记录。'}
+        subtitle={editing ? '可修改名称与情绪标签，原文件保持不变。' : '使用机器人所在设备上的现有图片。删除表情包时也会尝试删除对应文件。'}
         onClose={() => { if (!saving) closeEditor(); }}
         footer={(
           <>
@@ -379,6 +394,7 @@ export function StickersPage() {
           </>
         )}
       >
+        {editing && <div className="sticker-edit-preview"><StickerThumb botId={botId} sticker={editing} size="lg" /></div>}
         <div className="form-stack">
           <Field label="名称" htmlFor="sticker-name" required>
             <input
@@ -390,38 +406,41 @@ export function StickersPage() {
               onChange={(event) => setForm({ ...form, name: event.target.value })}
             />
           </Field>
-          <Field label="文件路径" htmlFor="sticker-file" required help="相对 bot 工作目录或绝对路径；store 不重定位，删除时会删这个路径。">
+          <Field label="情绪标签" htmlFor="sticker-emotion" help="可留空；常用：开心/疑惑/点赞/无语。">
             <input
-              id="sticker-file"
-              readOnly={!!editing}
-              className="input mono"
-              value={form.file}
-              placeholder="media/stickers/thumb-up.png"
-              onChange={(event) => setForm({ ...form, file: event.target.value })}
+              id="sticker-emotion" list="sticker-tags"
+              className="input"
+              value={form.emotion}
+              onChange={(event) => setForm({ ...form, emotion: event.target.value })}
             />
           </Field>
-          <div className="form-row">
-            <Field label="emotion" htmlFor="sticker-emotion" help="可留空；常用：开心/疑惑/点赞/无语。">
-              <input
-                id="sticker-emotion"
-                className="input"
-                value={form.emotion}
-                onChange={(event) => setForm({ ...form, emotion: event.target.value })}
-              />
-            </Field>
-            <Field label="hash" htmlFor="sticker-hash" help={editing ? undefined : "可留空，填写可用于去重。"}>
-              <input
-                id="sticker-hash"
-                readOnly={!!editing}
-                className="input mono"
-                value={form.hash}
-                onChange={(event) => setForm({ ...form, hash: event.target.value })}
-              />
-            </Field>
-          </div>
+          <details className="library-more" open={!editing}>
+            <summary>文件与去重信息{editing && '（只读）'}</summary>
+            <div className="form-stack">
+              <Field label="文件路径" htmlFor="sticker-file" required help={editing ? undefined : '建议使用完整文件路径。'}>
+                <input
+                  id="sticker-file"
+                  readOnly={!!editing}
+                  className="input mono"
+                  value={form.file}
+                  placeholder="media/stickers/thumb-up.png"
+                  onChange={(event) => setForm({ ...form, file: event.target.value })}
+                />
+              </Field>
+              <Field label="去重标识（hash）" htmlFor="sticker-hash" help={editing ? undefined : "可留空，填写可用于去重。"}>
+                <input
+                  id="sticker-hash"
+                  readOnly={!!editing}
+                  className="input mono"
+                  value={form.hash}
+                  onChange={(event) => setForm({ ...form, hash: event.target.value })}
+                />
+              </Field>
+            </div>
+          </details>
           {formError ? <p className="field-error" role="alert">{formError}</p> : null}
         </div>
-      </Drawer>
+      </ContentEditor>}
 
       {preview ? (
         <div className="sticker-lightbox" role="dialog" aria-modal="true" aria-label={'表情包大图：' + preview.name} onClick={() => setPreview(null)}>
@@ -455,6 +474,6 @@ export function StickersPage() {
         onCancel={() => { if (!deleting) setDeleteTarget(null); }}
         onConfirm={() => void confirmDelete()}
       />
-    </div>
+    </>
   );
 }

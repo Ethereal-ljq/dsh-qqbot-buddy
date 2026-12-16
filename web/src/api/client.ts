@@ -75,6 +75,7 @@ interface RequestOptions {
   signal?: AbortSignal;
   /** 401 时是否触发全局登出（login 请求自己处理失败）。 */
   silent401?: boolean;
+  keepalive?: boolean;
 }
 
 function buildQuery(query?: RequestOptions['query']): string {
@@ -120,7 +121,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 
   let res: Response;
   try {
-    res = await fetch(url, { method, headers, body, credentials: 'include', signal: options.signal });
+    res = await fetch(url, { method, headers, body, credentials: 'include', signal: options.signal, keepalive: options.keepalive });
   } catch (err) {
     if ((err as Error)?.name === 'AbortError') throw err;
     throw new ApiError('无法连接控制台服务，请确认插件进程与控制台端口（默认 127.0.0.1:6198）已启动。', {
@@ -145,7 +146,26 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 
 // ── 具体资源 ────────────────────────────────────────────────
 
+export interface QrStatus {
+  phase: 'starting' | 'waiting' | 'expired' | 'failed' | 'mismatch' | 'authorized';
+  image?: string;
+  appId?: string;
+}
+
 export const api = {
+  startQr(target?: { botId: string; appId: string }) {
+    return request<{ id: string }>('/qr/start', { method: 'POST', body: target ?? {} });
+  },
+  qrStatus(id: string, hasImage: boolean, signal: AbortSignal) {
+    return request<QrStatus>('/qr/status', { method: 'POST', body: { id, hasImage }, signal });
+  },
+  cancelQr(id: string) {
+    return request('/qr/cancel', { method: 'POST', body: { id }, silent401: true, keepalive: true });
+  },
+  async confirmQr(id: string, appId: string, target: { name: string } | { botId: string }) {
+    return normBot(await request('/qr/confirm', { method: 'POST', body: { id, appId, ...target } }));
+  },
+
   // 鉴权
   async login(token: string): Promise<{ ok: boolean; expiresAt?: number }> {
     return request('/auth/login', { method: 'POST', body: { token }, silent401: true });
@@ -188,7 +208,10 @@ export const api = {
   async createProfile(input: { botId: string; name: string; data?: Record<string, unknown>; isDefault?: boolean }): Promise<Profile> {
     return normProfile(await request('/profiles', { method: 'POST', body: input }));
   },
-  async updateProfile(id: string, patch: { name?: string; data?: Record<string, unknown>; isDefault?: boolean }): Promise<Profile> {
+  async updateProfile(id: string, patch: {
+    expected?: { botId: string; updatedAt: number; dailyTime?: string };
+    name?: string; data?: Record<string, unknown>; isDefault?: boolean;
+  }): Promise<Profile> {
     return normProfile(await request('/profiles/' + encodeURIComponent(id), { method: 'PATCH', body: patch }));
   },
   async deleteProfile(id: string): Promise<{ ok: boolean; id: string }> {
@@ -327,9 +350,10 @@ export const api = {
   },
   /** 编辑文档：同 source 原地 re-ingest（docId 不变，重建分块与 FTS）。 */
   async updateKbDoc(input: { botId: string; id: number; title?: string; text: string; kind?: string; confidence?: number; authority?: string; pinned?: boolean; sourceUrl?: string; fetchedAt?: string }): Promise<IngestResult> {
-    const raw = await request<unknown>('/kb/docs/' + input.id, {
+    const { id, ...body } = input;
+    const raw = await request<unknown>('/kb/docs/' + id, {
       method: 'PUT',
-      body: { botId: input.botId, title: input.title, text: input.text },
+      body,
     });
     return normIngest(raw);
   },
@@ -491,6 +515,9 @@ export const api = {
     return normSticker(await request('/stickers/' + id + '/meta', {
       method: 'PUT', query: { bot: botId }, body: { name, emotion },
     }));
+  },
+  async tagStickers(botId: string, ids: number[], emotion: string): Promise<{ updated: number }> {
+    return request('/stickers/tags', { method: 'PUT', query: { bot: botId }, body: { ids, emotion } });
   },
   async deleteSticker(id: number, botId: string): Promise<{ ok: boolean; id: number }> {
     return request('/stickers/' + id, { method: 'DELETE', query: { bot: botId } });

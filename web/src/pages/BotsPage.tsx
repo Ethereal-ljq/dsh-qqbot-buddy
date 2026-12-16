@@ -7,13 +7,16 @@
  * start 失败时宿主只返回 {ok:false}，真实原因在 bot/status 事件的 error 里（AppContext.botErrors）。
  * 注意 appSecret 只写不读：列表只返回 hasSecret，编辑时留空表示不修改。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { ApiError, api, toApiError } from '../api/client';
 import type { Bot } from '../api/types';
 import { ActionError } from '../components/ActionError';
+import { BotSetup } from './BotSetup';
 import { BotContext } from '../components/BotContext';
+import { SessionCare } from '../components/SessionCare';
 import { Tabs } from '../components/Tabs';
+import { BotAvatar, BotAvatarPicker } from '../components/BotAvatar';
 import { BotBindings } from '../components/BotBindings';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CopyButton } from '../components/CopyButton';
@@ -28,8 +31,9 @@ import { Badge, StatusDot, qqTone, runtimeTone } from '../components/Status';
 import { actionFeedback, summarizeActionResult } from '../lib/actions';
 import { fmtTimeSmart, truncate } from '../lib/format';
 import { getPath } from '../lib/objects';
-import { currentQuery, navigate } from '../router';
+import { botHomePath, currentQuery, navigate, useBotHomeId, useBotSetup } from '../router';
 import { useApp } from '../state/AppContext';
+import { confirmDiscard, useDraftGuard } from '../state/useDraftGuard';
 import { useAction, useApi } from '../state/useApi';
 
 type BotAction = 'start' | 'stop' | 'restart';
@@ -61,6 +65,8 @@ function BotAdminSettings({ botId }: { botId: string }) {
   const saveAction = useAction();
   const [savedValues, setSavedValues] = useState<Record<string, unknown> | null>(null);
   const [dirty, setDirty] = useState<Record<string, unknown>>({});
+
+  useDraftGuard(Object.keys(dirty).length > 0, '机器人管理员设置');
 
   async function save() {
     const result = await saveAction.run(() => api.saveSettings(botId, dirty));
@@ -107,10 +113,41 @@ function BotAdminSettings({ botId }: { botId: string }) {
 }
 
 export function BotsPage() {
-  const {
-    state, stateError, loadingState, reloadState, botId, setBotId, notify, botErrors, getBotError,
-  } = useApp();
+  const homeId = useBotHomeId();
+  const setup = useBotSetup();
   const [filter, setFilter] = useState('');
+  const position = useRef<{ top: number; id: string } | null>(null);
+
+  useLayoutEffect(() => {
+    if (homeId) {
+      window.scrollTo(0, 0);
+    } else if (position.current) {
+      const { id, top } = position.current;
+      position.current = null;
+      window.scrollTo(0, top);
+      document.getElementById('open-bot-' + id)?.focus({ preventScroll: true });
+    }
+  }, [homeId]);
+
+  if (setup) return <BotSetup key={setup + homeId} id={homeId} renew={setup === 'renew'} />;
+
+  // 切换目标后重建表单、确认框和异步操作状态，列表查询保留在上层。
+  return <BotWorkspace key={homeId} homeId={homeId} filter={filter} setFilter={setFilter}
+    openDetail={bot => {
+      position.current = { top: window.scrollY, id: bot.id };
+      navigate(botHomePath(bot.id));
+    }} />;
+}
+
+function BotWorkspace({ homeId, filter, setFilter, openDetail }: {
+  homeId: string;
+  filter: string;
+  setFilter: (filter: string) => void;
+  openDetail: (bot: Bot) => void;
+}) {
+  const {
+    state, stateError, loadingState, reloadState, botId, setBotId, notify, botErrors, getBotError, sse,
+  } = useApp();
   const [drawer, setDrawer] = useState<{ mode: 'create' | 'edit'; bot: Bot | null } | null>(null);
   const [form, setForm] = useState<BotForm>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
@@ -120,12 +157,16 @@ export function BotsPage() {
   const [rowBusy, setRowBusy] = useState<string | null>(null);
 
   // 详情 / 会话操作
-  const [detailTab, setDetailTab] = useState('manage');
-  const [detailBot, setDetailBot] = useState<Bot | null>(null);
+  const query = currentQuery();
+  const [detailTab, setDetailTab] = useState(() => query.get('tab') === 'bindings' ? 'bindings' : 'manage');
+  const [confirmReset, setConfirmReset] = useState(false);
+  const fromOverview = query.get('from') === 'overview';
+  const fromProfiles = query.get('from') === 'profiles';
   const [peer, setPeer] = useState('');
   const [detailBusy, setDetailBusy] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<ApiError | null>(null);
   const [detailNotice, setDetailNotice] = useState<string | null>(null);
+  const [resetError, setResetError] = useState<ApiError | null>(null);
   const [resetResult, setResetResult] = useState<string | null>(null);
 
   const bots = state?.bots ?? [];
@@ -133,19 +174,30 @@ export function BotsPage() {
 
   const rows = useMemo(() => {
     const keyword = filter.trim().toLowerCase();
-    if (keyword === '') return bots;
-    return bots.filter((bot) =>
-      [bot.name, bot.id, bot.appId, bot.cwd || ''].some((field) => field.toLowerCase().includes(keyword)),
-    );
-  }, [bots, filter]);
+    return bots.filter(bot => (!botId || bot.id === botId) &&
+      [bot.name, bot.id, bot.appId, bot.cwd || ''].some(field => field.toLowerCase().includes(keyword)));
+  }, [bots, botId, filter]);
 
-  const detail = detailBot ? bots.find((bot) => bot.id === detailBot.id) ?? detailBot : null;
+  const detail = bots.find(bot => bot.id === homeId);
+  const run = detail ? runtime?.bots[detail.id] : undefined;
+  const status = qqTone(run);
   const detailRunning = isRunning(detail ? runtime?.bots[detail.id]?.status : undefined);
-  // 绑定属于机器人：详情抽屉里按 bot 过滤 state 快照里的 profiles / bindings。
+  // 绑定属于机器人：主页里按 bot 过滤 state 快照里的 profiles / bindings。
   const detailProfiles = useMemo(
     () => (state?.profiles ?? []).filter((profile) => profile.botId === detail?.id),
     [state, detail],
   );
+  const bindingProfile = detailProfiles.find(profile => profile.id === query.get('profile'));
+  const profilePath = '#/profiles?' + new URLSearchParams({
+    ...(bindingProfile ? { profile: bindingProfile.id } : {}),
+    ...(query.get('group') ? { group: query.get('group')! } : {}),
+    ...(query.get('editor') === 'preview' ? { editor: 'preview' } : {}),
+  });
+  useEffect(() => {
+    const change = () => setDetailTab(currentQuery().get('tab') === 'bindings' ? 'bindings' : 'manage');
+    window.addEventListener('hashchange', change);
+    return () => window.removeEventListener('hashchange', change);
+  }, []);
   const detailBindings = useMemo(
     () => (state?.bindings ?? []).filter((binding) => binding.botId === detail?.id),
     [state, detail],
@@ -158,7 +210,7 @@ export function BotsPage() {
   };
 
   useEffect(() => {
-    if (currentQuery().get('action') === 'create') {
+    if (!homeId && currentQuery().get('action') === 'create') {
       openCreate();
       navigate('/bots', { replace: true });
     }
@@ -174,15 +226,6 @@ export function BotsPage() {
     });
     setFormError(null);
     setDrawer({ mode: 'edit', bot });
-  };
-
-  const openDetail = (bot: Bot) => {
-    setDetailTab('manage');
-    setDetailBot(bot);
-    setPeer('');
-    setDetailError(null);
-    setDetailNotice(null);
-    setResetResult(null);
   };
 
   const save = async () => {
@@ -232,7 +275,6 @@ export function BotsPage() {
         const next = bots.find((bot) => bot.id !== deleteTarget.id)?.id ?? '';
         setBotId(next);
       }
-      if (detailBot?.id === deleteTarget.id) setDetailBot(null);
       setDeleteTarget(null);
       await reloadState();
     } catch (err) {
@@ -293,12 +335,11 @@ export function BotsPage() {
     if (!detail) return;
     const value = peer.trim();
     if (value === '') {
-      setDetailError(new ApiError('请先填写要重置的会话 peer', { status: 0, code: 'invalid_peer', url: '' }));
+      setResetError(new ApiError('请先填写要重置的会话 peer', { status: 0, code: 'invalid_peer', url: '' }));
       return;
     }
     setDetailBusy('reset-peer');
-    setDetailError(null);
-    setDetailNotice(null);
+    setResetError(null);
     setResetResult(null);
     try {
       const result = await api.action('reset-peer', { botId: detail.id, peer: value });
@@ -307,7 +348,7 @@ export function BotsPage() {
       await reloadState();
     } catch (err) {
       const error = toApiError(err);
-      setDetailError(error);
+      setResetError(error);
       const feedback = actionFeedback(error);
       notify(error.unimplemented ? 'info' : 'error', '重置会话失败：' + feedback.message, feedback.detail);
     } finally {
@@ -320,9 +361,14 @@ export function BotsPage() {
       key: 'name',
       title: '机器人',
       render: (bot) => (
-        <div className="cell-stack">
-          <span className="cell-title">{bot.name}</span>
-          <CopyButton text={bot.id} label="复制 ID" />
+        <div className="bot-identity">
+          <BotAvatar botId={bot.id} />
+          <div className="cell-stack">
+            <button type="button" className="bot-home-link" onClick={() => openDetail(bot)}>{bot.name}</button>
+            <CopyButton text={bot.id} label="复制 ID" />
+            {!bot.enabled && bot.hasSecret && bot.appId &&
+              <a href={'#' + botHomePath(bot.id) + '&setup=1'}>继续接入</a>}
+          </div>
         </div>
       ),
     },
@@ -390,7 +436,7 @@ export function BotsPage() {
             <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => void runBotAction(bot, 'restart')}>
               重启
             </button>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => openDetail(bot)}>详情</button>
+            <button type="button" className="btn btn-sm btn-ghost" id={'open-bot-' + bot.id} onClick={() => openDetail(bot)}>详情</button>
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => openEdit(bot)}>编辑</button>
             <button type="button" className="btn btn-sm btn-danger-text" onClick={() => setDeleteTarget(bot)}>删除</button>
           </div>
@@ -401,62 +447,60 @@ export function BotsPage() {
 
   return (
     <div className="page">
-      <PageHeader
-        title="机器人"
-        description="每个机器人是一个 QQ 应用 + 独立工作目录 + 独立数据。启停/重启与重置会话走 /api/actions，状态由 SSE 实时刷新。"
-        actions={<button type="button" className="btn btn-primary" onClick={openCreate}>新建机器人</button>}
-      />
+      {!homeId && <>
+        <PageHeader
+          title="机器人"
+          description="点击名称打开主页，查看连接、设置适用范围或检查最近的对话。"
+          actions={<>
+            <button type="button" className="btn btn-ghost" onClick={openCreate}>快速新建</button>
+            <a className="btn btn-primary" href="#/bots?setup=1">新建机器人</a>
+          </>}
+        />
 
-      <div className="hint-strip">
-        <span className="hint-label">Bot → Profile → Binding</span>
-        <span className="hint-text">
-          绑定（哪个群用哪份配置）在机器人详情里维护；配置档只装人设/模型/回复策略，记忆与知识库按 bot 共享。
-        </span>
-        <button type="button" className="link-btn" onClick={() => navigate('/profiles')}>编辑配置档内容</button>
-      </div>
-
-      <section className="panel">
-        <header className="panel-head">
-          <div>
-            <h2 className="panel-title">全部机器人</h2>
-            <p className="panel-desc">共 {bots.length} 个；启停优先走 PATCH enabled，运行时动作走 /api/actions。</p>
-          </div>
-          <div className="panel-tools">
-            <label className="toolbar-search">
-              <span className="search-icon" aria-hidden="true">⌕</span>
-              <input
-                className="input search-input"
-                data-search-input
-                placeholder="按名称 / ID / AppID / 目录过滤"
-                value={filter}
-                onChange={(event) => setFilter(event.target.value)}
-              />
-            </label>
-          </div>
-        </header>
-        <div className="panel-body flush">
-          {stateError && !state ? (
-            <div className="panel-pad"><ErrorNote error={stateError} onRetry={() => void reloadState()} /></div>
-          ) : (
-            <DataTable
-              columns={columns}
-              rows={rows}
-              rowKey={(bot) => bot.id}
-              loading={!state && loadingState}
-              empty={(
-                <EmptyState
-                  title={filter ? '没有匹配的机器人' : '还没有机器人'}
-                  description={filter ? '换个关键词，或清空过滤条件。' : '创建后会自动生成默认配置档，并分配 workspace/bots/<id> 工作目录。'}
-                  action={filter
-                    ? <button type="button" className="btn btn-sm" onClick={() => setFilter('')}>清空过滤</button>
-                    : <button type="button" className="btn btn-primary btn-sm" onClick={openCreate}>新建机器人</button>}
+        <section className="panel">
+          <header className="panel-head">
+            <div>
+              <h2 className="panel-title">{botId ? '当前机器人' : '全部机器人'}</h2>
+              <p className="panel-desc">共 {rows.length} 台，每台独立管理配置档和数据。</p>
+            </div>
+            <div className="panel-tools">
+              <label className="toolbar-search">
+                <span className="search-icon" aria-hidden="true">⌕</span>
+                <input
+                  className="input search-input"
+                  data-search-input
+                  placeholder="按名称 / ID / AppID / 目录过滤"
+                  value={filter}
+                  onChange={(event) => setFilter(event.target.value)}
                 />
-              )}
-            />
-          )}
-        </div>
-      </section>
+              </label>
+            </div>
+          </header>
+          <div className="panel-body flush">
+            {stateError && !state ? (
+              <div className="panel-pad"><ErrorNote error={stateError} onRetry={() => void reloadState()} /></div>
+            ) : (
+              <DataTable
+                className="bot-list"
+                columns={columns}
+                rows={rows}
+                rowKey={(bot) => bot.id}
+                loading={!state && loadingState}
+                empty={(
+                  <EmptyState
+                    title={filter ? '没有匹配的机器人' : '还没有机器人'}
+                    description={filter ? '换个关键词，或清空过滤条件。' : '创建后会自动生成默认配置档，并分配 workspace/bots/<id> 工作目录。'}
+                    action={filter
+                      ? <button type="button" className="btn btn-sm" onClick={() => setFilter('')}>清空过滤</button>
+                      : <a className="btn btn-primary btn-sm" href="#/bots?setup=1">接入第一台机器人</a>}
+                  />
+                )}
+              />
+            )}
+          </div>
+        </section>
 
+      </>}
       {/* 新建 / 编辑 */}
       <Drawer
         open={drawer !== null}
@@ -540,36 +584,47 @@ export function BotsPage() {
         </div>
       </Drawer>
 
-      {/* 详情 / 会话操作 */}
-      <Drawer
-        open={detail !== null}
-        title={'机器人 · ' + (detail?.name || '')}
-        subtitle={detail?.id}
-        width={660}
-        onClose={() => setDetailBot(null)}
-        footer={<button type="button" className="btn btn-ghost" onClick={() => setDetailBot(null)}>关闭</button>}
-      >
-        {detail ? (
-          <div className="bot-detail">
-            <Tabs value={detailTab} onChange={setDetailTab} items={[{ id: 'manage', label: '运行与配置' }, { id: 'context', label: '上下文' }]} />
-            {detailTab === 'context' && <BotContext key={detail.id} botId={detail.id} />}
-            <div className="form-stack" hidden={detailTab !== 'manage'}>
-            <section className="detail-section">
-              <h3 className="subsection-title">运行控制</h3>
-              <p className="field-help">
-                动作走 /api/actions；启动失败时真实原因来自 SSE 的 bot/status 事件（例如未配置 QQ 凭据）。
-              </p>
+      {homeId && <div className="bot-detail">
+        <a className="bot-back" href={fromProfiles && bindingProfile ? profilePath : fromOverview ? '#/overview' : '#/bots'}>
+          ‹ 返回{fromProfiles && bindingProfile ? '原配置档' : fromOverview ? '总览' : '机器人列表'}
+        </a>
+        {!detail ? (
+          stateError ? <ErrorNote error={stateError} onRetry={() => void reloadState()} />
+            : <p role="status">{!state || loadingState ? '正在读取机器人…' : '找不到这台机器人，请返回列表重新选择。'}</p>
+        ) : <>
+          <header className="bot-hero">
+            <BotAvatar botId={detail.id} />
+            <div className="bot-title">
+              <h1 className="page-title">{detail.name}</h1>
               <div className="cell-inline">
-                <StatusDot tone={qqTone(runtime?.bots[detail.id]).tone} pulse={runtime?.bots[detail.id]?.connection?.state === 'connected'} />
-                <span>{qqTone(runtime?.bots[detail.id]).label}</span>
-                <span className="cell-sub">进程{runtimeTone(runtime?.bots[detail.id]?.status).label}</span>
-                {detail.enabled ? <Badge tone="ok">允许启动</Badge> : <Badge tone="idle">已停用</Badge>}
+                <StatusDot tone={sse === 'live' ? status.tone : 'warn'} />
+                <span>{sse === 'live' ? status.label : 'QQ 状态待同步'}</span>
+                <span>·</span><span>进程{runtimeTone(run?.status).label}</span>
+                <span>·</span><bdi>{detail.id}</bdi>
               </div>
+            </div>
+            {!detail.enabled && detail.hasSecret && detail.appId && <a className="btn btn-primary" href={'#' + botHomePath(detail.id) + '&setup=1'}>继续接入</a>}
+            {detail.appId && <a className="btn" href={'#' + botHomePath(detail.id) + '&setup=renew'}>扫码重新授权</a>}
+            <button className="btn" type="button" onClick={() => openEdit(detail)}>编辑机器人</button>
+          </header>
+          <Tabs value={detailTab} onChange={tab => {
+            if (tab !== detailTab && (detailTab !== 'bindings' || confirmDiscard('切换到其他设置'))) setDetailTab(tab);
+          }} items={[
+            { id: 'manage', label: '运行与配置' }, { id: 'bindings', label: '适用范围' },
+            { id: 'admin', label: '权限与会话' }, { id: 'context', label: '上下文' },
+          ]} />
+          <div hidden={detailTab !== 'manage'} className="bot-home-grid">
+            <section className="detail-section">
+              <h2 className="subsection-title">运行控制</h2>
+              <p className="field-help">{!detail.enabled ? '机器人已停用，编辑并启用后才能启动。'
+                : !detail.hasSecret || !detail.appId ? '请先在「编辑机器人」中补齐 QQ 应用凭据。'
+                : run?.connection?.state === 'reconnecting' ? '正在恢复连接，已尝试 ' + (run.connection.reconnects ?? 0) + ' 次。'
+                : '停止或重启会中断当前连接。'}</p>
               <div className="row-actions detail-actions">
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  disabled={detailBusy !== null || detailRunning}
+                  disabled={detailBusy !== null || detailRunning || !detail.enabled}
                   onClick={() => void runBotAction(detail, 'start', { detail: true })}
                 >
                   {detailBusy === 'start' ? '启动中…' : '启动'}
@@ -585,7 +640,7 @@ export function BotsPage() {
                 <button
                   type="button"
                   className="btn btn-sm"
-                  disabled={detailBusy !== null}
+                  disabled={detailBusy !== null || !detail.enabled}
                   onClick={() => void runBotAction(detail, 'restart', { detail: true })}
                 >
                   {detailBusy === 'restart' ? '重启中…' : '重启'}
@@ -601,46 +656,16 @@ export function BotsPage() {
               {detailError ? <ActionError error={detailError} /> : null}
             </section>
 
-            <BotAdminSettings key={detail.id} botId={detail.id} />
-
-            {detail ? (
-              <BotBindings
-                botId={detail.id}
-                profiles={detailProfiles}
-                bindings={detailBindings}
-                activeProfileId={state?.activeProfiles?.[detail.id]}
-                onChanged={() => reloadState()}
-              />
-            ) : null}
-
             <section className="detail-section">
-              <h3 className="subsection-title">重置会话</h3>
-              <p className="field-help">
-                轮换该 peer 的会话 epoch：下一次消息会创建全新会话，旧会话的持久化记录仍可恢复。peer 形如
-                <code className="inline-code mono"> qq:group:123456</code> 或 <code className="inline-code mono">qq:c2c:OPENID</code>。
-              </p>
-              <Field label="会话 peer" htmlFor="reset-peer" required>
-                <input
-                  id="reset-peer"
-                  className="input mono"
-                  value={peer}
-                  placeholder="qq:group:123456"
-                  onChange={(event) => setPeer(event.target.value)}
-                />
-              </Field>
-              <div className="row-actions detail-actions">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={detailBusy !== null || peer.trim() === ''}
-                  onClick={() => void resetPeer()}
-                >
-                  {detailBusy === 'reset-peer' ? '重置中…' : '重置会话'}
-                </button>
+              <h2 className="subsection-title">对话配置</h2>
+              <p>默认使用「{(detailProfiles.find(p => p.id === state?.activeProfiles?.[detail.id]) ?? detailProfiles.find(p => p.isDefault))?.name || '未设置'}」</p>
+              <p className="field-help">{detailProfiles.length} 份配置档 · {detailBindings.length} 条群聊与私聊规则</p>
+              <div className="row-actions">
+                <a className="btn btn-primary" href="#/profiles">编辑配置档</a>
+                <button type="button" className="btn" onClick={() => setDetailTab('bindings')}>调整适用范围</button>
               </div>
-              {resetResult ? <div className="result-box mono">{resetResult}</div> : null}
             </section>
-
+            <BotAvatarPicker botId={detail.id} />
             <section className="detail-section">
               <h3 className="subsection-title">基础信息</h3>
               <dl className="kv">
@@ -649,31 +674,54 @@ export function BotsPage() {
                 <div className="kv-row"><dt>工作目录</dt><dd className="mono ellipsis" title={detail.cwd || ''}>{detail.cwd || '—'}</dd></div>
                 <div className="kv-row"><dt>更新时间</dt><dd className="mono">{fmtTimeSmart(detail.updatedAt)}</dd></div>
               </dl>
+            </section>
+          </div>
+          {detailTab === 'bindings' && <div className="bot-home-grid single">
+            <BotBindings botId={detail.id} profiles={detailProfiles} bindings={detailBindings}
+              botName={detail.name} preferredProfile={bindingProfile} onChanged={reloadState} />
+          </div>}
+          <div className="bot-home-grid single" hidden={detailTab !== 'admin'}>
+            <BotAdminSettings botId={detail.id} />
+            <section className="detail-section">
+              <h3 className="subsection-title">重置会话</h3>
+              <p className="field-help">
+                下次消息将开启新会话，保留历史记录。填写群聊或私聊标识，例如
+                <code className="inline-code mono"> qq:group:123456</code> 或 <code className="inline-code mono">qq:c2c:OPENID</code>。
+              </p>
+              <Field label="会话标识" htmlFor="reset-peer" required>
+                <input
+                  id="reset-peer"
+                  className="input mono"
+                  value={peer}
+                  placeholder="qq:group:123456"
+                  onChange={(event) => { setPeer(event.target.value); setResetResult(null); setResetError(null); }}
+                />
+              </Field>
               <div className="row-actions detail-actions">
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => {
-                    setDetailBot(null);
-                    setBotId(detail.id);
-                    navigate('/profiles');
-                  }}
+                  disabled={detailBusy !== null || peer.trim() === ''}
+                  onClick={() => setConfirmReset(true)}
                 >
-                  编辑配置档内容
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => { const target = detail; setDetailBot(null); openEdit(target); }}
-                >
-                  编辑机器人
+                  {detailBusy === 'reset-peer' ? '重置中…' : '重置会话'}
                 </button>
               </div>
+              {resetResult ? <div className="result-box mono">{resetResult}</div> : null}
             </section>
-            </div>
+
+            {resetError && <ActionError error={resetError} />}
           </div>
-        ) : null}
-      </Drawer>
+          {detailTab === 'context' && <>
+            <SessionCare key={detail.id} botId={detail.id} name={detail.name} />
+            <BotContext botId={detail.id} />
+          </>}
+          <ConfirmDialog open={confirmReset} title={'重置「' + detail.name + '」的会话？'}
+            message={<span>将为 <bdi>{peer.trim()}</bdi> 开启新会话，保留历史记录。</span>}
+            confirmLabel="重置会话" onCancel={() => setConfirmReset(false)}
+            onConfirm={() => { setConfirmReset(false); void resetPeer(); }} />
+        </>}
+      </div>}
 
       <ConfirmDialog open={!!pending} title={pending ? ACTION_VERB[pending.action] + '「' + pending.bot.name + '」' : ''}
         message="当前连接会断开，正在处理的消息可能无法回复。"

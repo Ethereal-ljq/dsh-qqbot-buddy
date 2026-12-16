@@ -145,6 +145,30 @@ test('群友提及：最长称呼优先，短别名不误伤', () => {
   assert.equal(hits[0].member.id, 2);
 });
 
+for (const [limit, member, format] of [
+  [40, note => ({ profileJson: { affinity: { note } } }), text => '关系 普通（' + text + '）'],
+  [80, note => ({ note }), text => text],
+  [300, name => ({ profileJson: { nicknames: [name] } }), text => '称呼 ' + text],
+]) {
+  test('群友段：' + limit + ' 码元边界保留完整字符', () => {
+    for (const space of [1, 2]) {
+      const prefix = 'a'.repeat(limit - (limit === 300 ? '称呼 '.length : 0) - space);
+      const input = member(prefix + '🌤尾');
+      const line = memberPromptLine(input);
+      assert.ok(formatMemberRecall([line]).isWellFormed());
+      assert.equal(line, '- 群友 群友：' + format(prefix + (space === 2 ? '🌤' : '')));
+      assert.deepEqual(input, member(prefix + '🌤尾'));
+    }
+  });
+}
+
+test('群友段：已有残缺字符仅替换在派生文本中', () => {
+  const input = { nickname: '小\ud800', note: '\udc00风', profileJson: { tags: ['云\ud800'] } };
+  const original = structuredClone(input);
+  assert.equal(memberPromptLine(input), '- 群友 小�：标签 云�；�风');
+  assert.deepEqual(input, original);
+});
+
 test('群友段：预算截断与单行摘要', () => {
   const line = memberPromptLine({ nickname: '阿岚', profileJson: { personality: ['直爽'], deeds: ['写码'] } }, { isSender: true });
   assert.match(line, /^- 群友 阿岚：/);

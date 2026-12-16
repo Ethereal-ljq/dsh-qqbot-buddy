@@ -124,3 +124,29 @@ test('deepMerge 数组替换、对象递归', () => {
   assert.deepEqual(out, { a: { x: 1, y: 3 }, list: [9] });
   assert.deepEqual(defaults(['profile']).reply.mode, 'adaptive');
 });
+
+test('上下文策略按绑定隔离，部分写入按合并后的比例校验，模板冲突不落盘', async t => {
+  const { store, db, dir } = setup();
+  t.after(() => { db.close(); fs.rmSync(dir, { recursive: true }); });
+  const a = store.createBot({ name: 'A' }).id;
+  const b = store.createBot({ name: 'B' }).id;
+  const custom = { thresholdPercent: 65, retainPercent: 20 };
+  const p = store.createProfile(a, { data: { compaction: custom } });
+  store.upsertBinding(a, 'qq:group:123', p.id);
+  assert.deepEqual(store.getEffectiveSettings(a, 'group:123').compaction, custom);
+  assert.deepEqual(store.getSettings(b).compaction, { thresholdPercent: 80, retainPercent: 16 });
+  assert.throws(() => store.updateProfile(p.id, { data: { compaction: { thresholdPercent: 20 } } }), /保留/);
+  for (const thresholdPercent of [101, 0, 10.5, null, '75', false]) {
+    assert.throws(() => store.createProfile(a, { data: { compaction: { thresholdPercent } } }), /百分比/);
+  }
+  assert.throws(() => store.patchSettings(a, { compaction: { retainPercent: 80 } }), /保留/);
+  assert.throws(() => store.replaceDefaults({ compaction: { retainPercent: -1 } }), /百分比/);
+  store.patchDefaults({ compaction: { thresholdPercent: 60 } });
+  assert.throws(() => store.patchDefaults({ compaction: { retainPercent: 70 } }), /保留/);
+  store.patchSettings(b, { compaction: { retainPercent: 70 } });
+  const { routes } = await import('../lib/console/api/system.js');
+  const apply = routes.find(r => r.path.endsWith('/defaults/apply')).handler;
+  for (const dryRun of [true, false]) assert.throws(() => apply({ deps: { config: store }, body: { dryRun } }), /保留/);
+  assert.equal(store.getSettings(a).compaction.thresholdPercent, 80);
+  assert.deepEqual(store.getProfile(p.id).data.compaction, custom);
+});

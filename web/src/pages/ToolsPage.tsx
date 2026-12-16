@@ -818,7 +818,7 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
           <div className="ws-guard-paths">
             <div className="ws-paths-row">
               {wsGuard.allowedPaths.length === 0 ? (
-                <span className="muted" style={{ fontSize: 11.5 }}>暂未添加额外目录（当前仅限会话工作区）</span>
+                <span className="muted" style={{ fontSize: 'var(--text-support)' }}>暂未添加额外目录（当前仅限会话工作区）</span>
               ) : wsGuard.allowedPaths.map((dir) => (
                 <span className="ws-path-chip" key={dir}>
                   <span>{dir}</span>
@@ -829,7 +829,7 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
             <div className="ws-path-add">
               <input
                 className="input"
-                placeholder="输入允许访问的目录路径，如 /home/qiqi/docs 或 ~/notes"
+                placeholder="输入允许访问的目录路径，如 ~/docs"
                 value={pathInput}
                 onChange={(event) => setPathInput(event.target.value)}
                 onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addWorkspacePath(); } }}
@@ -864,15 +864,18 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
 
     return (
       <div className="tool-acc-stack">
+        {!groupedSections.hostCaps.length && !groupedSections.featureCards.length && !groupedSections.coreItems.length && !hasExternal &&
+          <EmptyState compact title={keyword ? '没有匹配的工具' : '暂无可用工具'}
+            description={keyword ? '换个关键词，或清空搜索。' : '可以在更多操作中刷新工具发现。'} />}
         {/* 面板 1：宿主与外部能力 */}
         {groupedSections.hostCaps.length > 0 ? (
           <section className="panel">
             <header className="panel-head">
               <div className="panel-head-main">
                 <h2 className="panel-title">宿主与外部能力</h2>
-                <span className="panel-sub">直接拨动右侧开关并点击「保存策略」，点击行可展开调整单个工具放行与档位</span>
+                <span className="panel-sub">开关控制整组权限，展开可调整单个工具。</span>
               </div>
-              <span className="muted mono" style={{ fontSize: 11.5 }}>{groupedSections.hostCaps.length} 组</span>
+              <span className="muted mono" style={{ fontSize: 'var(--text-support)' }}>{groupedSections.hostCaps.length} 组</span>
             </header>
             <div className="tool-acc-list">
               {groupedSections.hostCaps.map(({ meta, items, groupId }, idx) => {
@@ -890,6 +893,7 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
                       aria-expanded={isOpen}
                       onClick={() => toggleExpand(cardKey)}
                       onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
                         if (event.key === 'Enter' || event.key === ' ') {
                           event.preventDefault();
                           toggleExpand(cardKey);
@@ -922,7 +926,7 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
                     {isOpen ? (
                       <div className="tool-acc-body">
                         <div className="tool-acc-body-bar">
-                          <span className="muted mono" style={{ fontSize: 11 }}>能力 ID：{meta.id}</span>
+                          <span className="muted mono" style={{ fontSize: 'var(--text-support)' }}>能力 ID：{meta.id}</span>
                           {groupId ? (
                             <select
                               className="input select-compact"
@@ -956,9 +960,9 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
             <header className="panel-head">
               <div className="panel-head-main">
                 <h2 className="panel-title">QQ 基础与业务功能</h2>
-                <span className="panel-sub">业务工具由配置档各自功能总闸单源控制，关闭总闸后白名单不可越权放行</span>
+                <span className="panel-sub">先在配置档开启对应功能，白名单才能生效。</span>
               </div>
-              <span className="muted mono" style={{ fontSize: 11.5 }}>
+              <span className="muted mono" style={{ fontSize: 'var(--text-support)' }}>
                 {(groupedSections.coreItems.length > 0 ? 1 : 0) + groupedSections.featureCards.length} 组
               </span>
             </header>
@@ -975,6 +979,7 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
                       aria-expanded={isOpen}
                       onClick={() => toggleExpand('qq:core')}
                       onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
                         if (event.key === 'Enter' || event.key === ' ') {
                           event.preventDefault();
                           toggleExpand('qq:core');
@@ -1013,6 +1018,7 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
                       aria-expanded={isOpen}
                       onClick={() => toggleExpand(cardKey)}
                       onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
                         if (event.key === 'Enter' || event.key === ' ') {
                           event.preventDefault();
                           toggleExpand(cardKey);
@@ -1057,9 +1063,9 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
             <header className="panel-head">
               <div className="panel-head-main">
                 <h2 className="panel-title">MCP 与外部工具</h2>
-                <span className="panel-sub">默认拒绝：新装 MCP 或第三方工具会自动出现在这里，需勾选放行后才能进入 QQ 会话</span>
+                <span className="panel-sub">新工具默认关闭，勾选放行后才可在 QQ 会话中使用。</span>
               </div>
-              <span className="muted mono" style={{ fontSize: 11.5 }}>{groupedSections.externalItems.length} 项</span>
+              <span className="muted mono" style={{ fontSize: 'var(--text-support)' }}>{groupedSections.externalItems.length} 项</span>
             </header>
             <div className="tool-acc-list">
               {groupedSections.mcpGroups.map(({ server, items }) => {
@@ -1076,6 +1082,7 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
                       aria-expanded={isOpen}
                       onClick={() => toggleExpand(cardKey)}
                       onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
                         if (event.key === 'Enter' || event.key === ' ') {
                           event.preventDefault();
                           toggleExpand(cardKey);
@@ -1115,6 +1122,7 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
                       aria-expanded={isOpen}
                       onClick={() => toggleExpand(cardKey)}
                       onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
                         if (event.key === 'Enter' || event.key === ' ') {
                           event.preventDefault();
                           toggleExpand(cardKey);
@@ -1180,35 +1188,6 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
     return (
       <section className="panel">
         <div className="panel-body flush">
-          <div className="panel-tools-row">
-            <div className="segmented" role="group" aria-label="按状态筛选">
-              {([
-                ['all', '全部', tierCounts.total],
-                ['declared', '每轮发送', summary?.declared ?? 0],
-                ['indexed', '待唤醒', summary?.indexed ?? 0],
-                ['cold', '冷备', tierCounts.cold],
-                ['disabled', '不可用', summary?.disabled ?? 0],
-              ] as Array<[ToolFilter, string, number]>).map(([id, label, count]) => (
-                <button
-                  key={id}
-                  type="button"
-                  className={'seg-btn' + (toolFilter === id ? ' active' : '')}
-                  onClick={() => setToolFilter(id)}
-                >
-                  {label} {count}
-                </button>
-              ))}
-              {tierCounts.unclassified > 0 ? (
-                <button
-                  type="button"
-                  className={'seg-btn' + (toolFilter === 'unclassified' ? ' active' : '')}
-                  onClick={() => setToolFilter('unclassified')}
-                >
-                  未分类 {tierCounts.unclassified}
-                </button>
-              ) : null}
-            </div>
-          </div>
           <DataTable
             columns={toolColumns}
             rows={toolRows}
@@ -1269,59 +1248,27 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
   }
 
   return (
-    <div className="page">
+    <div className="page preferences tool-settings">
       <PageHeader
         title="工具与技能"
-        description="管理宿主能力、工作区路径和工具声明策略。配置预览按三档显示，实际声明见机器人详情的上下文。"
+        description={tab === 'sessions' ? '查看这台机器人的会话和实际可用工具。' :
+          tab === 'skills' ? '选择当前配置档可以使用的技能。' : '按配置档管理工具。会话实际可用的工具请在「会话诊断」查看。'}
         meta={<span className="cell-inline"><Badge tone="info">{bot?.name || botId}</Badge>
-          {profileName && <span className="muted">作用配置档 · {profileName}</span>}</span>}
-        actions={(
-          tools.data?.preset ? (
-            <span className="mono tag tool-preset" title="装配期由 agent preset 决定常驻工具集">
-              preset: {tools.data.preset.id}
-            </span>
-          ) : null
+          {toolsDirty && <Badge tone="warn">工具未保存</Badge>}
+          {skillsDirty && <Badge tone="warn">技能未保存</Badge>}</span>}
+        actions={tab !== 'sessions' && (
+          <label className="scope-select">
+            <span className="scope-select-label">配置档</span>
+            <select className="input select-compact" value={profileId}
+              aria-label={tab === 'tools' ? '策略作用域配置档' : '技能策略配置档'}
+              disabled={savingTools || savingSkills} onChange={event => switchPolicy(event.target.value)}>
+              {profiles.map(profile => <option key={profile.id} value={profile.id}>
+                {profile.name}{profile.isDefault ? '（默认）' : ''}
+              </option>)}
+            </select>
+          </label>
         )}
       />
-
-      <div className="tool-stats">
-        <button
-          type="button"
-          className={'tool-stat' + (tab === 'tools' && toolView === 'list' && toolFilter === 'declared' ? ' active' : '')}
-          onClick={() => { setTab('tools'); setToolView('list'); setToolFilter('declared'); }}
-        >
-          <span className="tool-stat-value">{summary?.declared ?? '—'}</span>
-          <span className="tool-stat-label">每轮发送</span>
-          <span className="tool-stat-hint">常驻档：每次请求都带完整 schema</span>
-        </button>
-        <button
-          type="button"
-          className={'tool-stat' + (tab === 'tools' && toolView === 'list' && toolFilter === 'indexed' ? ' active' : '')}
-          onClick={() => { setTab('tools'); setToolView('list'); setToolFilter('indexed'); }}
-        >
-          <span className="tool-stat-value">{summary?.indexed ?? '—'}</span>
-          <span className="tool-stat-label">待唤醒{summary?.cold ? '（含冷备 ' + summary.cold + '）' : ''}</span>
-          <span className="tool-stat-hint">默认零 schema；触发词或点名后可用</span>
-        </button>
-        <button
-          type="button"
-          className={'tool-stat' + (tab === 'tools' && toolView === 'list' && toolFilter === 'disabled' ? ' active' : '')}
-          onClick={() => { setTab('tools'); setToolView('list'); setToolFilter('disabled'); }}
-        >
-          <span className="tool-stat-value">{summary?.disabled ?? '—'}</span>
-          <span className="tool-stat-label">不可用</span>
-          <span className="tool-stat-hint">功能关闭 / 能力关闭 / 默认拒绝</span>
-        </button>
-        <button
-          type="button"
-          className={'tool-stat' + (tab === 'skills' ? ' active' : '')}
-          onClick={() => setTab('skills')}
-        >
-          <span className="tool-stat-value">{skills.data?.items.length ?? '—'}</span>
-          <span className="tool-stat-label">技能</span>
-          <span className="tool-stat-hint">模型可按需通过 skill 加载</span>
-        </button>
-      </div>
 
       <Tabs
         items={[
@@ -1342,22 +1289,9 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
           {/* 吸顶策略操作栏：长页面滚到底部也始终可见保存按钮 */}
           <div className={'tools-sticky-bar' + (toolsDirty ? ' is-dirty' : '')}>
             <div className="tools-sticky-left">
-              <select
-                className="input select-compact"
-                value={profileId}
-                aria-label="策略作用域配置档"
-                disabled={savingTools || savingSkills}
-                onChange={(event) => switchPolicy(event.target.value)}
-              >
-                {profiles.map((profile) => (
-                  <option key={profile.id} value={profile.id}>
-                    {profile.name}{profile.isDefault ? '（默认）' : ''}
-                  </option>
-                ))}
-              </select>
               <div className="segmented" role="group" aria-label="视图切换">
-                <button type="button" className={'seg-btn' + (toolView === 'cards' ? ' active' : '')} onClick={() => setToolView('cards')}>分组列表</button>
-                <button type="button" className={'seg-btn' + (toolView === 'list' ? ' active' : '')} onClick={() => setToolView('list')}>平铺列表</button>
+                <button type="button" className={'seg-btn' + (toolView === 'cards' ? ' active' : '')} onClick={() => { setToolView('cards'); setToolFilter('all'); }}>按能力分组</button>
+                <button type="button" className={'seg-btn' + (toolView === 'list' ? ' active' : '')} onClick={() => setToolView('list')}>逐项查看</button>
               </div>
               <label className="toolbar-search">
                 <span className="search-icon" aria-hidden="true">⌕</span>
@@ -1414,10 +1348,6 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
                     <button type="button" className="tools-more-item" disabled={discovering} onClick={() => void rediscover()}>
                       <span>{discovering ? '刷新发现中…' : '刷新工具发现'}</span>
                     </button>
-                    <button type="button" className="tools-more-item" disabled={cleaningTools || !profileId} onClick={() => void cleanupStale()}>
-                      <span>{cleaningTools ? '清理中…' : '清理失效条目'}</span>
-                      {stalePolicy.length > 0 ? <span className="badge warn">{stalePolicy.length}</span> : null}
-                    </button>
                     <button type="button" className="tools-more-item" disabled={healingTools} onClick={() => void healTools()}>
                       <span>{healingTools ? '重挂中…' : '重新挂载会话工具'}</span>
                     </button>
@@ -1458,6 +1388,42 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
             </div>
           ) : null}
 
+          <div className="tool-policy-hint">
+            <span>{toolsDraft?.mode === 'deny' ? '黑名单中的工具会被禁用，其余仍受能力开关限制。' :
+              '白名单为空时按能力开关放行。添加后，普通工具还需在名单中。'}</span>
+            {tools.data?.preset && <span>助手预设 · {tools.data.preset.id}</span>}
+          </div>
+          <div className="tool-status-filters">
+            <div className="segmented" role="group" aria-label="按状态筛选">
+              {([
+                ['all', '全部', tierCounts.total],
+                ['declared', '每轮发送', summary?.declared ?? 0],
+                ['indexed', '待唤醒', summary?.indexed ?? 0],
+                ['cold', '冷备', tierCounts.cold],
+                ['disabled', '不可用', summary?.disabled ?? 0],
+              ] as Array<[ToolFilter, string, number]>).map(([id, label, count]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={'seg-btn' + (toolFilter === id ? ' active' : '')}
+                  aria-pressed={toolFilter === id}
+                  onClick={() => { setToolFilter(id); if (id !== 'all') setToolView('list'); }}
+                >
+                  {label} {count}
+                </button>
+              ))}
+              {tierCounts.unclassified > 0 ? (
+                <button
+                  type="button"
+                  className={'seg-btn' + (toolFilter === 'unclassified' ? ' active' : '')}
+                  aria-pressed={toolFilter === 'unclassified'}
+                  onClick={() => { setToolFilter('unclassified'); setToolView('list'); }}
+                >
+                  未分类 {tierCounts.unclassified}
+                </button>
+              ) : null}
+            </div>
+          </div>
           {toolView === 'cards' ? cardsBody() : listBody()}
           {tools.data?.note ? <p className="panel-note">{tools.data.note}</p> : null}
         </>
@@ -1465,28 +1431,15 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
         <>
           <div className={'tools-sticky-bar' + (skillsDirty ? ' is-dirty' : '')}>
             <div className="tools-sticky-left">
-              <select
-                className="input select-compact"
-                value={profileId}
-                aria-label="技能策略配置档"
-                disabled={savingTools || savingSkills}
-                onChange={(event) => switchPolicy(event.target.value)}
-              >
-                {profiles.map((profile) => (
-                  <option key={profile.id} value={profile.id}>
-                    {profile.name}{profile.isDefault ? '（默认）' : ''}
-                  </option>
-                ))}
-              </select>
               <div className="segmented" role="group" aria-label="技能视图切换">
                 <button type="button" className={'seg-btn' + (skillView === 'cards' ? ' active' : '')} onClick={() => setSkillView('cards')}>分层列表</button>
-                <button type="button" className={'seg-btn' + (skillView === 'list' ? ' active' : '')} onClick={() => setSkillView('list')}>平铺列表</button>
+                <button type="button" className={'seg-btn' + (skillView === 'list' ? ' active' : '')} onClick={() => setSkillView('list')}>逐项查看</button>
               </div>
               <label className="toolbar-search">
                 <span className="search-icon" aria-hidden="true">⌕</span>
                 <input
                   className="input search-input"
-                  placeholder="搜索技能名或说明"
+                  data-search-input placeholder="搜索技能名或说明"
                   value={skillFilter}
                   onChange={(event) => setSkillFilter(event.target.value)}
                 />
@@ -1552,7 +1505,7 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
                   <h2 className="panel-title">技能目录（按层级优先级排列）</h2>
                   <span className="panel-sub">项目级同名技能优先覆盖用户全局；改动在新建会话时生效</span>
                 </div>
-                <span className="muted mono" style={{ fontSize: 11.5 }}>
+                <span className="muted mono" style={{ fontSize: 'var(--text-support)' }}>
                   {skillGroups.length} 层 · {filteredSkills.length} 项
                 </span>
               </header>
@@ -1584,6 +1537,7 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
                           aria-expanded={isOpen}
                           onClick={() => toggleExpand(cardKey)}
                           onKeyDown={(event) => {
+                            if (event.target !== event.currentTarget) return;
                             if (event.key === 'Enter' || event.key === ' ') {
                               event.preventDefault();
                               toggleExpand(cardKey);

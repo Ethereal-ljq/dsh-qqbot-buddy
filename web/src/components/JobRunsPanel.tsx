@@ -4,7 +4,7 @@
  * 数据源：GET /api/logs/jobs（SQLite `job_runs` 表，跨重启保留）。
  * 重点解决“为什么近期记忆没有写入”的回溯排查：
  *  - 支持按任务类型（记忆提炼 / 向量回填 / 睡眠整理）、结果状态（含“仅失败/异常”）、会话 peer 筛选；
- *  - 点击任意行打开详情抽屉：展示模型路由、消息窗口与水位线推进、token 预算与是否触发翻倍重试、
+ *  - 在列表中展开详情：展示模型路由、消息窗口与水位线推进、token 预算与是否触发翻倍重试、
  *    stopReason/emptyReason、本次实际新增/更新/删除的记忆预览及完整 JSON。
  */
 import { useEffect, useMemo, useState } from 'react';
@@ -12,8 +12,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api/client';
 import type { JobRunEntry } from '../api/types';
 import { CopyButton } from './CopyButton';
-import { DataTable, type Column } from './DataTable';
-import { Drawer } from './Drawer';
+import { LogList } from './LogList';
 import { EmptyState } from './EmptyState';
 import { ErrorNote } from './ErrorNote';
 import { Badge, type Tone } from './Status';
@@ -74,6 +73,22 @@ function str(obj: Record<string, unknown>, key: string): string {
   return typeof v === 'string' ? v : '';
 }
 
+function duration(ms: number) {
+  return ms > 0 && ms < 1000 ? ms + ' ms' : fmtDuration(ms);
+}
+
+const guidance: Record<string, string> = {
+  'delivery-unknown': '当时自动补投已暂停。先核对群内消息，再到定时任务查看是否仍需确认。',
+  'permission-denied': '请核对 QQ 主动消息权限。也可以在日报计划中选择仅生成。',
+  'delivery-failed': '请检查机器人连接与发送权限，再核对群内是否收到日报。',
+  'no-route': '没有找到可用的模型，请核对配置档的模型设置。',
+  'llm-error': '模型调用未完成，请检查供应商状态和模型配置。',
+  'parse-empty': '未能从模型输出中提取有效内容，可在下方核对输出预算和结束原因。',
+  'write-error': '写入未完成，请检查数据目录权限和剩余空间。',
+  'empty-transcript': '本轮没有可用于提炼的文本。',
+  busy: '已有任务正在处理，请稍后刷新记录。',
+};
+
 function runReason(row: JobRunEntry) {
   if (row.job !== 'daily-report') return row.reason;
   const reasons: Record<string, string> = {
@@ -98,15 +113,11 @@ function summarizeRun(row: JobRunEntry): string {
     const updated = num(s, 'updated');
     const deleted = num(s, 'deleted');
     const deduped = num(s, 'deduped');
-    if (created > 0) parts.push('+' + created);
-    if (updated > 0) parts.push('改' + updated);
-    if (deleted > 0) parts.push('删' + deleted);
-    if (deduped > 0) parts.push('重' + deduped);
-    if (s.episodeSaved === true) parts.push('情景1');
-    const wmBefore = num(s, 'watermarkBefore');
-    const wmAfter = num(s, 'watermarkAfter');
-    if (wmAfter > 0 && wmAfter !== wmBefore) parts.push('水位#' + wmBefore + '→#' + wmAfter);
-    else if (wmAfter > 0) parts.push('水位#' + wmAfter);
+    if (created > 0) parts.push('新增 ' + created);
+    if (updated > 0) parts.push('更新 ' + updated);
+    if (deleted > 0) parts.push('删除 ' + deleted);
+    if (deduped > 0) parts.push('去重 ' + deduped);
+    if (s.episodeSaved === true) parts.push('新增情景 1');
     if (s.retriedBudget === true) parts.push('已翻倍重试');
     if (parts.length > 0) return parts.join(' · ');
   }
@@ -119,7 +130,7 @@ function summarizeRun(row: JobRunEntry): string {
   if (row.job === 'memory-cleanup') {
     return '过期情景 ' + num(s, 'expiredEpisodes') + ' · 过期记忆 ' + num(s, 'expiredMemories') + ' · 陈旧归档 ' + num(s, 'archivedStale');
   }
-  return row.reason || '—';
+  return runReason(row) || '—';
 }
 
 interface CollectOpItem {
@@ -144,12 +155,11 @@ export function JobRunsPanel({
   initialPeer?: string;
   retainDays?: number;
 }) {
-  const { botId, bots } = useApp();
+  const { botId, bots, profiles } = useApp();
   const [job, setJob] = useState(initialJob);
   const [outcome, setOutcome] = useState('');
   const [peerFilter, setPeerFilter] = useState(initialPeer);
   const [limit, setLimit] = useState(120);
-  const [selected, setSelected] = useState<JobRunEntry | null>(null);
 
   useEffect(() => {
     setJob(initialJob);
@@ -178,12 +188,15 @@ export function JobRunsPanel({
   );
 
   const items = useMemo(() => {
-    const all = runs.data ?? [];
+    const all = runs.loading || runs.error ? [] : runs.data ?? [];
     if (!trimmedFilter || exactPeerQuery) return all;
     const q = trimmedFilter.toLowerCase();
-    return all.filter((row) => [row.peer, row.reason, str(row.summary, 'route'), row.botId]
+    return all.filter((row) => [
+      row.peer, runReason(row), row.reason, str(row.summary, 'route'), str(row.summary, 'model'),
+      row.botId, botNameById.get(row.botId) ?? '', outcomeMeta(row.outcome).label, JOB_LABELS[row.job] ?? '',
+    ]
       .some((field) => field.toLowerCase().includes(q)));
-  }, [runs.data, trimmedFilter, exactPeerQuery]);
+  }, [runs.data, runs.loading, runs.error, trimmedFilter, exactPeerQuery, botNameById]);
 
   const failedCount = useMemo(
     () => items.filter((row) => outcomeMeta(row.outcome).failed).length,
@@ -194,125 +207,25 @@ export function JobRunsPanel({
     [items],
   );
 
-  const columns: Array<Column<JobRunEntry>> = [
-    {
-      key: 'at',
-      title: '时间',
-      width: '154px',
-      render: (row) => (
-        <div className="cell-stack">
-          <span className="mono cell-sub">{fmtTimeSmart(row.at)}</span>
-          <span className="cell-sub">{fmtRelative(row.at)}</span>
-        </div>
-      ),
-    },
-    {
-      key: 'job',
-      title: '任务',
-      width: '148px',
-      render: (row) => (
-        <div className="cell-stack">
-          <span className="cell-inline">
-            <Badge tone="info">{JOB_LABELS[row.job] || row.job}</Badge>
-            <Badge tone="idle">{TRIGGER_LABELS[row.trigger] || row.trigger}</Badge>
-          </span>
-          {str(row.summary, 'route') ? (
-            <span className="mono cell-sub ellipsis" title={str(row.summary, 'route')}>
-              {truncate(str(row.summary, 'route'), 28)}
-            </span>
-          ) : null}
-        </div>
-      ),
-    },
-    {
-      key: 'peer',
-      title: '机器人 / 会话',
-      width: '210px',
-      render: (row) => (
-        <div className="cell-stack">
-          <span className={row.botId ? 'cell-sub' : 'muted'}>
-            {row.botId ? (botNameById.get(row.botId) || row.botId) : '整机全局'}
-          </span>
-          <span className="mono cell-sub ellipsis" title={row.peer}>
-            {row.peer || '—'}
-          </span>
-        </div>
-      ),
-    },
-    {
-      key: 'outcome',
-      title: '结果与原因',
-      width: '240px',
-      render: (row) => {
-        const meta = outcomeMeta(row.outcome);
-        return (
-          <div className="cell-stack">
-            <span className="cell-inline">
-              <Badge tone={meta.tone}>{meta.label}</Badge>
-              {row.durationMs > 0 ? <span className="mono cell-sub">{fmtDuration(row.durationMs)}</span> : null}
-            </span>
-            {row.reason ? (
-              <span className={meta.failed ? 'cell-error' : 'cell-sub'} title={runReason(row)}>
-                {truncate(runReason(row), 72)}
-              </span>
-            ) : null}
-          </div>
-        );
-      },
-    },
-    {
-      key: 'summary',
-      title: '执行摘要（点击行查看诊断）',
-      render: (row) => (
-        <span className="mono cell-sub" title={summarizeRun(row)}>
-          {truncate(summarizeRun(row), 86)}
-        </span>
-      ),
-    },
-  ];
-
-  const selectedSummary = selected?.summary || {};
-  const selectedOps = selected ? readOpItems(selectedSummary) : [];
-
   return (
     <div className="sys-stack">
-      <section className="panel">
-        <div className="panel-body">
-          <div className="readouts readouts-3">
-            <div className="readout">
-              <span className="readout-num mono">{items.length}</span>
-              <span className="readout-label">当前视图运行记录</span>
-              <span className="readout-sub">
-                持久化在 SQLite job_runs{retainDays !== undefined ? '（保留 ' + retainDays + ' 天）' : ''}
-              </span>
-            </div>
-            <div className="readout">
-              <span className="readout-num mono">{failedCount}</span>
-              <span className="readout-label">异常 / 未产出</span>
-              <span className="readout-sub">
-                {failedCount > 0 ? '可在右侧筛选「仅异常与失败」快速定位' : '当前视图暂无异常记录'}
-              </span>
-            </div>
-            <div className="readout">
-              <span className="readout-num mono">{latestSaved ? fmtRelative(latestSaved.at) : '—'}</span>
-              <span className="readout-label">最近一次成功</span>
-              <span className="readout-sub">
-                {latestSaved ? fmtDateTime(latestSaved.at) + ' · ' + (JOB_LABELS[latestSaved.job] || latestSaved.job) : '暂无成功记录'}
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="panel">
+      <section className="panel run-panel">
         <header className="panel-head">
           <div>
-            <h2 className="panel-title">后台任务运行流水</h2>
-            <p className="panel-desc">
-              查看群日报的生成与投递结果，以及记忆提炼、向量回填和睡眠整理记录。
+            <h2 className="panel-title">任务运行记录</h2>
+            <p className="panel-desc" role="status">
+              {runs.loading ? '正在读取…' : runs.error ? '读取失败' : '当前 ' + items.length + ' 条'}
+              {!runs.loading && !runs.error && (outcome === 'failed' || (!outcome && failedCount > 0)) && <>
+                {' · '}<button type="button" className="link-btn" aria-pressed={outcome === 'failed'}
+                  onClick={() => setOutcome(outcome === 'failed' ? '' : 'failed')}>
+                  {outcome === 'failed' ? '显示全部结果' : '仅看异常（' + failedCount + '）'}
+                </button>
+              </>}
+              {latestSaved && ' · 最近成功 ' + fmtRelative(latestSaved.at)}
+              {retainDays !== undefined && ' · 保留 ' + retainDays + ' 天'}
             </p>
           </div>
-          <div className="panel-tools">
+          <div className="panel-tools log-filters">
             <select
               className="input select-compact"
               value={job}
@@ -333,14 +246,7 @@ export function JobRunsPanel({
             >
               <option value="">全部结果</option>
               <option value="failed">仅异常与失败</option>
-              {['delivered', 'generated', 'skipped', 'delivery-unknown', 'delivery-failed', 'permission-denied', 'interrupted', 'confirmed-received', 'confirmed-missing'].map(id =>
-                <option key={id} value={id}>{outcomeMeta(id).label}</option>)}
-              <option value="saved">已入库</option>
-              <option value="all-deduped">全部去重</option>
-              <option value="parse-empty">解析为空</option>
-              <option value="llm-error">模型错误</option>
-              <option value="no-route">未配置模型</option>
-              <option value="no-new-messages">无新消息</option>
+              {Object.entries(OUTCOME_META).map(([id, meta]) => <option key={id} value={id}>{meta.label}</option>)}
             </select>
             <select
               className="input select-compact"
@@ -357,7 +263,7 @@ export function JobRunsPanel({
               <input
                 className="input search-input"
                 data-search-input
-                placeholder="筛选会话 peer / 原因 / 模型"
+                aria-label="搜索任务记录" placeholder="搜索会话、原因或模型"
                 value={peerFilter}
                 onChange={(event) => setPeerFilter(event.target.value)}
               />
@@ -366,22 +272,34 @@ export function JobRunsPanel({
           </div>
         </header>
         <div className="panel-body flush">
-          {runs.error && !runs.data ? (
+          {runs.error ? (
             <div className="panel-pad"><ErrorNote error={runs.error} onRetry={runs.reload} /></div>
           ) : (
-            <DataTable
-              columns={columns}
+            <LogList
               rows={items}
-              rowKey={(row) => row.id}
-              onRowClick={(row) => setSelected(row)}
+              rowKey={row => row.id}
               loading={runs.loading}
-              skeletonRows={6}
+              summary={row => {
+                const result = outcomeMeta(row.outcome);
+                const reason = runReason(row);
+                const overview = summarizeRun(row);
+                return <>
+                  <span className="log-name"><strong>{JOB_LABELS[row.job] || row.job}</strong>
+                    <span>{TRIGGER_LABELS[row.trigger] || row.trigger} · {fmtTimeSmart(row.at)}</span></span>
+                  <span className="log-source"><strong>{row.botId ? botNameById.get(row.botId) || row.botId : '全局'}</strong>
+                    {row.peer && <span title={row.peer}>{row.peer}</span>}</span>
+                  <span className="log-result"><Badge tone={result.tone}>{result.label}</Badge>
+                    {row.durationMs > 0 && <span>{duration(row.durationMs)}</span>}</span>
+                  <span className="log-summary">{truncate(reason || (row.outcome === 'no-route' ? '未找到可用模型' : overview), 86)}</span>
+                </>;
+              }}
+              detail={renderDetail}
               empty={(
                 <EmptyState
-                  title={(job || outcome || peerFilter) ? '没有匹配的任务运行记录' : '暂无后台任务运行流水'}
+                  title={(job || outcome || peerFilter) ? '没有匹配的任务运行记录' : '暂无后台任务记录'}
                   description={(job || outcome || peerFilter)
                     ? '尝试重置筛选条件或清空会话关键词。'
-                    : '触发一次自动/手动记忆提炼、向量回填或睡眠整理后，每次执行明细都会持久化记录在这里。'}
+                    : '群日报和记忆任务首次运行后，结果会出现在这里。'}
                   action={(job || outcome || peerFilter) ? (
                     <button
                       type="button"
@@ -395,101 +313,101 @@ export function JobRunsPanel({
           )}
         </div>
       </section>
-
-      <Drawer
-        open={selected !== null}
-        title={selected ? (JOB_LABELS[selected.job] || selected.job) + ' #' + selected.id : '任务详情'}
-        subtitle={selected ? fmtDateTime(selected.at) : undefined}
-        onClose={() => setSelected(null)}
-        footer={selected ? (
-          <CopyButton text={prettyJson(selected)} label="复制诊断 JSON" />
-        ) : undefined}
-      >
-        {selected ? (
-          <div className="sys-stack">
-            <dl className="kv">
-              <div className="kv-row"><dt>任务 / 触发</dt><dd><Badge tone="info">{JOB_LABELS[selected.job] || selected.job}</Badge> <Badge tone="idle">{TRIGGER_LABELS[selected.trigger] || selected.trigger}</Badge></dd></div>
-              <div className="kv-row"><dt>执行结果</dt><dd><Badge tone={outcomeMeta(selected.outcome).tone}>{outcomeMeta(selected.outcome).label}</Badge></dd></div>
-              {selected.reason ? <div className="kv-row"><dt>原因说明</dt><dd>{runReason(selected)}</dd></div> : null}
-              <div className="kv-row"><dt>耗时</dt><dd className="mono">{fmtDuration(selected.durationMs)}</dd></div>
-              <div className="kv-row"><dt>机器人</dt><dd>{selected.botId ? (botNameById.get(selected.botId) || selected.botId) : '整机全局'}</dd></div>
-              {selected.peer ? <div className="kv-row"><dt>会话 peer</dt><dd className="mono">{selected.peer}</dd></div> : null}
-              {str(selectedSummary, 'route') ? <div className="kv-row"><dt>模型路由</dt><dd className="mono">{str(selectedSummary, 'route')}</dd></div> : null}
-              {selected.job === 'daily-report' && selected.trigger === 'review' && <div className="kv-row"><dt>业务日</dt><dd>{str(selectedSummary, 'day')} · 仅核对，未发送</dd></div>}
-              {selected.job === 'daily-report' && selected.trigger !== 'review' && <>
-                <div className="kv-row"><dt>业务日与生成</dt><dd>{summarizeRun(selected)}</dd></div>
-                <div className="kv-row"><dt>触发时配置档</dt><dd>{str(selectedSummary, 'profileId') || '未知'}</dd></div>
-                {num(selectedSummary, 'scheduledAt') > 0 && <div className="kv-row"><dt>计划时间（本地）</dt><dd>{fmtDateTime(num(selectedSummary, 'scheduledAt'))}</dd></div>}
-                {selected.outcome === 'delivery-unknown' && <div className="kv-row"><dt>待核对</dt><dd>当时自动补投已暂停。当前待核对项见<a href="#/tasks">定时任务</a>。</dd></div>}
-              </>}
-              {selected.job === 'memory-collect' ? (
-                <>
-                  <div className="kv-row">
-                    <dt>消息窗口</dt>
-                    <dd className="mono">
-                      {num(selectedSummary, 'newMessages')} 条 · {num(selectedSummary, 'transcriptChars')} 字符
-                      {selectedSummary.hasMore === true ? '（有后续分片）' : ''}
-                    </dd>
-                  </div>
-                  <div className="kv-row">
-                    <dt>水位线推进</dt>
-                    <dd className="mono">
-                      #{num(selectedSummary, 'watermarkBefore')} → #{num(selectedSummary, 'watermarkAfter')}
-                      {num(selectedSummary, 'watermarkOffsetAfter') > 0 ? ' (offset=' + num(selectedSummary, 'watermarkOffsetAfter') + ')' : ''}
-                    </dd>
-                  </div>
-                  <div className="kv-row">
-                    <dt>Token 预算</dt>
-                    <dd className="mono">
-                      {num(selectedSummary, 'tokenBudget') || '—'}
-                      {selectedSummary.retriedBudget === true ? '（触发翻倍重试）' : ''}
-                      {str(selectedSummary, 'stopReason') ? ' · stop=' + str(selectedSummary, 'stopReason') : ''}
-                      {str(selectedSummary, 'emptyReason') ? ' · empty=' + str(selectedSummary, 'emptyReason') : ''}
-                    </dd>
-                  </div>
-                  <div className="kv-row">
-                    <dt>入库统计</dt>
-                    <dd className="mono">
-                      新增 {num(selectedSummary, 'created')} / 更新 {num(selectedSummary, 'updated')} / 删除 {num(selectedSummary, 'deleted')} / 去重 {num(selectedSummary, 'deduped')}
-                    </dd>
-                  </div>
-                  {str(selectedSummary, 'episodeSummary') ? (
-                    <div className="kv-row"><dt>本轮情景摘要</dt><dd>{str(selectedSummary, 'episodeSummary')}</dd></div>
-                  ) : null}
-                </>
-              ) : null}
-            </dl>
-
-            {selectedOps.length > 0 ? (
-              <div className="audit-diff-wrap">
-                <div className="audit-diff-head">
-                  <span>本轮抽取到的记忆操作</span>
-                  <span className="mono muted">{selectedOps.length} 条</span>
-                </div>
-                <div className="audit-diff-list">
-                  {selectedOps.map((item, idx) => (
-                    <div className="audit-diff-row" key={idx}>
-                      <span className="cell-inline">
-                        <Badge tone={item.op === 'delete' ? 'danger' : item.op === 'update' ? 'warn' : 'ok'} mono>
-                          {item.op || 'add'}
-                        </Badge>
-                        {item.id ? <span className="mono muted">#{item.id}</span> : null}
-                        {item.kind ? <Badge tone="idle">{item.kind}</Badge> : null}
-                      </span>
-                      <span className="cell-sub">{item.text || '（无正文）'}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            <details className="event-diagnostic" open={selectedOps.length === 0}>
-              <summary className="muted">完整诊断 JSON</summary>
-              <pre className="event-diagnostic-json mono">{prettyJson(selected)}</pre>
-            </details>
-          </div>
-        ) : null}
-      </Drawer>
     </div>
   );
+
+  function renderDetail(selected: JobRunEntry) {
+    const selectedSummary = selected.summary || {};
+    const selectedOps = readOpItems(selectedSummary);
+    const profileId = str(selectedSummary, 'profileId');
+    const profile = profiles.find(p => p.id === profileId && p.botId === selected.botId);
+    const canJump = botId && botId === selected.botId;
+    return (
+      <div className="sys-stack">
+        {guidance[selected.outcome] && <p className="log-advice">{guidance[selected.outcome]}{' '}
+          {canJump && selected.job === 'daily-report' && <a href={profile ? '#/tasks?profile=' + encodeURIComponent(profile.id) : '#/tasks'}>查看定时任务</a>}
+          {canJump && selected.outcome === 'no-route' && <a href="#/models">查看模型中心</a>}
+        </p>}
+        <dl className="kv">
+          <div className="kv-row"><dt>记录时间</dt><dd>{fmtDateTime(selected.at)} · #{selected.id}</dd></div>
+          {selected.reason ? <div className="kv-row"><dt>原因说明</dt><dd>{runReason(selected)}</dd></div> : null}
+          <div className="kv-row"><dt>耗时</dt><dd className="mono">{duration(selected.durationMs)}</dd></div>
+          <div className="kv-row"><dt>机器人</dt><dd>{selected.botId ? (botNameById.get(selected.botId) || selected.botId) : '整机全局'}</dd></div>
+          {selected.peer ? <div className="kv-row"><dt>会话</dt><dd className="mono">{selected.peer}</dd></div> : null}
+          {str(selectedSummary, 'route') ? <div className="kv-row"><dt>模型路由</dt><dd className="mono">{str(selectedSummary, 'route')}</dd></div> : null}
+          {selected.job === 'daily-report' && selected.trigger === 'review' && <div className="kv-row"><dt>业务日</dt><dd>{str(selectedSummary, 'day')} · 仅核对，未发送</dd></div>}
+          {selected.job === 'daily-report' && selected.trigger !== 'review' && <>
+            <div className="kv-row"><dt>业务日与生成</dt><dd>{summarizeRun(selected)}</dd></div>
+            <div className="kv-row"><dt>触发时配置档</dt><dd>{profile ? profile.name + '（' + profile.id + '）' : profileId || '未知'}</dd></div>
+            {num(selectedSummary, 'scheduledAt') > 0 && <div className="kv-row"><dt>计划时间（本地）</dt><dd>{fmtDateTime(num(selectedSummary, 'scheduledAt'))}</dd></div>}
+          </>}
+          {selected.job === 'memory-collect' ? (
+            <>
+              <div className="kv-row">
+                <dt>消息窗口</dt>
+                <dd className="mono">
+                  {num(selectedSummary, 'newMessages')} 条 · {num(selectedSummary, 'transcriptChars')} 字符
+                  {selectedSummary.hasMore === true ? '（有后续分片）' : ''}
+                </dd>
+              </div>
+              <div className="kv-row">
+                <dt>消息处理进度</dt>
+                <dd className="mono">
+                  #{num(selectedSummary, 'watermarkBefore')} → #{num(selectedSummary, 'watermarkAfter')}
+                  {num(selectedSummary, 'watermarkOffsetAfter') > 0 ? ' (offset=' + num(selectedSummary, 'watermarkOffsetAfter') + ')' : ''}
+                </dd>
+              </div>
+              <div className="kv-row">
+                <dt>Token 预算</dt>
+                <dd className="mono">
+                  {num(selectedSummary, 'tokenBudget') || '—'}
+                  {selectedSummary.retriedBudget === true ? '（触发翻倍重试）' : ''}
+                  {str(selectedSummary, 'stopReason') ? ' · stop=' + str(selectedSummary, 'stopReason') : ''}
+                  {str(selectedSummary, 'emptyReason') ? ' · empty=' + str(selectedSummary, 'emptyReason') : ''}
+                </dd>
+              </div>
+              <div className="kv-row">
+                <dt>入库统计</dt>
+                <dd className="mono">
+                  新增 {num(selectedSummary, 'created')} / 更新 {num(selectedSummary, 'updated')} / 删除 {num(selectedSummary, 'deleted')} / 去重 {num(selectedSummary, 'deduped')}
+                </dd>
+              </div>
+              {str(selectedSummary, 'episodeSummary') ? (
+                <div className="kv-row"><dt>本轮情景摘要</dt><dd>{str(selectedSummary, 'episodeSummary')}</dd></div>
+              ) : null}
+            </>
+          ) : null}
+        </dl>
+
+        {selectedOps.length > 0 ? (
+          <div className="audit-diff-wrap">
+            <div className="audit-diff-head">
+              <span>本轮抽取到的记忆操作</span>
+              <span className="mono muted">{selectedOps.length} 条</span>
+            </div>
+            <div className="audit-diff-list">
+              {selectedOps.map((item, idx) => (
+                <div className="audit-diff-row" key={idx}>
+                  <span className="cell-inline">
+                    <Badge tone={item.op === 'delete' ? 'danger' : item.op === 'update' ? 'warn' : 'ok'} mono>
+                      {item.op === 'delete' ? '删除' : item.op === 'update' ? '更新' : '新增'}
+                    </Badge>
+                    {item.id ? <span className="mono muted">#{item.id}</span> : null}
+                    {item.kind ? <Badge tone="idle">{item.kind}</Badge> : null}
+                  </span>
+                  <span className="cell-sub">{item.text || '（无正文）'}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        <details className="event-diagnostic">
+          <summary className="muted">完整诊断 JSON</summary>
+          <CopyButton text={prettyJson(selected)} label="复制诊断 JSON" />
+          <pre className="event-diagnostic-json mono">{prettyJson(selected)}</pre>
+        </details>
+      </div>
+    );
+  }
 }

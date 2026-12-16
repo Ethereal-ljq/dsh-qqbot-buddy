@@ -137,3 +137,24 @@ test('quota/recordSend：当日计数落 job_state，跨天归零', () => {
     ctx.cleanup();
   }
 });
+
+test('批量修改情绪标签只影响所选记录，混入其他机器人或已删除记录时整批取消', t => {
+  const ctx = setup();
+  t.after(() => ctx.cleanup());
+  const { store } = ctx;
+  const add = (botId, name) => store.add({ botId, name, file: name + '.png', hash: name, emotion: '期待' }).id;
+  const one = add('b1', '星空');
+  const two = add('b1', '山谷');
+  const other = add('b2', '星空');
+  add('b1', '小满');
+  const before = store.list({ botId: 'b1' });
+  const tag = ids => store.tagMany({ botId: 'b1', ids, emotion: ' 开心 ' });
+  assert.equal(tag([one, other]), null);
+  assert.equal(tag([one, 123456]), null);
+  for (const invalid of [[], [one, one], ['1'], [-1]]) assert.throws(() => tag(invalid), TypeError);
+  assert.deepEqual(store.list({ botId: 'b1' }), before);
+  assert.equal(tag([one, two]), 2);
+  assert.deepEqual(store.list({ botId: 'b1' }), before.map(item =>
+    [one, two].includes(item.id) ? { ...item, emotion: '开心' } : item));
+  assert.equal(store.get({ botId: 'b2', id: other }).emotion, '期待');
+});

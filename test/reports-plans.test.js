@@ -163,3 +163,29 @@ test('宿主自动化入口：只探测公开能力，不读取全局任务或�
   assert.deepEqual(plans(ctx).hostSchedule, { available: false, webUrl: '' });
   assert.equal(accesses, 0);
 });
+
+test('原位调整日报时间只改目标档，拒绝跨机器人、旧版本和已变更时间', t => {
+  const db = openDb(':memory:');
+  t.after(() => closeDb(db));
+  let stamp = 1000;
+  const config = createConfigStore({ db, workspaceRoot: mkdtempSync(join(tmpdir(), 'buddy-time-')), now: () => ++stamp });
+  const a = config.createBot({ name: '甲' });
+  const b = config.createBot({ name: '乙' });
+  const other = config.listProfiles(a.id)[0];
+  const p = config.createProfile(a.id, { name: '晚间共读', data: {
+    daily: { enabled: false, time: '23:30', peers: ['G1'], minMessages: 32 },
+  } });
+  const daily = createDailyService({ config, flow: { peers: () => [] } });
+  const plan = daily.listPlans(a.id).items.find(item => item.profileId === p.id);
+  const expected = { botId: a.id, updatedAt: plan.updatedAt, dailyTime: plan.time };
+  const patch = { data: { daily: { time: '21:10' } } };
+  const stale = { code: 'profile_changed' };
+  assert.throws(() => config.updateProfile(p.id, patch, { ...expected, botId: b.id }), stale);
+  assert.throws(() => config.updateProfile(p.id, patch, { ...expected, dailyTime: '22:00' }), stale);
+  const saved = config.updateProfile(p.id, patch, expected);
+  assert.deepEqual(saved.data, { ...p.data, daily: { ...p.data.daily, time: '21:10' } });
+  const changed = config.updateProfile(p.id, { name: '新档名' });
+  assert.throws(() => config.updateProfile(p.id, patch, { ...expected, updatedAt: saved.updatedAt, dailyTime: '21:10' }), stale);
+  assert.deepEqual(config.getProfile(p.id), changed);
+  assert.deepEqual(config.getProfile(other.id), other);
+});

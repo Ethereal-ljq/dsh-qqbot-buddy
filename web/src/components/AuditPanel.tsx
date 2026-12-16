@@ -5,7 +5,7 @@
  *  - 联动顶栏机器人选择器（按 bot 过滤，或查看全量）
  *  - 按操作大类（安全与访问 / 系统与运维 / 机器人与配置 / 数据变更）与关键词筛选
  *  - 解析结构化 detail JSON（{target, summary, changes:[{field, before, after}]}）：
- *    表格中展示精炼摘要与变更条数；详情抽屉里以「变更前 / 变更后」双栏 Diff 卡片展示，兼容旧纯文本记录
+ *    列表中展示精炼摘要与变更条数，原位展开前后对比，兼容旧纯文本记录
  *  - 闭环保留策略展示、手动清理过期记录与当前视图 JSON 导出
  */
 import { useMemo, useState } from 'react';
@@ -14,12 +14,10 @@ import { api, toApiError } from '../api/client';
 import type { AuditChangeItem, AuditEntry, StructuredAuditDetail } from '../api/types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CopyButton } from './CopyButton';
-import { DataTable, type Column } from './DataTable';
-import { Drawer } from './Drawer';
+import { LogList } from './LogList';
 import { EmptyState } from './EmptyState';
 import { ErrorNote } from './ErrorNote';
 import { Badge, type Tone } from './Status';
-import { Tabs } from './Tabs';
 import { fmtDateTime, prettyJson, truncate } from '../lib/format';
 import { navigate } from '../router';
 import { useApp } from '../state/AppContext';
@@ -133,8 +131,9 @@ function formatDiffVal(value: unknown): string {
   }
 }
 
-function AuditDiffBlock({ changes, truncated, totalChanges }: {
+function AuditDiffBlock({ changes, truncated, totalChanges, labels }: {
   changes: AuditChangeItem[];
+  labels: Map<string, string>;
   truncated?: boolean;
   totalChanges?: number;
 }) {
@@ -150,7 +149,7 @@ function AuditDiffBlock({ changes, truncated, totalChanges }: {
       <div className="audit-diff-list">
         {changes.map((item, idx) => (
           <div className="audit-diff-row" key={item.field + '#' + idx}>
-            <span className="audit-diff-field mono">{item.field}</span>
+            <span className="audit-diff-field" title={item.field}>{labels.get(item.field) || item.field}</span>
             <div className="audit-diff-vals">
               <div className="audit-diff-box audit-diff-before mono">
                 <span className="audit-diff-tag">变更前</span>
@@ -173,11 +172,18 @@ export function AuditPanel({ retainDays }: { retainDays?: number }) {
   const [limit, setLimit] = useState(200);
   const [category, setCategory] = useState<AuditCategory>('all');
   const [filter, setFilter] = useState('');
-  const [selected, setSelected] = useState<AuditEntry | null>(null);
   const [cleanOpen, setCleanOpen] = useState(false);
   const [cleaning, setCleaning] = useState(false);
 
   const audit = useApi((signal) => api.listAudit(limit, signal, botId || undefined), [limit, botId]);
+  const schema = useApi(signal => api.schema(signal), []);
+  const labels = useMemo(() => {
+    const fields = new Map<string, string>([['name', '名称'], ['isDefault', '设为默认配置档']]);
+    for (const item of schema.data?.items ?? []) {
+      if (item.label) fields.set(item.key, item.label);
+    }
+    return fields;
+  }, [schema.data]);
   const botNameById = useMemo(() => new Map(bots.map((item) => [item.id, item.name])), [bots]);
 
   const counts = useMemo(() => {
@@ -197,10 +203,12 @@ export function AuditPanel({ retainDays }: { retainDays?: number }) {
       if (keyword === '') return true;
       const label = KIND_LABELS[entry.kind] || '';
       const botName = entry.botId ? (botNameById.get(entry.botId) || '') : '';
-      return [entry.kind, label, entry.botId || '', botName, entry.detail || '', String(entry.id)]
+      const changes = parseStructuredDetail(entry.detail)?.changes;
+      const names = Array.isArray(changes) ? changes.map(item => labels.get(item.field) || '') : [];
+      return [entry.kind, label, entry.botId || '', botName, entry.detail || '', String(entry.id), ...names]
         .some((field) => field.toLowerCase().includes(keyword));
     });
-  }, [audit.data, category, filter, botNameById]);
+  }, [audit.data, category, filter, botNameById, labels]);
 
   const exportJson = () => {
     const blob = new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' });
@@ -234,86 +242,19 @@ export function AuditPanel({ retainDays }: { retainDays?: number }) {
     { id: 'data', label: '数据变更', count: counts.data },
   ];
 
-  const columns: Array<Column<AuditEntry>> = [
-    {
-      key: 'at',
-      title: '时间',
-      width: '170px',
-      render: (entry) => <span className="mono cell-sub">{fmtDateTime(entry.at)}</span>,
-    },
-    {
-      key: 'kind',
-      title: '操作类型',
-      width: '200px',
-      render: (entry) => (
-        <div className="cell-stack">
-          <span className="cell-inline">
-            <Badge tone={toneOf(entry.kind)}>{KIND_LABELS[entry.kind] || entry.kind}</Badge>
-          </span>
-          {KIND_LABELS[entry.kind] ? <span className="mono cell-sub">{entry.kind}</span> : null}
-        </div>
-      ),
-    },
-    {
-      key: 'botId',
-      title: '机器人',
-      width: '148px',
-      render: (entry) => (
-        <span className={entry.botId ? 'cell-sub' : 'muted'}>
-          {entry.botId ? (botNameById.get(entry.botId) || entry.botId) : '整机全局'}
-        </span>
-      ),
-    },
-    {
-      key: 'detail',
-      title: '变更摘要（点击行查看 Diff 全文）',
-      render: (entry) => {
-        const parsed = parseStructuredDetail(entry.detail);
-        if (parsed) {
-          const changes = Array.isArray(parsed.changes) ? parsed.changes : [];
-          const fieldsPreview = changes.slice(0, 3).map((c) => c.field).join(', ');
-          return (
-            <div className="cell-stack">
-              <span className="cell-inline">
-                <span className="cell-sub">{truncate(parsed.summary || parsed.target || '—', 90)}</span>
-                {changes.length > 0 ? <Badge tone="info" mono>{changes.length} 项 Diff</Badge> : null}
-              </span>
-              {fieldsPreview ? (
-                <span className="mono cell-sub" title={fieldsPreview}>
-                  {truncate(fieldsPreview + (changes.length > 3 ? ' …' : ''), 96)}
-                </span>
-              ) : null}
-            </div>
-          );
-        }
-        return (
-          <span className="mono cell-sub detail-cell" title={entry.detail || ''}>
-            {truncate(entry.detail || '—', 120)}
-          </span>
-        );
-      },
-    },
-  ];
-
-  const selectedParsed = selected ? parseStructuredDetail(selected.detail) : null;
-  const selectedChanges = selectedParsed && Array.isArray(selectedParsed.changes) ? selectedParsed.changes : [];
-
   return (
     <div className="sys-stack">
-      <div className="sys-tabs">
-        <Tabs items={categoryTabs} value={category} onChange={(id) => setCategory(id as AuditCategory)} />
-      </div>
-
-      <section className="panel">
+      <section className="panel audit-panel">
         <header className="panel-head">
           <div>
-            <h2 className="panel-title">变更审计记录</h2>
-            <p className="panel-desc">
-              持久化写入 SQLite audit 表（当前显示 {rows.length} / {audit.data?.length ?? 0} 条
-              {retainDays !== undefined ? ' · 保留 ' + retainDays + ' 天' : ''}）；敏感字段已自动脱敏。
-            </p>
+            <h2 className="panel-title">变更审计</h2>
+            <p className="panel-desc">当前 {rows.length} 条{retainDays !== undefined && ' · 保留 ' + retainDays + ' 天'} · 点击查看变更</p>
           </div>
-          <div className="panel-tools">
+          <div className="panel-tools log-filters">
+            <select className="input select-compact" aria-label="按操作分类筛选" value={category}
+              onChange={event => setCategory(event.target.value as AuditCategory)}>
+              {categoryTabs.map(item => <option key={item.id} value={item.id}>{item.label}（{item.count}）</option>)}
+            </select>
             <select
               className="input select-compact"
               value={limit}
@@ -329,7 +270,7 @@ export function AuditPanel({ retainDays }: { retainDays?: number }) {
               <input
                 className="input search-input"
                 data-search-input
-                placeholder="按操作类型 / 机器人 / 变更字段过滤"
+                aria-label="搜索变更审计" placeholder="搜索操作、机器人或字段"
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
               />
@@ -341,20 +282,28 @@ export function AuditPanel({ retainDays }: { retainDays?: number }) {
           </div>
         </header>
         <div className="panel-body flush">
-          {audit.error && !audit.error.unimplemented && !audit.data ? (
+          {audit.error && !audit.error.unimplemented ? (
             <div className="panel-pad"><ErrorNote error={audit.error} onRetry={audit.reload} /></div>
           ) : audit.error?.unimplemented ? (
             <div className="panel-pad">
               <EmptyState tone="pending" title="审计接口尚未装配" description="控制台装配后 /api/audit 返回最近记录。" endpoint="GET /api/audit?limit=…" />
             </div>
           ) : (
-            <DataTable
-              columns={columns}
+            <LogList
               rows={rows}
-              rowKey={(entry) => entry.id}
-              onRowClick={(entry) => setSelected(entry)}
+              rowKey={entry => entry.id}
               loading={audit.loading}
-              skeletonRows={6}
+              summary={entry => {
+                const parsed = parseStructuredDetail(entry.detail);
+                const changes = parsed?.changes ?? [];
+                return <>
+                  <span className="log-name"><strong>{KIND_LABELS[entry.kind] || entry.kind}</strong><span>{fmtDateTime(entry.at)}</span></span>
+                  <span className="log-source">{entry.botId ? botNameById.get(entry.botId) || entry.botId : '全局'}</span>
+                  <span className="log-summary">{truncate(parsed?.summary || parsed?.target || (parsed ? '查看变更明细' : entry.detail) || '—', 100)}</span>
+                  {changes.length > 0 && <Badge tone="info">{parsed?.totalChanges ?? changes.length} 项变更</Badge>}
+                </>;
+              }}
+              detail={renderDetail}
               empty={(
                 <EmptyState
                   title={(filter || category !== 'all') ? '没有匹配的审计记录' : '暂无审计事件'}
@@ -368,49 +317,6 @@ export function AuditPanel({ retainDays }: { retainDays?: number }) {
           )}
         </div>
       </section>
-
-      <Drawer
-        open={selected !== null}
-        title={selected ? (KIND_LABELS[selected.kind] || selected.kind) : '审计详情'}
-        subtitle={selected ? fmtDateTime(selected.at) : undefined}
-        onClose={() => setSelected(null)}
-        footer={selected ? (
-          <CopyButton text={formatDetailRaw(selected.detail)} label="复制详情 JSON" />
-        ) : undefined}
-      >
-        {selected ? (
-          <div className="sys-stack">
-            <dl className="kv">
-              <div className="kv-row"><dt>记录 ID</dt><dd className="mono">#{selected.id}</dd></div>
-              <div className="kv-row"><dt>时间</dt><dd className="mono">{fmtDateTime(selected.at)}</dd></div>
-              <div className="kv-row"><dt>操作类型</dt><dd><Badge tone={toneOf(selected.kind)} mono>{selected.kind}</Badge></dd></div>
-              <div className="kv-row">
-                <dt>作用对象</dt>
-                <dd>{selected.botId ? (botNameById.get(selected.botId) || selected.botId) : '整机全局'}</dd>
-              </div>
-              {selectedParsed?.target ? (
-                <div className="kv-row"><dt>目标标识</dt><dd className="mono">{selectedParsed.target}</dd></div>
-              ) : null}
-              {selectedParsed?.summary ? (
-                <div className="kv-row"><dt>变更摘要</dt><dd>{selectedParsed.summary}</dd></div>
-              ) : null}
-            </dl>
-
-            {selectedChanges.length > 0 ? (
-              <AuditDiffBlock
-                changes={selectedChanges}
-                truncated={selectedParsed?.truncated}
-                totalChanges={selectedParsed?.totalChanges}
-              />
-            ) : null}
-
-            <details className="event-diagnostic" open={selectedChanges.length === 0}>
-              <summary className="muted">原始详情载荷</summary>
-              <pre className="event-diagnostic-json mono">{formatDetailRaw(selected.detail)}</pre>
-            </details>
-          </div>
-        ) : null}
-      </Drawer>
 
       <ConfirmDialog
         open={cleanOpen}
@@ -426,4 +332,43 @@ export function AuditPanel({ retainDays }: { retainDays?: number }) {
       />
     </div>
   );
+
+  function renderDetail(selected: AuditEntry) {
+    const selectedParsed = parseStructuredDetail(selected.detail);
+    const selectedChanges = Array.isArray(selectedParsed?.changes) ? selectedParsed.changes : [];
+    return (
+      <div className="sys-stack">
+        {!selectedParsed && selected.detail && <p className="log-advice">{selected.detail}</p>}
+        {selectedChanges.length > 0 ? (
+          <AuditDiffBlock
+            changes={selectedChanges}
+            labels={labels}
+            truncated={selectedParsed?.truncated}
+            totalChanges={selectedParsed?.totalChanges}
+          />
+        ) : null}
+
+        <details className="event-diagnostic">
+          <summary className="muted">原始记录</summary>
+          <dl className="kv">
+            <div className="kv-row"><dt>记录 ID</dt><dd className="mono">#{selected.id}</dd></div>
+            <div className="kv-row"><dt>时间</dt><dd className="mono">{fmtDateTime(selected.at)}</dd></div>
+            <div className="kv-row"><dt>操作类型</dt><dd><Badge tone={toneOf(selected.kind)} mono>{selected.kind}</Badge></dd></div>
+            <div className="kv-row">
+              <dt>作用对象</dt>
+              <dd>{selected.botId ? (botNameById.get(selected.botId) || selected.botId) : '整机全局'}</dd>
+            </div>
+            {selectedParsed?.target ? (
+              <div className="kv-row"><dt>目标标识</dt><dd className="mono">{selectedParsed.target}</dd></div>
+            ) : null}
+            {selectedParsed?.summary ? (
+              <div className="kv-row"><dt>变更摘要</dt><dd>{selectedParsed.summary}</dd></div>
+            ) : null}
+          </dl>
+          <CopyButton text={formatDetailRaw(selected.detail)} label="复制原始记录" />
+          <pre className="event-diagnostic-json mono">{formatDetailRaw(selected.detail)}</pre>
+        </details>
+      </div>
+    );
+  }
 }

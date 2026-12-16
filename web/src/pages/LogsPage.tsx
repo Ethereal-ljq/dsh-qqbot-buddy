@@ -16,7 +16,7 @@ import type { SseEvent, SystemInfo, SystemSettingsPayload } from '../api/types';
 import { BotContext } from '../components/BotContext';
 import { AuditPanel } from '../components/AuditPanel';
 import { CopyButton } from '../components/CopyButton';
-import { Drawer } from '../components/Drawer';
+import { LogList } from '../components/LogList';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { JobRunsPanel } from '../components/JobRunsPanel';
@@ -33,6 +33,7 @@ type LogTab = 'jobs' | 'audit' | 'events' | 'inbound' | 'diag';
 type LogLevel = 'error' | 'warn' | 'info' | 'debug';
 type OutcomeFilter = 'all' | 'delivered' | 'skipped' | 'command' | 'blocked';
 
+const levelLabels: Record<LogLevel, string> = { error: '错误', warn: '警告', info: '常规', debug: '调试' };
 const LEVELS: LogLevel[] = ['error', 'warn', 'info', 'debug'];
 
 const EVENT_LABEL: Record<string, string> = {
@@ -56,6 +57,12 @@ const OUTCOME_META: Record<string, { label: string; tone: Tone }> = {
   error: { label: '处理异常', tone: 'danger' },
 };
 
+function accessMode(mode: string, count: number) {
+  if (mode === 'allowlist') return '白名单 ' + count + ' 项';
+  if (mode === 'disabled') return '已停用';
+  return mode === 'open' ? '全部放行' : '未知';
+}
+
 function eventBotId(data: unknown): string {
   if (!data || typeof data !== 'object') return '';
   const record = data as Record<string, unknown>;
@@ -68,7 +75,13 @@ const turnLabels: Record<string, string> = {
 };
 
 function eventSummary(event: SseEvent) {
-  if (event.event !== 'qq/turn') return summarizeEvent(event.data);
+  if (event.event !== 'qq/turn') {
+    const data = event.data as Record<string, unknown> | null;
+    if (data?.connection) return summarizeEvent({ connection: data.connection });
+    const summary = [data?.name, data?.message, data?.detail, data?.status]
+      .filter(item => typeof item === 'string' && item).join(' · ');
+    return summary || (typeof data === 'string' ? data : '展开查看事件详情');
+  }
   const result = (event.data as { result?: string } | null)?.result;
   return turnLabels[result || ''] ?? '回合结果未知';
 }
@@ -159,44 +172,47 @@ function InboundTraceCard({
         </div>
       </header>
 
-      <div className="inbound-compare">
-        <div className="inbound-pane">
-          <div className="inbound-pane-head">
-            <span className="inbound-pane-title">网关源消息（Raw Payload）</span>
-            <span className="mono muted">{trace.rawContent ? 'content ' + trace.rawContent.length + ' 字符' : '无 content 文本'}</span>
+      <details className="trace-compare">
+        <summary>对照原始消息与处理结果</summary>
+        <div className="inbound-compare">
+          <div className="inbound-pane">
+            <div className="inbound-pane-head">
+              <span className="inbound-pane-title">网关原始消息</span>
+              <span className="mono muted">{trace.rawContent ? 'content ' + trace.rawContent.length + ' 字符' : '无 content 文本'}</span>
+            </div>
+            <pre className="inbound-pane-pre mono">{rawJson}</pre>
           </div>
-          <pre className="inbound-pane-pre mono">{rawJson}</pre>
-        </div>
 
-        <div className="inbound-pane">
-          <div className="inbound-pane-head">
-            <span className="inbound-pane-title">
-              {rightMode === 'sanitized'
-                ? '清洗后正文（contentSanitizer）'
-                : trace.outcome === 'delivered'
-                  ? '处理后文本（送达 Agent）'
-                  : '处理后文本（组装预览）'}
-            </span>
-            {hasSanitizedDiff ? (
-              <div className="segmented" role="group" aria-label="切换处理后视图">
-                <button
-                  type="button"
-                  className={'seg-btn' + (rightMode === 'processed' ? ' active' : '')}
-                  onClick={() => setRightMode('processed')}
-                >最终组装</button>
-                <button
-                  type="button"
-                  className={'seg-btn' + (rightMode === 'sanitized' ? ' active' : '')}
-                  onClick={() => setRightMode('sanitized')}
-                >清洗正文</button>
-              </div>
-            ) : (
-              <span className="mono muted">{shownProcessed ? shownProcessed.length + ' 字符' : '0 字符'}</span>
-            )}
+          <div className="inbound-pane">
+            <div className="inbound-pane-head">
+              <span className="inbound-pane-title">
+                {rightMode === 'sanitized'
+                  ? '清洗后正文'
+                  : trace.outcome === 'delivered'
+                    ? '处理后文本（送达 Agent）'
+                    : '处理后文本（组装预览）'}
+              </span>
+              {hasSanitizedDiff ? (
+                <div className="segmented" role="group" aria-label="切换处理后视图">
+                  <button
+                    type="button"
+                    className={'seg-btn' + (rightMode === 'processed' ? ' active' : '')}
+                    onClick={() => setRightMode('processed')}
+                  >最终组装</button>
+                  <button
+                    type="button"
+                    className={'seg-btn' + (rightMode === 'sanitized' ? ' active' : '')}
+                    onClick={() => setRightMode('sanitized')}
+                  >清洗正文</button>
+                </div>
+              ) : (
+                <span className="mono muted">{shownProcessed ? shownProcessed.length + ' 字符' : '0 字符'}</span>
+              )}
+            </div>
+            <pre className="inbound-pane-pre mono">{shownProcessed || rightEmptyHint}</pre>
           </div>
-          <pre className="inbound-pane-pre mono">{shownProcessed || rightEmptyHint}</pre>
         </div>
-      </div>
+      </details>
     </article>
   );
 }
@@ -216,8 +232,6 @@ export function LogsPage() {
   const [keyword, setKeyword] = useState('');
   const [inboundFilter, setInboundFilter] = useState<OutcomeFilter>('all');
   const [inboundSearch, setInboundSearch] = useState('');
-  const [selectedEvent, setSelectedEvent] = useState<SseEvent | null>(null);
-  useEffect(() => { setSelectedEvent(null); }, [botId]);
   const [savingLevel, setSavingLevel] = useState(false);
   const [busyKey, setBusyKey] = useState('');
 
@@ -351,38 +365,31 @@ export function LogsPage() {
   const retainDays = systemInfo?.deploy?.auditRetainDays;
 
   return (
-    <div className="page">
+    <div className="page logs-page">
       <PageHeader
         title="日志与诊断"
-        description="统一查看持久化后台任务流水（记忆提炼/回填/整理）、配置与数据变更审计（含前后 Diff）、实时事件流、入站报文对照与运行诊断。"
         meta={(
           <span className="cell-inline">
             <StatusDot tone={sse === 'live' ? 'ok' : sse === 'connecting' ? 'warn' : 'danger'} pulse={sse === 'live'} />
-            <span className="muted">{sse === 'live' ? 'SSE 实时连接' : sse === 'connecting' ? '事件流连接中' : '事件流已断开'}</span>
-            {botId ? <Badge tone="info">筛选：{botNameById.get(botId) || botId}</Badge> : null}
+            <span className="muted">{sse === 'live' ? '实时更新中' : sse === 'connecting' ? '事件流连接中' : '事件流已断开'}</span>
+            {botId ? <Badge tone="info">{botNameById.get(botId) || botId}</Badge> : null}
           </span>
         )}
         actions={(
-          <div className="row-actions">
-            <span className="toolbar-label">日志级别</span>
-            <div className="segmented" role="group" aria-label="插件日志级别">
-              {LEVELS.map((level) => (
-                <button
-                  key={level}
-                  type="button"
-                  className={'seg-btn mono' + (currentLevel === level ? ' active' : '')}
-                  disabled={savingLevel}
-                  onClick={() => void switchLevel(level)}
-                >
-                  {level}
-                </button>
-              ))}
-            </div>
-            <button type="button" className="btn btn-ghost" onClick={() => { info.reload(); settings.reload(); }}>刷新</button>
+          <div className="row-actions log-controls">
+            {currentQuery().get('from') === 'tasks' && <a className="btn" href="#/tasks">返回定时任务</a>}
+            <label className="log-level">全局日志级别
+              <select className="input select-compact" value={currentLevel} disabled={savingLevel || settings.loading || !settings.data}
+                onChange={event => void switchLevel(event.target.value as LogLevel)}>
+                {LEVELS.map(level => <option key={level} value={level}>{levelLabels[level]} · {level}</option>)}
+              </select>
+            </label>
+            {tab === 'diag' && <button type="button" className="btn btn-ghost" onClick={() => { info.reload(); settings.reload(); }}>刷新诊断</button>}
           </div>
         )}
       />
 
+      {settings.error && <ErrorNote error={settings.error} onRetry={settings.reload} compact />}
       <div className="sys-tabs">
         <Tabs items={tabs} value={tab} onChange={(id) => setTab(id as LogTab)} />
       </div>
@@ -392,7 +399,7 @@ export function LogsPage() {
       ) : null}
 
       {tab === 'audit' ? (
-        <AuditPanel retainDays={retainDays} />
+        <AuditPanel key={botId} retainDays={retainDays} />
       ) : null}
 
       {tab === 'events' ? (
@@ -414,7 +421,7 @@ export function LogsPage() {
           <header className="panel-head">
             <div>
               <h2 className="panel-title">实时事件流</h2>
-              <p className="panel-desc">来自 /api/events（最多保留 200 条）；选择 QQ 回合查看对应步骤和发送结果。</p>
+              <p className="panel-desc">保留最近 200 条事件。展开 QQ 回合查看处理步骤和发送结果。</p>
             </div>
             <div className="panel-tools">
               <select
@@ -455,31 +462,29 @@ export function LogsPage() {
                 />
               </div>
             ) : (
-              <ul className="event-list">
-                {filteredEvents.map((event) => {
-                  const summary = eventSummary(event);
-                  const eb = eventBotId(event.data);
-                  return (
-                    <li
-                      className="event-item event-item-clickable"
-                      key={event.seq}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedEvent(event); }
-                      }}
-                      onClick={() => setSelectedEvent(event)}
-                    >
-                      <span className="event-time mono">{fmtTimeSmart(event.at)}</span>
-                      <span className="event-kind">
-                        <span className="tag event-tag">{EVENT_LABEL[event.event] || event.event}</span>
-                      </span>
-                      {eb ? <span className="mono muted">{botNameById.get(eb) || eb}</span> : null}
-                      <span className="event-text" title={summary}>{truncate(summary || '（无负载）', 140)}</span>
-                    </li>
-                  );
-                })}
-              </ul>
+              <LogList key={botId} rows={filteredEvents} rowKey={event => event.seq}
+                summary={event => {
+                  const id = eventBotId(event.data);
+                  return <>
+                    <span className="log-name"><strong>{EVENT_LABEL[event.event] || event.event}</strong><span>{fmtTimeSmart(event.at)}</span></span>
+                    <span className="log-source">{botNameById.get(id) || id || '全局'}</span>
+                    <span className="log-summary">{truncate(eventSummary(event) || '暂无摘要', 140)}</span>
+                  </>;
+                }}
+                detail={event => event.event === 'qq/turn' ? (
+                  <BotContext botId={eventBotId(event.data)} turnRef={String((event.data as { ref?: string })?.ref || '')} />
+                ) : <>
+                  <dl className="kv">
+                    <Kv label="事件名">{event.event}</Kv>
+                    <Kv label="时间">{fmtDateTime(event.at)}</Kv>
+                    {eventBotId(event.data) && <Kv label="机器人编号">{eventBotId(event.data)}</Kv>}
+                  </dl>
+                  <details className="event-diagnostic">
+                    <summary>原始事件</summary>
+                    <CopyButton text={prettyJson(event.data)} label="复制 JSON" />
+                    <pre className="event-diagnostic-json mono">{prettyJson(event.data)}</pre>
+                  </details>
+                </>} />
             )}
           </div>
         </section>
@@ -489,23 +494,17 @@ export function LogsPage() {
         <div className="sys-stack">
           {currentLevel !== 'debug' ? (
             <div className="note note-pending">
-              <span className="note-title">当前日志级别为 {currentLevel}</span>
-              <span className="note-text">QQ 网关原始报文与处理后文本只在 debug 级别下捕获。排查消息内容、卡片、引用或合并转发解析问题时可一键开启，用完切回 info。</span>
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                disabled={savingLevel}
-                onClick={() => void switchLevel('debug')}
-              >开启 debug 日志</button>
+              <span className="note-title">当前日志级别为{levelLabels[currentLevel]}</span>
+              <span className="note-text">如需对照原始消息，请在页顶选择「调试」。此设置影响所有机器人，排查完成后请恢复原级别。</span>
             </div>
           ) : null}
 
           <section className="panel">
             <header className="panel-head">
               <div>
-                <h2 className="panel-title">QQ 网关入站源消息 vs 处理后文本</h2>
+                <h2 className="panel-title">QQ 消息处理记录</h2>
                 <p className="panel-desc">
-                  在中间件最前端捕获网关下发的原始 payload（所有消息类型均记录），并与清洗/组装后的文本双栏对照；最近 {filteredTraces.length} / 50 条（最新在前）。
+                  当前 {filteredTraces.length} 条，最多保留最近 50 条。展开记录可对照原始消息与处理结果。
                 </p>
               </div>
               <div className="panel-tools">
@@ -550,7 +549,7 @@ export function LogsPage() {
                 <EmptyState
                   title={inboundTraces.length === 0 ? '暂无入站调试记录' : '没有匹配的入站记录'}
                   description={inboundTraces.length === 0
-                    ? '将日志级别切换为 debug，再向机器人发送任意私聊/群消息、图片、卡片、引用或合并转发即可实时看到网关原始 JSON 与处理后文本对照。'
+                    ? '开启调试后，新收到的消息会显示在这里。'
                     : '尝试重置筛选或清空搜索关键词。'}
                   action={(inboundSearch || inboundFilter !== 'all') ? (
                     <button type="button" className="btn btn-sm" onClick={() => { setInboundSearch(''); setInboundFilter('all'); }}>重置筛选</button>
@@ -579,12 +578,12 @@ export function LogsPage() {
             <header className="panel-head">
               <div>
                 <h2 className="panel-title">访问拦截诊断</h2>
-                <p className="panel-desc">按机器人、来源类型和 openid 汇总，显示最近一次拦截原因。宿主重启后记录清空。</p>
+                <p className="panel-desc">展开查看被拦截的环节和处理建议。宿主重启后记录清空。</p>
               </div>
               <div className="panel-tools">
                 {systemInfo ? (
                   <span className="muted">
-                    私聊 {systemInfo.access.c2cMode}（{systemInfo.access.c2cCount}）· 群聊 {systemInfo.access.groupMode}（{systemInfo.access.groupCount}）
+                    私聊 {accessMode(systemInfo.access.c2cMode, systemInfo.access.c2cCount)} · 群聊 {accessMode(systemInfo.access.groupMode, systemInfo.access.groupCount)}
                   </span>
                 ) : null}
                 <button type="button" className="btn btn-sm" onClick={() => navigate('/system?tab=security')}>
@@ -607,13 +606,13 @@ export function LogsPage() {
                       : reason.startsWith('denied by deny-list') ? '命中拒绝名单' : '未提供可识别的原因';
                     return (
                       <details className="detail-section" key={key}>
-                        <summary style={{ cursor: 'pointer', overflowWrap: 'anywhere', paddingBlock: 10 }}>
-                          {name} · {scope} · 拦截 {item.count} 次 · {fmtTimeSmart(item.at)}
-                          <span className="mono muted"> {item.openid}</span>
+                        <summary>
+                          <strong>{explanation}</strong> · {name} · {scope} · 拦截 {item.count} 次 · {fmtTimeSmart(item.at)}
+                          <span className="muted"> {item.openid}</span>
                         </summary>
                         <dl className="ctx-flow">
                           <div><dt>接收</dt><dd>已收到 · {fmtDateTime(item.at)}</dd></div>
-                          <div><dt>访问判断</dt><dd>已拦截 · {explanation}</dd></div>
+                          <div><dt>访问判断</dt><dd>已拦截</dd></div>
                           <div><dt>模型</dt><dd>未执行</dd></div>
                           <div><dt>QQ 发送</dt><dd>未执行</dd></div>
                         </dl>
@@ -645,7 +644,7 @@ export function LogsPage() {
             <header className="panel-head">
               <div>
                 <h2 className="panel-title">运行环境与路径</h2>
-                <p className="panel-desc">只读诊断信息；复制结果已自动脱敏（不含 appSecret / token / 完整 openid）。</p>
+                <p className="panel-desc">复制内容包含本机路径，分享前请核对。</p>
               </div>
               <div className="panel-tools">
                 <button type="button" className="btn btn-sm btn-primary" disabled={!systemInfo} onClick={() => void copyDiagnostics()}>
@@ -655,55 +654,32 @@ export function LogsPage() {
             </header>
             <div className="panel-pad">
               {info.error ? <ErrorNote error={info.error} onRetry={info.reload} /> : (
-                <dl className="kv">
-                  <Kv label="插件版本" mono>{systemInfo?.version || '—'}</Kv>
-                  <Kv label="Node / 平台" mono>{systemInfo?.node || '—'} · {systemInfo?.platform || '—'}/{systemInfo?.arch || '—'}</Kv>
-                  <Kv label="PID" mono>{systemInfo?.pid ?? '—'}</Kv>
-                  <Kv label="启动时间">
-                    {fmtDateTime(systemInfo?.startedAt)}
-                    <span className="muted"> · 已运行 {fmtDuration(systemInfo?.uptimeMs)}</span>
-                  </Kv>
-                  <Kv label="工作区根目录" mono>{systemInfo?.workspace.root || '—'}</Kv>
-                  <Kv label="数据目录" mono>{systemInfo?.paths.dataDir || '—'}</Kv>
-                  <Kv label="数据库体积" mono>
-                    {fmtBytes(systemInfo?.db.totalBytes ?? 0)}
-                    <span className="muted">（DB {fmtBytes(systemInfo?.db.bytes ?? 0)} + WAL {fmtBytes(systemInfo?.db.walBytes ?? 0)}）</span>
-                  </Kv>
-                  <Kv label="控制台地址" mono>{systemInfo?.console.url || ((systemInfo?.console.host || '') + ':' + (systemInfo?.console.port ?? ''))}</Kv>
-                  <Kv label="QQ API" mono>{systemInfo?.env.qqbotBaseUrl || '默认 https://api.bot.qq.com'}</Kv>
-                  <Kv label="当前日志级别"><Badge tone={currentLevel === 'debug' ? 'warn' : 'info'} mono>{currentLevel}</Badge></Kv>
-                </dl>
+                <details className="log-environment">
+                  <summary>查看版本、存储空间与路径</summary>
+                  <dl className="kv">
+                    <Kv label="插件版本" mono>{systemInfo?.version || '—'}</Kv>
+                    <Kv label="Node / 平台" mono>{systemInfo?.node || '—'} · {systemInfo?.platform || '—'}/{systemInfo?.arch || '—'}</Kv>
+                    <Kv label="PID" mono>{systemInfo?.pid ?? '—'}</Kv>
+                    <Kv label="启动时间">
+                      {fmtDateTime(systemInfo?.startedAt)}
+                      <span className="muted"> · 已运行 {fmtDuration(systemInfo?.uptimeMs)}</span>
+                    </Kv>
+                    <Kv label="工作区根目录" mono>{systemInfo?.workspace.root || '—'}</Kv>
+                    <Kv label="数据目录" mono>{systemInfo?.paths.dataDir || '—'}</Kv>
+                    <Kv label="数据库体积" mono>
+                      {fmtBytes(systemInfo?.db.totalBytes ?? 0)}
+                      <span className="muted">（DB {fmtBytes(systemInfo?.db.bytes ?? 0)} + WAL {fmtBytes(systemInfo?.db.walBytes ?? 0)}）</span>
+                    </Kv>
+                    <Kv label="控制台地址" mono>{systemInfo?.console.url || ((systemInfo?.console.host || '') + ':' + (systemInfo?.console.port ?? ''))}</Kv>
+                    <Kv label="QQ API" mono>{systemInfo?.env.qqbotBaseUrl || '默认 https://api.bot.qq.com'}</Kv>
+                    <Kv label="当前日志级别"><Badge tone={currentLevel === 'debug' ? 'warn' : 'info'} mono>{currentLevel}</Badge></Kv>
+                  </dl>
+                </details>
               )}
             </div>
           </section>
         </div>
       ) : null}
-
-      <Drawer
-        open={selectedEvent !== null}
-        title={selectedEvent ? (EVENT_LABEL[selectedEvent.event] || selectedEvent.event) : '事件详情'}
-        subtitle={selectedEvent ? fmtDateTime(selectedEvent.at) : undefined}
-        onClose={() => setSelectedEvent(null)}
-        footer={selectedEvent && selectedEvent.event !== 'qq/turn' ? (
-          <CopyButton text={prettyJson(selectedEvent.data)} label="复制 JSON" />
-        ) : undefined}
-      >
-        {selectedEvent ? (
-          <div className="sys-stack">
-            <dl className="kv">
-              <Kv label="事件名" mono>{selectedEvent.event}</Kv>
-              <Kv label="时间" mono>{fmtDateTime(selectedEvent.at)}</Kv>
-              {eventBotId(selectedEvent.data) ? (
-                <Kv label="机器人" mono>{eventBotId(selectedEvent.data)}</Kv>
-              ) : null}
-            </dl>
-            {selectedEvent.event === 'qq/turn' ? (
-              <BotContext key={selectedEvent.seq} botId={eventBotId(selectedEvent.data)}
-                turnRef={String((selectedEvent.data as { ref?: string })?.ref || '')} />
-            ) : <pre className="event-diagnostic-json mono">{prettyJson(selectedEvent.data)}</pre>}
-          </div>
-        ) : null}
-      </Drawer>
     </div>
   );
 }

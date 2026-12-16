@@ -1,7 +1,7 @@
 /**
  * pages/ProfilesPage —— 配置档（只装配置内容）。
  *
- * 配置档编辑器完全由 GET /api/schema 的 profile 级设置项驱动（SchemaForm），
+ * 配置档编辑器完全由 GET /api/schema 的 profile 级设置项驱动（ProfileFields），
  * 保存时只提交本次修改的差异路径；schema 未装配时退回原始 JSON 编辑。
  * 作用域绑定属于机器人（哪个群用哪份配置），已移到「机器人」页的详情抽屉。
  *
@@ -22,19 +22,20 @@ import { ErrorNote } from '../components/ErrorNote';
 import { Field } from '../components/Field';
 import { PageHeader } from '../components/PageHeader';
 import { PromptPreview } from '../components/PromptPreview';
-import { SchemaForm } from '../components/SchemaForm';
+import { ProfileFields, commonSettings } from '../components/ProfileFields';
+import { modelPairError } from '../lib/modelFields';
 import { Badge } from '../components/Status';
 import { Tabs } from '../components/Tabs';
-import { fmtTimeSmart, prettyJson } from '../lib/format';
-import { pathsToPatch } from '../lib/objects';
-import { currentQuery, navigate } from '../router';
+import { prettyJson } from '../lib/format';
+import { getPath, pathsToPatch } from '../lib/objects';
+import { botHomePath, currentQuery, navigate } from '../router';
 import { confirmDiscard, useDraftGuard, useDrawerDraft } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
 export function ProfilesPage() {
   const {
-    bot, botId, bots, profiles, activeProfile, reloadState, notify,
+    state, bot, botId, bots, profiles, activeProfile, reloadState, notify,
   } = useApp();
   const schema = useApi((signal) => api.schema(signal), []);
   const schemaReady = (schema.data?.items.length ?? 0) > 0;
@@ -56,7 +57,7 @@ export function ProfilesPage() {
   const [editorTab, setEditorTab] = useState<string>(() => {
     const q = currentQuery();
     if (q.get('editor') === 'preview') return 'preview';
-    return q.get('group') || '';
+    return q.get('group') || 'common';
   });
   const [targetSection, setTargetSection] = useState<string>(() => currentQuery().get('section') || '');
   const [targetProfileId, setTargetProfileId] = useState<string>(() => currentQuery().get('profile') || '');
@@ -68,6 +69,8 @@ export function ProfilesPage() {
   // 响应其他页带查询参数跳入配置档（?group=data&section=memory / ?editor=preview / ?tab=defaults / ?profile=id）
   useEffect(() => {
     const onHash = () => {
+      setKeyword('');
+      setChangedOnly(false);
       const q = currentQuery();
       setViewMode(q.get('tab') === 'defaults' ? 'defaults' : 'profiles');
       const nextProfile = q.get('profile') || '';
@@ -76,8 +79,8 @@ export function ProfilesPage() {
       setTargetSection(nextSection);
       if (q.get('editor') === 'preview') {
         setEditorTab('preview');
-      } else if (q.get('group')) {
-        setEditorTab(q.get('group') || '');
+      } else {
+        setEditorTab(q.get('group') || 'common');
       }
     };
     window.addEventListener('hashchange', onHash);
@@ -105,7 +108,14 @@ export function ProfilesPage() {
     setCreateOpen(false);
   });
   const changeMode = (id: string) => {
-    if (viewMode === 'defaults' && id !== viewMode && !confirmDiscard('返回机器人配置档', profileLabel)) return;
+    if (id !== viewMode && !confirmDiscard(id === 'defaults' ? '打开全局新建模板' : '返回机器人配置档')) return;
+    if (id === 'defaults' && selected) {
+      setDirty({});
+      setName(selected.name);
+      setIsDefault(selected.isDefault);
+      setRawText(prettyJson(selected.data));
+      setRawError(null);
+    }
     setViewMode(id as 'profiles' | 'defaults');
   };
 
@@ -157,7 +167,54 @@ export function ProfilesPage() {
     return [...groups.values()].sort((a, b) => (a.order ?? 500) - (b.order ?? 500));
   }, [profileSections, schema.data]);
 
+  const [manage, setManage] = useState(false);
+  const [keyword, setKeyword] = useState('');
+  const [changedOnly, setChangedOnly] = useState(false);
+  const search = keyword.trim().toLowerCase();
+  const filtering = schemaReady && (Boolean(search) || changedOnly);
+  const effective = (key: string) => Object.hasOwn(dirty, key) ? dirty[key] :
+    getPath(selected?.data, key, schemaData?.items.find(item => item.key === key)?.default);
+  const mode = effective('reply.mode');
+  let policyError = '';
+  if (schemaReady && Object.keys(dirty).some(key => key.startsWith('compaction.'))) {
+    const threshold = Number(effective('compaction.thresholdPercent'));
+    const retain = Number(effective('compaction.retainPercent'));
+    if (![threshold, retain].every(n => Number.isInteger(n) && n >= 1 && n <= 100)) {
+      policyError = '上下文压缩百分比必须是 1 到 100 的整数';
+    } else if (retain >= threshold) policyError = '近期原文保留比例必须小于压缩触发比例';
+  }
+  // 隐藏不生效的参数时保留草稿，搜索和已改列表仍能直接找到它们。
+  const conditions: Record<string, [boolean, string]> = {
+    'reply.probability': [mode === 'probability', '按概率回复'],
+    'reply.intervalMs': [mode === 'interval', '按间隔回复'],
+    'reply.debounceMs': [mode === 'adaptive', '自适应回复'],
+    'reply.cooldownMs': [mode === 'adaptive', '自适应回复'],
+    'reply.maxWaitMs': [mode === 'adaptive', '自适应回复'],
+    'reply.maxBubbles': [Boolean(effective('reply.splitBubbles')), '分条发送'],
+  };
+  const visibleSchema = schemaData ? {
+    ...schemaData,
+    items: schemaData.items.filter(item => item.scope === 'profile' &&
+      (!changedOnly || Object.hasOwn(dirty, item.key)) &&
+      [item.label, item.key, item.help, profileSections.find(s => s.id === item.section)?.label]
+        .some(text => text?.toLowerCase().includes(search)))
+      .flatMap(item => {
+        const condition = conditions[item.key];
+        if (!condition || condition[0]) return [item];
+        return filtering ? [{ ...item, help: '启用「' + condition[1] + '」后才生效。' }] : [];
+      }),
+  } : null;
+  function selectChapter(id: string) {
+    setKeyword('');
+    setChangedOnly(false);
+    setTargetSection('');
+    setEditorTab(id);
+    window.scrollTo(0, 0);
+  }
   const activeGroup = profileGroups.find((group) => group.id === editorTab) ?? null;
+
+  const sections = filtering && visibleSchema ? profileSections.filter(section =>
+    visibleSchema.items.some(item => (item.section || 'other') === section.id)) : activeGroup?.sections ?? [];
 
   const groupBySection = useMemo(() => {
     const map = new Map<string, string>();
@@ -188,15 +245,15 @@ export function ProfilesPage() {
         return;
       }
     }
-    if (editorTab === 'preview') return;
+    if (editorTab === 'preview' || schema.loading || (editorTab === 'common' && schemaReady)) return;
     if (profileGroups.some((group) => group.id === editorTab)) return;
     // schema 未就绪时停在原始 JSON；加载完成后自动切到第一个组
     if (!schemaReady) {
       if (editorTab !== '__raw__') setEditorTab('__raw__');
       return;
     }
-    setEditorTab(profileGroups[0]?.id ?? '__raw__');
-  }, [profileGroups, editorTab, schemaReady, targetSection, groupBySection]);
+    setEditorTab('common');
+  }, [profileGroups, editorTab, schemaReady, schema.loading, targetSection, groupBySection]);
 
   // 深链指定了 ?section=... 时，等待分组表单渲染后滚到对应分节
   useEffect(() => {
@@ -235,6 +292,8 @@ export function ProfilesPage() {
       return;
     }
     setDirty({});
+    setManage(false);
+    setChangedOnly(false);
     setName(selected.name);
     setIsDefault(selected.isDefault);
     setRawText(prettyJson(selected.data));
@@ -254,6 +313,7 @@ export function ProfilesPage() {
     if (!selected) return;
     const trimmedName = name.trim();
     if (trimmedName === '') {
+      setManage(true);
       notify('error', '配置档名称不能为空');
       return;
     }
@@ -262,6 +322,9 @@ export function ProfilesPage() {
     if (isDefault !== selected.isDefault) patch.isDefault = isDefault;
 
     if (schemaReady) {
+      const issue = modelPairError(selected.data, dirty);
+      if (issue) return notify('error', issue);
+      if (policyError) return;
       if (dirtyCount > 0) patch.data = pathsToPatch(dirty);
     } else {
       try {
@@ -334,6 +397,22 @@ export function ProfilesPage() {
     }
   };
 
+  const common = commonSettings(schemaData?.items ?? []);
+  const commonView = !filtering && editorTab === 'common';
+  const bindings = (state?.bindings ?? []).filter(row => row.botId === botId && row.profileId === selectedId);
+  const groupOnly = bindings.every(row => /^qq:group:[^*]+$/.test(row.scope));
+  const scope = !bindings.length ? '没有显式绑定'
+    : groupOnly ? '已指定给 ' + bindings.length + ' 个群聊' : '已关联 ' + bindings.length + ' 条会话规则';
+  const fields = {
+    botId, dirty, disabled: saving,
+    onChange: (key: string, value: unknown) => setDirty(prev => ({ ...prev, [key]: value })),
+    onUndo: (keys: string[]) => setDirty(prev => {
+      const next = { ...prev };
+      for (const key of keys) delete next[key];
+      return next;
+    }),
+  };
+
   const modeTabs = [
     { id: 'profiles', label: '机器人配置档', count: botId ? profiles.length : undefined },
     { id: 'defaults', label: '新建默认模板（全局种子）' },
@@ -396,247 +475,246 @@ export function ProfilesPage() {
   }
 
   return (
-    <div className="page">
-      <PageHeader
-        title="配置档"
-        description="配置档只装配置内容（人设、模型、回复、工具、记忆、命令与权限…）。哪个群用哪份配置，在「机器人 → 详情 → 配置档绑定」里设置。"
-        meta={(
-          <span className="cell-inline">
-            <Badge tone="info">{bot?.name || botId}</Badge>
-            <span className="muted">默认：{activeProfile?.name || '—'}</span>
-          </span>
-        )}
-        actions={<button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>新建配置档</button>}
-      />
-
-      <div className="sys-tabs">
-        <Tabs items={modeTabs} value={viewMode} onChange={changeMode} />
-      </div>
-
-      <div className="master-detail">
-          <aside className="master">
-            <header className="master-head">
-              <span className="master-title">配置档</span>
-              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setCreateOpen(true)}>新建</button>
-            </header>
-            <ul className="master-list">
-              {profiles.map((profile) => (
-                <li key={profile.id}>
-                  <button
-                    type="button"
-                    className={'master-item' + (profile.id === selectedId ? ' active' : '')}
-                    onClick={() => switchProfile(profile.id)}
-                  >
-                    <span className="master-name">{profile.name}</span>
-                    <span className="master-meta">
-                      {profile.isDefault ? <Badge tone="ok">默认</Badge> : null}
-                      <span className="mono">{fmtTimeSmart(profile.updatedAt)}</span>
-                    </span>
-                  </button>
-                </li>
-              ))}
-              {profiles.length === 0 ? <li className="master-empty">暂无配置档</li> : null}
-            </ul>
-            <p className="master-hint">
-              没有绑定匹配的会话使用默认配置档；绑定在「机器人 → 详情」里按作用域维护。
-            </p>
-          </aside>
-
-          {selected ? (
-            <section className="panel editor">
-              <header className="panel-head">
-                <div>
-                  <h2 className="panel-title">编辑配置档</h2>
-                  <p className="panel-desc">保存到「{bot?.name || botId}」的「{selected.name}」。绑定到此档的会话共用这些设置。</p>
-                  <p className="panel-desc">
-                    <CopyButton text={selected.id} label="复制 ID" />
-                  </p>
-                </div>
-                <div className="panel-tools">
-                  <button type="button" className="btn btn-sm btn-danger-text" onClick={() => setDeleteTarget(selected)}>删除</button>
-                  <button type="button" className="btn btn-primary btn-sm" onClick={() => void saveProfile()} disabled={saving || !hasChanges}>
-                    {saving ? '保存中…' : '保存'}
-                  </button>
-                </div>
-              </header>
-
-              <div className="panel-body">
-                <div className="form-grid form-grid-2">
-                  <Field label="配置档名称" htmlFor="profile-name" required>
-                    <input
-                      id="profile-name"
-                      className="input"
-                      value={name}
-                      onChange={(event) => setName(event.target.value)}
-                    />
-                  </Field>
-                  <Field label="默认配置档" help="没有绑定匹配时，会话使用默认配置档；同一 bot 只有一个默认。">
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={isDefault}
-                      className={'switch' + (isDefault ? ' on' : '')}
-                      onClick={() => setIsDefault((value) => !value)}
-                    >
-                      <span className="switch-thumb" aria-hidden="true" />
-                      <span className="switch-text">{isDefault ? '默认' : '非默认'}</span>
-                    </button>
-                  </Field>
-                </div>
-
-                <div className="editor-divider" />
-
-                {/* 一级组 tab（schema.groups）+ 提示词预览；组内按分节纵向堆叠。 */}
-                <div className="tabs editor-tabs" role="tablist" aria-label="配置档设置分组">
-                  {schemaReady ? profileGroups.map((group) => (
-                    <button
-                      key={group.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={editorTab === group.id}
-                      className={'tab' + (editorTab === group.id ? ' active' : '')}
-                      onClick={() => setEditorTab(group.id)}
-                    >
-                      {group.label}
-                      {dirtyByGroup[group.id] ? (
-                        <span className="tab-count" title={dirtyByGroup[group.id] + ' 项未保存'}>
-                          {dirtyByGroup[group.id]}
-                        </span>
-                      ) : null}
-                    </button>
-                  )) : (
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={editorTab === '__raw__'}
-                      className={'tab' + (editorTab === '__raw__' ? ' active' : '')}
-                      onClick={() => setEditorTab('__raw__')}
-                    >
-                      原始 JSON
-                    </button>
-                  )}
-                  <span className="editor-tabs-spacer" />
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={editorTab === 'preview'}
-                    className={'tab preview-tab' + (editorTab === 'preview' ? ' active' : '')}
-                    onClick={() => setEditorTab('preview')}
-                  >
-                    提示词预览
-                  </button>
-                </div>
-
-                {editorTab === 'preview' ? (
-                  <PromptPreview
-                    botId={botId}
-                    profileId={selected.id}
-                    profileName={selected.name}
-                    hasUnsavedChanges={hasChanges}
-                    unsavedCount={dirtyCount}
-                    refreshKey={selected.updatedAt}
-                  />
-                ) : activeGroup ? (
-                  <>
-                    {activeGroup.id === 'daily' && <button className="link-btn" type="button" disabled={hasChanges}
-                      onClick={() => navigate('/tasks')}>查看定时任务与匹配群数</button>}
-                    {activeGroup.desc ? <p className="editor-group-desc">{activeGroup.desc}</p> : null}
-                    {schema.loading ? (
-                      <p className="muted">正在加载设置 schema…</p>
-                    ) : schemaData ? (
-                      activeGroup.sections.map((section) => (
-                        <section className="schema-section" key={section.id} data-section-id={section.id}>
-                          <header className="schema-section-head">
-                            <h3 className="schema-section-title">{section.label}</h3>
-                            {section.desc ? <p className="schema-section-desc">{section.desc}</p> : null}
-                          </header>
-                          <SchemaForm
-                            payload={schemaData}
-                            sectionId={section.id}
-                            values={selected.data}
-                            dirty={dirty}
-                            scopes={['profile']}
-                            showScope={false} showProfileSource
-                            onChange={(key, value) => setDirty((prev) => ({ ...prev, [key]: value }))}
-                          />
-                        </section>
-                      ))
-                    ) : (
-                      <p className="muted">正在加载设置 schema…</p>
-                    )}
-                  </>
-                ) : (
-                  <div className="form-stack">
-                    <ErrorNote
-                      error={schema.error ?? toApiError(new Error('schema 为空'))}
-                      onRetry={schema.reload}
-                      compact
-                    />
-                    <Field
-                      label="配置档 data（原始 JSON）"
-                      htmlFor="profile-raw"
-                      help="设置 schema 未装配时的兜底编辑；保存会整体覆盖 data。"
-                      wide
-                    >
-                      <textarea
-                        id="profile-raw"
-                        className="input mono textarea json-area"
-                        rows={12}
-                        value={rawText}
-                        spellCheck={false}
-                        onChange={(event) => {
-                          setRawText(event.target.value);
-                          try {
-                            JSON.parse(event.target.value || '{}');
-                            setRawError(null);
-                          } catch (err) {
-                            setRawError('JSON 不合法：' + (err instanceof Error ? err.message : String(err)));
-                          }
-                        }}
-                      />
-                    </Field>
-                    {rawError ? <p className="field-error">{rawError}</p> : null}
-                  </div>
-                )}
+    <div className="page profile-page">
+      <header className="profile-heading">
+        <div className="profile-identity">
+          <div className="profile-title-line">
+            <h1 className="page-title">
+              <span>{selected?.name || '配置档'}</span>
+              <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4" stroke="currentColor" strokeWidth="2" fill="none" /></svg>
+              <select aria-label="切换配置档" value={selectedId} disabled={saving || !profiles.length}
+                onChange={event => switchProfile(event.target.value)}>
+                {profiles.map(profile => <option key={profile.id} value={profile.id}>
+                  {profile.name}{profile.isDefault ? ' · 默认' : ''}
+                </option>)}
+              </select>
+            </h1>
+            <details className="profile-actions" onBlur={event => {
+              if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+            }} onKeyDown={event => {
+              if (event.key === 'Escape') {
+                event.currentTarget.open = false;
+                event.currentTarget.querySelector('summary')?.focus();
+              }
+            }}>
+              <summary aria-label="配置档操作" title="配置档操作">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" />
+                </svg>
+              </summary>
+              <div onClick={event => { event.currentTarget.closest('details')!.open = false; }}>
+                {selected && <button type="button" onClick={() => setManage(value => !value)}>{manage ? '收起管理' : '管理此档'}</button>}
+                <button type="button" onClick={() => setCreateOpen(true)}>新建配置档</button>
+                <button type="button" onClick={() => changeMode('defaults')}>全局新建模板</button>
               </div>
-
-              <footer className="panel-foot save-bar">
-                <span className={'save-hint' + (hasChanges ? ' dirty' : '')}>
-                  {hasChanges ? '有未保存的修改' : '所有修改已保存'}
-                  {dirtyCount > 0 ? '（' + dirtyCount + ' 项设置）' : ''}
-                </span>
-                <div className="row-actions">
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    disabled={!hasChanges || saving}
-                    onClick={() => {
-                      setDirty({});
-                      setName(selected.name);
-                      setIsDefault(selected.isDefault);
-                      setRawText(prettyJson(selected.data));
-                    }}
-                  >
-                    放弃修改
-                  </button>
-                  <button type="button" className="btn btn-primary btn-sm" disabled={saving || !hasChanges} onClick={() => void saveProfile()}>
-                    {saving ? '保存中…' : '保存修改'}
-                  </button>
-                </div>
-              </footer>
-            </section>
-          ) : (
-            <section className="panel">
-              <div className="panel-pad">
-                <EmptyState
-                  title="还没有配置档"
-                  description="创建一份配置档来保存人设、模型、回复与工具策略。"
-                  action={<button type="button" className="btn btn-primary btn-sm" onClick={() => setCreateOpen(true)}>新建配置档</button>}
-                />
-              </div>
-            </section>
-          )}
+            </details>
+          </div>
+          <p className="page-meta"><span>{bot?.name || botId}</span>
+            {selected && <> · {scope}{selected.isDefault && ' · 默认回退'}</>}
+          </p>
+          {selected && botId && <a className="profile-scope-link" href={'#' + botHomePath(botId) + '&' + new URLSearchParams({
+            tab: 'bindings', from: 'profiles', profile: selected.id, group: editorTab,
+            ...(editorTab === 'preview' ? { editor: 'preview' } : {}),
+          })}>管理适用范围 <span aria-hidden="true">›</span></a>}
         </div>
+        {schemaReady && selected && <div className="profile-toolbar">
+          <input className="input" type="search" data-search-input aria-label="搜索配置档设置"
+            placeholder="搜索设置，如回复、模型" value={keyword} onChange={event => setKeyword(event.target.value)} />
+          <label><input type="checkbox" checked={changedOnly} onChange={event => setChangedOnly(event.target.checked)} />仅看已改</label>
+        </div>}
+      </header>
+      {selected ? (
+        <section className="editor profile-editor">
+          <div className="profile-basic" hidden={!manage}>
+            <div className="form-grid form-grid-2">
+              <Field label="配置档名称" htmlFor="profile-name" required>
+                <input
+                  id="profile-name"
+                  className="input"
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                />
+              </Field>
+              <Field label="默认配置档" help="未匹配的会话使用默认档。适用范围在机器人详情中管理。">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isDefault}
+                  className={'switch' + (isDefault ? ' on' : '')}
+                  onClick={() => setIsDefault((value) => !value)}
+                >
+                  <span className="switch-thumb" aria-hidden="true" />
+                  <span className="switch-text">{isDefault ? '默认' : '非默认'}</span>
+                </button>
+              </Field>
+            </div>
+
+            <div className="profile-meta">
+              <CopyButton text={selected.id} label="复制 ID" />
+              <button type="button" className="btn btn-sm btn-danger-text" onClick={() => setDeleteTarget(selected)}>删除配置档</button>
+            </div>
+          </div>
+          <div className="profile-workspace">
+
+            {/* 一级组 tab（schema.groups）+ 提示词预览；组内按分节纵向堆叠。 */}
+            <div className="tabs editor-tabs" role="tablist" aria-label="配置档设置分组">
+              {schemaReady && <button type="button" role="tab" aria-selected={commonView}
+                className={'tab' + (commonView ? ' active' : '')} onClick={() => selectChapter('common')}>常用设置</button>}
+              {schemaReady ? profileGroups.map((group) => (
+                <button
+                  key={group.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={!filtering && editorTab === group.id}
+                  className={'tab' + (!filtering && editorTab === group.id ? ' active' : '')}
+                  onClick={() => selectChapter(group.id)}
+                >
+                  {group.label}
+                  {dirtyByGroup[group.id] ? (
+                    <span className="tab-count" title={dirtyByGroup[group.id] + ' 项未保存'}>
+                      {dirtyByGroup[group.id]}
+                    </span>
+                  ) : null}
+                </button>
+              )) : (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editorTab === '__raw__'}
+                  className={'tab' + (editorTab === '__raw__' ? ' active' : '')}
+                  onClick={() => setEditorTab('__raw__')}
+                >
+                  原始 JSON
+                </button>
+              )}
+              <span className="editor-tabs-spacer" />
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!filtering && editorTab === 'preview'}
+                className={'tab preview-tab' + (!filtering && editorTab === 'preview' ? ' active' : '')}
+                onClick={() => selectChapter('preview')}
+              >
+                提示词预览
+              </button>
+            </div>
+
+            <div className="panel profile-content">
+              {schema.loading && !schemaData ? <p>正在读取配置…</p> : commonView ? (
+                <>
+                  <h2>常用设置</h2>
+                  <p className="profile-caption">修改会应用到使用「{selected.name}」的会话。</p>
+                  <ProfileFields {...fields} key={selected.id} commonView values={selected.data} items={common} />
+                </>
+              ) : filtering && !sections.length ? (
+                <p className="page-desc">{changedOnly ? '没有符合条件的已修改设置。' : '没有匹配的设置，请更换关键词。'}</p>
+              ) : !filtering && editorTab === 'preview' ? (
+                <PromptPreview
+                  botId={botId}
+                  profileId={selected.id}
+                  profileName={selected.name}
+                  hasUnsavedChanges={hasChanges}
+                  unsavedCount={dirtyCount}
+                  refreshKey={selected.updatedAt}
+                />
+              ) : activeGroup || filtering ? (
+                <>
+                  {!filtering && activeGroup?.id === 'daily' && <button className="link-btn" type="button" disabled={hasChanges}
+                    onClick={() => navigate('/tasks?profile=' + encodeURIComponent(selected.id))}>查看定时任务与匹配群数</button>}
+                  {filtering && <h2>{changedOnly ? '已修改的设置' : '搜索结果'}</h2>}
+                  {schema.loading ? (
+                    <p className="muted">正在加载设置 schema…</p>
+                  ) : schemaData ? (
+                    sections.map((section) => (
+                      <section className="schema-section" key={section.id} data-section-id={section.id}>
+                        <header className="schema-section-head">
+                          <h3 className="schema-section-title">{section.label}</h3>
+                          {section.desc ? <p className="schema-section-desc">{section.desc}</p> : null}
+                          {section.id === 'compaction' && Boolean(effective('model.preset')) &&
+                            <p className="schema-section-desc">当前指定了预设，压缩策略由该预设决定。</p>}
+                        </header>
+                        <ProfileFields {...fields} key={selected.id} values={selected.data}
+                          items={visibleSchema?.items.filter(item => (item.section || 'other') === section.id) ?? []} />
+                      </section>
+                    ))
+                  ) : (
+                    <p className="muted">正在加载设置 schema…</p>
+                  )}
+                </>
+              ) : (
+                <div className="form-stack">
+                  <ErrorNote
+                    error={schema.error ?? toApiError(new Error('schema 为空'))}
+                    onRetry={schema.reload}
+                    compact
+                  />
+                  <Field
+                    label="配置档 data（原始 JSON）"
+                    htmlFor="profile-raw"
+                    help="设置 schema 未装配时的兜底编辑；保存会整体覆盖 data。"
+                    wide
+                  >
+                    <textarea
+                      id="profile-raw"
+                      className="input mono textarea json-area"
+                      rows={12}
+                      value={rawText}
+                      spellCheck={false}
+                      onChange={(event) => {
+                        setRawText(event.target.value);
+                        try {
+                          JSON.parse(event.target.value || '{}');
+                          setRawError(null);
+                        } catch (err) {
+                          setRawError('JSON 不合法：' + (err instanceof Error ? err.message : String(err)));
+                        }
+                      }}
+                    />
+                  </Field>
+                  {rawError ? <p className="field-error">{rawError}</p> : null}
+                </div>
+              )}
+            </div>
+          </div>
+          {hasChanges && <footer className="panel-foot save-bar">
+            <span className={'save-hint' + (hasChanges ? ' dirty' : '')}>
+              {bot?.name || botId} · {selected.name} · 有未保存的修改
+              {dirtyCount > 0 ? '（' + dirtyCount + ' 项设置）' : ''}
+              {policyError && <span className="field-error" role="alert">{policyError}</span>}
+            </span>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={!hasChanges || saving}
+                onClick={() => {
+                  setDirty({});
+                  setName(selected.name);
+                  setIsDefault(selected.isDefault);
+                  setRawText(prettyJson(selected.data));
+                  setRawError(null);
+                  setChangedOnly(false);
+                }}
+              >
+                放弃修改
+              </button>
+              <button type="button" className="btn btn-primary btn-sm" disabled={saving || !hasChanges || !!policyError} onClick={() => void saveProfile()}>
+                {saving ? '保存中…' : '保存修改'}
+              </button>
+            </div>
+          </footer>}
+        </section>
+      ) : (
+        <section className="panel">
+          <div className="panel-pad">
+            <EmptyState
+              title="还没有配置档"
+              description="创建一份配置档来保存人设、模型、回复与工具策略。"
+              action={<button type="button" className="btn btn-primary btn-sm" onClick={() => setCreateOpen(true)}>新建配置档</button>}
+            />
+          </div>
+        </section>
+      )}
 
       {/* 新建配置档 */}
       <Drawer

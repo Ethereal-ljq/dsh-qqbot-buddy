@@ -91,10 +91,10 @@ async function runCommand({ settings, text, manager, bot, logger, adaptive, mess
 }
 
 // ── 命令目录 ─────────────────────────────────────────────
-test('COMMAND_CATALOG：包含 13 条命令，字段完整，adminOnly 与 DESIGN 一致', () => {
+test('COMMAND_CATALOG：包含 14 条命令，字段完整，adminOnly 与 DESIGN 一致', () => {
   assert.ok(Array.isArray(COMMAND_CATALOG));
   assert.deepEqual(COMMAND_CATALOG.map((item) => item.name),
-    ['help', 'ping', 'status', 'id', 'tools', 'skills', 'daily', 'heal', 'new', 'reset', 'clear', 'resume', 'stop']);
+    ['help', 'ping', 'status', 'model', 'id', 'tools', 'skills', 'daily', 'heal', 'new', 'reset', 'clear', 'resume', 'stop']);
   for (const item of COMMAND_CATALOG) {
     assert.equal(typeof item.name, 'string');
     // usage 允许带参数（如 /daily [YYYY-MM-DD|昨天|前天]），至少要以命令名开头
@@ -290,6 +290,16 @@ test('管理员门控：enabled+名单非空时非管理员被拒，且不执行
   assert.ok(text.includes('/id'), '应引导用 /id 查看 openid');
 });
 
+test('切换会话失败不报成功，未提供恢复栈时不承诺 /resume 可回退', async () => {
+  const settings = makeSettings({ admin: { enabled: true, openids: ['u1'], names: [] } });
+  const manager = makeManager();
+  manager.reset = async () => ({ ok: false });
+  const failed = await runCommand({ settings, text: '/new', manager });
+  assert.match(failed.bot.sent[0].text, /未能开启/);
+  const resumed = await runCommand({ settings, text: '/resume', manager });
+  assert.doesNotMatch(resumed.bot.sent[0].text, /进入可恢复列表/);
+});
+
 test('管理员门控：管理员可执行；公开命令非管理员可用', async () => {
   const settings = makeSettings({ admin: { enabled: true, openids: ['u-admin'], names: [] } });
   let manager = makeManager();
@@ -355,8 +365,24 @@ test('管理员门控：仅显式设置 enabled=false 时放行未列入名单�
   assert.match(result.bot.sent[0].text, /新会话/);
 });
 
-test('默认门控拦截管理员命令时，六个公开命令仍可用', async () => {
-  for (const cmd of ['/help', '/ping', '/status', '/id', '/tools', '/skills']) {
+test('/model 只读当前群的实时选择，不回显其他配置或接受写入', async () => {
+  const manager = makeManager();
+  manager.getSessionRecord = (scope, peerId) => {
+    assert.deepEqual([scope, peerId], ['group', 'g1']);
+    return { agent: { model: { current: () => ({ provider: 'local', model: 'chat', endpoint: 'private' }) } } };
+  };
+  const result = await runCommand({ text: '<@!123> /model', manager });
+  assert.deepEqual(result.bot.sent.map(r => r.text), ['当前会话模型\n供应商：local\n模型 ID：chat']);
+  assert.equal(result.nexted, false);
+  const write = await runCommand({ text: '/model other', manager });
+  assert.match(write.bot.sent[0].text, /不支持切换/);
+  manager.getSessionRecord = () => ({ agent: { model: { current: () => undefined } } });
+  manager.configuredModel = () => ({ provider: 'default', model: 'fallback' });
+  assert.match((await runCommand({ text: '/model', manager })).bot.sent[0].text, /未选择/);
+});
+
+test('默认门控拦截管理员命令时，七个公开命令仍可用', async () => {
+  for (const cmd of ['/help', '/ping', '/status', '/model', '/id', '/tools', '/skills']) {
     const result = await runCommand({ text: cmd });
     assert.equal(result.ctx.stopped, 'command:' + cmd.slice(1));
     assert.ok(result.bot.sent[0].text);

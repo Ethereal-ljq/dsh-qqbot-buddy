@@ -100,3 +100,14 @@ test('preset key：同模块不同逐工具 config 必须隔离（防止跨配�
   assert.deepEqual(webRowA.config, { search: true, fetch: true });
   assert.deepEqual(webRowB.config, { search: true, fetch: false });
 });
+
+test('上下文策略区分预设缓存，默认策略保留原 ID 与插件声明', () => {
+  for (const base of [SETTINGS, { tools: { capabilities: { web: false, skills: false } } }]) {
+    const make = (thresholdPercent, retainPercent) => presetDefinitionFor({ ...base, compaction: { thresholdPercent, retainPercent } });
+    assert.deepEqual(make(80, 16), presetDefinitionFor(base));
+    assert.notEqual(make(70, 16).id, make(80, 16).id);
+    assert.notEqual(make(70, 15).id, make(70, 16).id);
+    assert.deepEqual(make(70, 15).plugins[0].config[0].config, { thresholdRatio: 0.7, retainRatio: 0.15 });
+    assert.equal(make(80, 16).plugins[0].config[0].config, undefined);
+  }
+});

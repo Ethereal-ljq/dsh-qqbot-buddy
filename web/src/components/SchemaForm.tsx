@@ -11,6 +11,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, toApiError } from '../api/client';
 import type { SchemaItem, SchemaPayload } from '../api/types';
 import { getPath } from '../lib/objects';
+import { modelFieldProps } from '../lib/modelFields';
 import { prettyJson } from '../lib/format';
 import { Field } from './Field';
 
@@ -26,6 +27,7 @@ export type SchemaOptionsSource = 'llmProviders' | 'llmModels' | 'ttsProviders' 
 interface DynamicOption {
   value: string;
   label: string;
+  provider?: string;
 }
 
 const dynamicOptionCache = new Map<SchemaOptionsSource, Promise<DynamicOption[]>>();
@@ -52,13 +54,15 @@ async function fetchDynamicOptions(source: SchemaOptionsSource): Promise<Dynamic
       label: provider.name === provider.id ? provider.id : provider.name + ' · ' + provider.id,
     }));
   }
-  // 同一 model id 可能出现在多个 provider 下：按 id 去重，避免 <option> key 冲突。
+  // 缓存保留供应商维度，渲染时再按当前表单草稿筛选。
   const seen = new Set<string>();
   const options: DynamicOption[] = [];
   for (const model of catalog.models) {
-    if (model.id === '' || seen.has(model.id)) continue;
-    seen.add(model.id);
+    const key = JSON.stringify([model.provider, model.id]);
+    if (model.id === '' || seen.has(key)) continue;
+    seen.add(key);
     options.push({
+      provider: model.provider,
       value: model.id,
       label: model.provider + ' / ' + (model.name === model.id ? model.id : model.name),
     });
@@ -85,7 +89,8 @@ export function invalidateSchemaOptions(source?: SchemaOptionsSource): void {
 }
 
 /** optionsFrom 下拉：异步候选 + 失败时把当前值保留成一个选项。 */
-function DynamicSelect({ id, item, value, onChange, disabled, revision }: {
+function DynamicSelect({ id, item, value, onChange, disabled, revision, provider }: {
+  provider?: string;
   id: string;
   item: SchemaItem;
   value: unknown;
@@ -121,14 +126,15 @@ function DynamicSelect({ id, item, value, onChange, disabled, revision }: {
 
   const current = String(value ?? '');
   const merged = useMemo(() => {
-    const next = [...options];
+    const next = options.filter(option => option.provider === provider);
     if (current !== '' && !next.some((option) => option.value === current)) {
       next.unshift({ value: current, label: current + '（当前值）' });
     }
     return next;
-  }, [options, current]);
+  }, [options, current, provider]);
 
   if (!source) return null;
+  const needsProvider = source === 'llmModels' && !provider;
 
   return (
     <div className="dynamic-select">
@@ -136,10 +142,10 @@ function DynamicSelect({ id, item, value, onChange, disabled, revision }: {
         id={id}
         className="input"
         value={current}
-        disabled={disabled}
+        disabled={disabled || (needsProvider && !current)}
         onChange={(event) => onChange(event.target.value)}
       >
-        <option value="">跟随默认 / 留空</option>
+        <option value="">{needsProvider ? '请先选择供应商' : source === 'llmModels' && !current ? '请选择模型' : '跟随默认 / 留空'}</option>
         {merged.map((option) => (
           <option key={option.value} value={option.value}>{option.label}</option>
         ))}
@@ -151,7 +157,7 @@ function DynamicSelect({ id, item, value, onChange, disabled, revision }: {
           <button type="button" className="link-btn" onClick={() => setAttempt((count) => count + 1)}>重试</button>
         </p>
       ) : null}
-      {!loading && !error && merged.length === 0 ? <p className="field-help">暂无候选，可留空跟随默认。</p> : null}
+      {!needsProvider && !loading && !error && merged.length === 0 ? <p className="field-help">暂无候选，可留空跟随默认。</p> : null}
     </div>
   );
 }
@@ -161,7 +167,7 @@ function optionsOf(item: SchemaItem): Array<{ value: string; label: string }> {
   return raw.map((entry) => (typeof entry === 'string' ? { value: entry, label: entry } : entry));
 }
 
-function resolveWidget(item: SchemaItem): Widget {
+export function resolveWidget(item: SchemaItem): Widget {
   const explicit = (item.widget || '').toLowerCase();
   if (['switch', 'radio', 'select', 'number', 'text', 'password', 'textarea', 'tags', 'json'].includes(explicit)) {
     return explicit as Widget;
@@ -288,7 +294,8 @@ function JsonInput({ id, value, onChange, disabled }: {
   );
 }
 
-function WidgetInput({ item, widget, id, value, onChange, disabled, optionsRevision }: {
+export function WidgetInput({ item, widget, id, value, onChange, disabled, optionsRevision, provider }: {
+  provider?: string;
   item: SchemaItem;
   widget: Widget;
   id: string;
@@ -306,6 +313,7 @@ function WidgetInput({ item, widget, id, value, onChange, disabled, optionsRevis
         value={value}
         disabled={disabled}
         revision={optionsRevision}
+        provider={provider}
         onChange={onChange}
       />
     );
@@ -533,7 +541,7 @@ export function SchemaForm({
           value={value}
           disabled={disabled}
           optionsRevision={optionsRevision}
-          onChange={(next) => onChange(item.key, next)}
+          {...modelFieldProps(item.key, values, dirty, onChange)}
         />
       </Field>
     );
