@@ -31,6 +31,7 @@ export function MembersPage() {
   const { botId, bots, bot, notify } = useApp();
   const members = useApi((signal) => (botId ? api.listMembers(botId, {}, signal) : Promise.resolve([])), [botId]);
   const relationPrompt = useApi((signal) => (botId ? api.memberRelationPrompt(botId, signal) : Promise.resolve(null)), [botId]);
+  const relationRoute = relationPrompt.data?.effectiveRoute ?? relationPrompt.data?.chatRoute;
   const [relationPromptOpen, setRelationPromptOpen] = useState(false);
   const [filter, setFilter] = useState('');
   const [target, setTarget] = useState(() => recordTarget(botId));
@@ -190,7 +191,7 @@ export function MembersPage() {
             {relationPrompt.data ? (
               <>
                 每日关系增量评估：<Badge tone={relationPrompt.data.enabled ? 'ok' : 'idle'}>{relationPrompt.data.enabled ? '已启用' : '未启用'}</Badge>
-                {relationPrompt.data.chatRoute ? <>（模型 <code className="inline-code mono">{relationPrompt.data.chatRoute.provider + '/' + relationPrompt.data.chatRoute.model}</code>）</> : null}。
+                {relationRoute ? <>（模型 <code className="inline-code mono">{relationRoute.provider + '/' + relationRoute.model}</code>）</> : null}。
               </>
             ) : '删除只从库中移除，不影响 QQ 侧数据。'}
           </span>
@@ -320,9 +321,9 @@ export function MembersPage() {
                 <div className="kv-row">
                   <dt>使用模型</dt>
                   <dd className="mono">
-                    {relationPrompt.data.chatRoute
-                      ? relationPrompt.data.chatRoute.provider + '/' + relationPrompt.data.chatRoute.model + '（复用对话模型）'
-                      : '未配置（请在「模型 → LLM」设置 provider 与 model）'}
+                    {relationRoute
+                      ? relationRoute.provider + '/' + relationRoute.model
+                      : '宿主默认模型'}
                   </dd>
                 </div>
                 <div className="kv-row">

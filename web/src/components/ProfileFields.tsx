@@ -3,9 +3,9 @@ import type { ReactNode } from 'react';
 import { api } from '../api/client';
 import type { SchemaItem } from '../api/types';
 import { getPath } from '../lib/objects';
-import { modelFieldProps, modelPair } from '../lib/modelFields';
+import { modelFieldProps, modelPair, resetEffort } from '../lib/modelFields';
 import { useApi } from '../state/useApi';
-import { resolveWidget, WidgetInput } from './SchemaForm';
+import { resolveWidget, useModelCatalog, WidgetInput } from './SchemaForm';
 
 const common = [
   ['reply.enabled', '启用回复', '关闭后停止自动回复'],
@@ -23,7 +23,7 @@ export function commonSettings(items: SchemaItem[]) {
   });
 }
 
-function Choice({ id, selected, options, onSelect, fallback, disabled }: {
+export function Choice({ id, selected, options, onSelect, fallback, disabled }: {
   id: string;
   selected: string;
   options: { value: string; label: string }[];
@@ -58,7 +58,7 @@ interface Props {
 export function ProfileFields({ items, values, dirty, botId, commonView, disabled, onChange, onUndo }: Props) {
   const needsPersonas = items.some(item => item.key === 'persona.activeCardId');
   const personas = useApi(signal => needsPersonas ? api.listPersonas(botId, signal) : Promise.resolve([]), [botId, needsPersonas]);
-  const models = useApi(signal => commonView ? api.llmCatalog(signal) : Promise.resolve(null), [commonView]);
+  const models = useModelCatalog(items);
   const current = (key: string, fallback?: unknown) => Object.hasOwn(dirty, key) ? dirty[key] : getPath(values, key, fallback);
 
   return <div className="profile-rows">{items.map(item => {
@@ -90,6 +90,7 @@ export function ProfileFields({ items, values, dirty, botId, commonView, disable
           options={[{ value: '["",""]', label: '跟随会话' }, ...routes]}
           onSelect={next => {
             const [nextProvider, nextModel] = JSON.parse(next);
+            resetEffort('model.provider', values, dirty, onChange);
             onChange('model.provider', nextProvider);
             onChange('model.model', nextModel);
           }} />
@@ -105,7 +106,7 @@ export function ProfileFields({ items, values, dirty, botId, commonView, disable
         onSelect={next => onChange(item.key, next)} />;
     } else {
       control = <WidgetInput id={id} item={item} widget={widget} value={value} disabled={disabled}
-        {...modelFieldProps(item.key, values, dirty, onChange)} />;
+        catalog={models} {...modelFieldProps(item.key, values, dirty, onChange, models.data)} />;
     }
     return (
       <div key={item.key} className={'profile-row field' + (wide ? ' long-input' : '') + (widget === 'switch' ? ' boolean' : '')}>

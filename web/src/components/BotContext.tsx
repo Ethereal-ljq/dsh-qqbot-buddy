@@ -126,7 +126,8 @@ const routes: Record<string, string> = {
 };
 const sourceNames: Record<string, string> = {
   ...routes, pending: '回合未结束', 'daily-report': '群日报', relation: '关系增量',
-  'memory-collect': '记忆提炼', vision: '视觉识别',
+  'memory-collect': '记忆提炼', vision: '视觉识别', imagegen: '原生生图', 'image-edit': '原生改图',
+  'image-revision': '绘图需求修改',
 };
 function UsagePanel({ groups, side = false, since, limit }: {
   groups?: UsageGroup[]; side?: boolean; since?: number | null; limit?: number;

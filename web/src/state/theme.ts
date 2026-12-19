@@ -1,7 +1,7 @@
 /**
  * state/theme —— 界面主题：自动 / 浅色 / 深色。
  *
- * 首屏防闪烁：index.html 的内联脚本在 JS 包加载前就按 localStorage + 系统偏好
+ * 首屏防闪烁：theme-init.js 在 JS 包加载前就按 localStorage + 系统偏好
  * 写入 <html data-theme="light|dark">；这里只负责后续切换、持久化与系统偏好跟随。
  * 颜色本身仍由 styles.css 的两套 CSS 变量驱动（:root / :root[data-theme="dark"]），
  * 组件不感知具体色值。
@@ -10,9 +10,11 @@ import { useSyncExternalStore } from 'react';
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
+export type Density = 'standard' | 'compact';
 
-/** 与 index.html 内联脚本共用的 localStorage 键。 */
+/** 与 theme-init.js 共用的 localStorage 键。 */
 const STORAGE_KEY = 'qqbot.console.theme';
+const DENSITY_KEY = 'qqbot.console.density';
 const MODES: ThemeMode[] = ['auto', 'light', 'dark'];
 
 function systemPrefersDark(): boolean {
@@ -45,6 +47,10 @@ function applyTheme(next: ResolvedTheme, mode: ThemeMode): void {
 
 let mode: ThemeMode = readMode();
 let resolved: ResolvedTheme = resolveTheme(mode);
+let density: Density = 'standard';
+try {
+  if (window.localStorage.getItem(DENSITY_KEY) === 'compact') density = 'compact';
+} catch { /* 无本地存储时仍可在本次访问切换 */ }
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -54,6 +60,7 @@ function emit(): void {
 /** 初始化（main.tsx 在 render 前调用）：应用当前模式，auto 时跟随系统变化。幂等。 */
 export function initTheme(): void {
   applyTheme(resolved, mode);
+  if (typeof document !== 'undefined') document.documentElement.dataset.density = density;
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
   let media: MediaQueryList;
   try { media = window.matchMedia('(prefers-color-scheme: dark)'); } catch { return; }
@@ -95,4 +102,15 @@ function subscribe(listener: () => void): () => void {
 /** 组件订阅：只暴露模式（颜色由 CSS 变量负责，无需订阅系统深色值）。 */
 export function useThemeMode(): ThemeMode {
   return useSyncExternalStore(subscribe, getThemeMode, (): ThemeMode => 'auto');
+}
+
+export function setDensity(next: Density): void {
+  density = next;
+  document.documentElement.dataset.density = next;
+  try { window.localStorage.setItem(DENSITY_KEY, next); } catch { /* 只在本次访问生效 */ }
+  emit();
+}
+
+export function useDensity(): Density {
+  return useSyncExternalStore(subscribe, () => density, (): Density => 'standard');
 }

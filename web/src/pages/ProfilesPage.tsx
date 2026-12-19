@@ -191,6 +191,7 @@ export function ProfilesPage() {
     'reply.cooldownMs': [mode === 'adaptive', '自适应回复'],
     'reply.maxWaitMs': [mode === 'adaptive', '自适应回复'],
     'reply.maxBubbles': [Boolean(effective('reply.splitBubbles')), '分条发送'],
+    'workspace.allowedPaths': [effective('workspace.scope') === 'paths', '会话工作区 + 指定目录'],
   };
   const visibleSchema = schemaData ? {
     ...schemaData,
@@ -625,18 +626,64 @@ export function ProfilesPage() {
                   {schema.loading ? (
                     <p className="muted">正在加载设置 schema…</p>
                   ) : schemaData ? (
-                    sections.map((section) => (
-                      <section className="schema-section" key={section.id} data-section-id={section.id}>
-                        <header className="schema-section-head">
-                          <h3 className="schema-section-title">{section.label}</h3>
-                          {section.desc ? <p className="schema-section-desc">{section.desc}</p> : null}
-                          {section.id === 'compaction' && Boolean(effective('model.preset')) &&
-                            <p className="schema-section-desc">当前指定了预设，压缩策略由该预设决定。</p>}
-                        </header>
-                        <ProfileFields {...fields} key={selected.id} values={selected.data}
-                          items={visibleSchema?.items.filter(item => (item.section || 'other') === section.id) ?? []} />
-                      </section>
-                    ))
+                    sections.map((section) => {
+                      const sectionItems = visibleSchema?.items.filter(item => (item.section || 'other') === section.id) ?? [];
+                      if (section.id === 'tools' && !filtering) {
+                        const tMode = String(effective('tools.mode') ?? 'allow') === 'deny' ? 'deny' : 'allow';
+                        const tAllow = Array.isArray(effective('tools.allow')) ? (effective('tools.allow') as string[]) : [];
+                        const tDeny = Array.isArray(effective('tools.deny')) ? (effective('tools.deny') as string[]) : [];
+                        const sMode = String(effective('tools.skillsMode') ?? 'all') === 'allow' ? 'allow' : 'all';
+                        const sAllow = Array.isArray(effective('tools.skills')) ? (effective('tools.skills') as string[]) : [];
+                        const toolSummary = tMode === 'deny'
+                          ? '黑名单模式 · 已屏蔽 ' + tDeny.length + ' 项'
+                          : (tAllow.length > 0 ? '白名单模式 · 已放行 ' + tAllow.length + ' 项' : '白名单模式 · 按能力开关自动放行');
+                        const skillSummary = sMode === 'allow'
+                          ? '技能白名单 · 已放行 ' + sAllow.length + ' 项'
+                          : '技能策略 · 全部可见';
+                        return (
+                          <section className="schema-section" key={section.id} data-section-id={section.id}>
+                            <header className="schema-section-head">
+                              <h3 className="schema-section-title">{section.label}</h3>
+                              <p className="schema-section-desc">工具黑白名单、三档冷热调度与能力总开关统一在「工具与技能」页按分组可视化管理。</p>
+                            </header>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '14px 16px', borderRadius: '10px', border: '1px solid var(--line)', background: 'var(--surface-2, rgba(128,128,128,0.05))' }}>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                <span style={{ fontWeight: 500 }}>{toolSummary}</span>
+                                <span className="muted" style={{ fontSize: 'var(--text-support)' }}>{skillSummary}</span>
+                              </div>
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                disabled={hasChanges}
+                                title={hasChanges ? '请先保存或丢弃当前修改' : '前往工具与技能页可视化编辑'}
+                                onClick={() => navigate('/tools?profile=' + encodeURIComponent(selected.id))}
+                              >
+                                前往「工具与技能」管理 →
+                              </button>
+                            </div>
+                            <details style={{ marginTop: '12px' }}>
+                              <summary style={{ cursor: 'pointer', color: 'var(--ink-2)', fontSize: 'var(--text-support)' }}>
+                                高级：查看或编辑原始工具/技能名单字段
+                              </summary>
+                              <div style={{ marginTop: '10px' }}>
+                                <ProfileFields {...fields} key={selected.id} values={selected.data} items={sectionItems} />
+                              </div>
+                            </details>
+                          </section>
+                        );
+                      }
+                      return (
+                        <section className="schema-section" key={section.id} data-section-id={section.id}>
+                          <header className="schema-section-head">
+                            <h3 className="schema-section-title">{section.label}</h3>
+                            {section.desc ? <p className="schema-section-desc">{section.desc}</p> : null}
+                            {section.id === 'compaction' && Boolean(effective('model.preset')) &&
+                              <p className="schema-section-desc">当前指定了预设，压缩策略由该预设决定。</p>}
+                          </header>
+                          <ProfileFields {...fields} key={selected.id} values={selected.data} items={sectionItems} />
+                        </section>
+                      );
+                    })
                   ) : (
                     <p className="muted">正在加载设置 schema…</p>
                   )}

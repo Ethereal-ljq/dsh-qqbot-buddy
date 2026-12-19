@@ -780,11 +780,18 @@ export function normModelSlots(raw: unknown): ModelSlotsPayload {
 /** GET /api/models/llm：宿主目录尽力而为，缺字段按空处理。 */
 export function normLlmCatalog(raw: unknown): LlmCatalog {
   const r = rec(raw);
+  const choices = (source: unknown) => list(source).map(item => {
+    const row = rec(item);
+    const id = str(val(row, 'id'));
+    return { id, name: str(val(row, 'name')) || id };
+  }).filter(item => item.id);
+  const selection = rec(val(r, 'default'));
+  const provider = str(val(selection, 'provider'));
+  const modelId = str(val(selection, 'model'));
   const catalog: LlmCatalog = {
-    providers: list(val(r, 'providers')).map((item) => {
-      const provider = rec(item);
-      return { id: str(val(provider, 'id')), name: str(val(provider, 'name'), str(val(provider, 'id'))) };
-    }),
+    default: provider && modelId ? { provider, model: modelId, reasoningEffort: str(val(selection, 'reasoningEffort')) } : undefined,
+    presets: choices(val(r, 'presets')),
+    providers: choices(val(r, 'providers')),
     models: list(val(r, 'models')).map((item) => {
       const model = rec(item);
       const parsed: LlmModel = {
@@ -792,6 +799,11 @@ export function normLlmCatalog(raw: unknown): LlmCatalog {
         id: str(val(model, 'id')),
         name: str(val(model, 'name'), str(val(model, 'id'))),
       };
+      if (model.reasoning === null) parsed.reasoning = null;
+      else if (model.reasoning) {
+        const reasoning = rec(model.reasoning);
+        parsed.reasoning = { efforts: choices(reasoning.efforts), defaultEffort: str(reasoning.defaultEffort) };
+      }
       const description = str(val(model, 'description'));
       if (description !== '') parsed.description = description;
       const modalities = val(model, 'inputModalities', 'input_modalities');

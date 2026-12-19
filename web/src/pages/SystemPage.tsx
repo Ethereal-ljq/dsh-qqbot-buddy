@@ -27,6 +27,8 @@ import { PageHeader } from '../components/PageHeader';
 import { SchemaForm } from '../components/SchemaForm';
 import { Badge } from '../components/Status';
 import { Tabs } from '../components/Tabs';
+import { ThemeSwitch } from '../components/ThemeSwitch';
+import { setDensity, setThemeMode, useDensity, useThemeMode } from '../state/theme';
 import { fmtBytes, fmtDuration, fmtNumber, fmtTimeSmart } from '../lib/format';
 import { pathsToPatch } from '../lib/objects';
 import { currentQuery, navigate } from '../router';
@@ -34,7 +36,7 @@ import { useDraftGuard } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 
-type SystemTab = 'runtime' | 'conversation' | 'security' | 'data';
+type SystemTab = 'runtime' | 'appearance' | 'conversation' | 'security' | 'data';
 
 const helpText: Record<string, string> = {
   'web.grouping': '调整 DSH Web 侧栏的分组，不改变文件目录。已有会话需要单独同步。',
@@ -54,6 +56,7 @@ function accessLabel(mode?: string, count = 0) {
 
 const TABS: Array<{ id: SystemTab; label: string }> = [
   { id: 'runtime', label: '常规与工作区' },
+  { id: 'appearance', label: '外观' },
   { id: 'conversation', label: '对话与限流' },
   { id: 'security', label: '安全与访问' },
   { id: 'data', label: '存储与维护' },
@@ -64,7 +67,7 @@ const RUNTIME_EXCLUDED_KEYS = new Set(['workspaceRoot', 'debug', 'log.level']);
 
 function initialSystemTab(): SystemTab {
   const value = currentQuery().get('tab');
-  if (value === 'runtime' || value === 'conversation' || value === 'security' || value === 'data') return value;
+  if (value === 'runtime' || value === 'appearance' || value === 'conversation' || value === 'security' || value === 'data') return value;
   if (value === 'access' || value === 'console') return 'security';
   return 'runtime';
 }
@@ -125,6 +128,34 @@ function Kv({ label, children, mono = false }: { label: string; children: ReactN
       <dt>{label}</dt>
       <dd className={mono ? 'mono' : undefined}>{children}</dd>
     </div>
+  );
+}
+
+function Appearance() {
+  const density = useDensity();
+  const mode = useThemeMode();
+  return (
+    <Panel title="外观"
+      tools={<button type="button" className="btn btn-ghost" disabled={density === 'standard' && mode === 'auto'}
+        onClick={() => { setThemeMode('auto'); setDensity('standard'); }}>恢复默认</button>}>
+      <div className="appearance-row">
+        <div><strong>界面主题</strong><p>跟随系统时，页面会自动切换深浅色。</p></div>
+        <ThemeSwitch showLabels />
+      </div>
+      <div className="appearance-row">
+        <div><strong>布局密度</strong><p>紧凑模式缩小控件和间距，保留原有字号。手机上保留按钮大小。</p></div>
+        <div className="theme-switch" role="group" aria-label="布局密度">
+          {(['standard', 'compact'] as const).map(value => (
+            <button key={value} type="button" aria-pressed={density === value} onClick={() => setDensity(value)}>
+              <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+                <path d={value === 'standard' ? 'M2 3h14 M2 9h14 M2 15h14' : 'M2 3h14 M2 7h14 M2 11h14 M2 15h14'} />
+              </svg>
+              {value === 'standard' ? '标准 100%' : '紧凑 90%'}
+            </button>
+          ))}
+        </div>
+      </div>
+    </Panel>
   );
 }
 
@@ -598,6 +629,13 @@ export function SystemPage() {
     item.section && sectionTabs[item.section] && !['debug', 'log.level'].includes(item.key));
   const results = keyword ? searchable.filter(item =>
     [item.label, item.key, item.help, helpText[item.key]].some(text => text?.toLowerCase().includes(keyword))) : [];
+  const matchAppearance = keyword && '外观 界面主题 浅色 深色 跟随系统 布局密度 标准 100% 紧凑 90% 间距'.includes(keyword);
+  const matchCount = results.length + (matchAppearance ? 1 : 0);
+  function showAppearance() {
+    setQuery('');
+    setTab('appearance');
+    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('.appearance-row button[aria-pressed="true"]')?.focus());
+  }
   const tabs = TABS.map(entry => ({
     ...entry, count: searchable.filter(item => sectionTabs[item.section!] === entry.id && item.key in dirty).length || undefined,
   }));
@@ -616,19 +654,23 @@ export function SystemPage() {
     <div className="page preferences system-settings">
       <PageHeader
         title="系统设置"
-        description="更改会影响所有机器人。每项设置会标明何时生效。"
+        description={tab === 'appearance' ? '外观更改立即生效，只保存在当前浏览器。' : '外观仅影响当前浏览器，其他设置适用于所有机器人。'}
         actions={<>
           <input className="input settings-search" data-search-input type="search" placeholder="查找设置，如白名单、备份" aria-label="查找系统设置"
             value={query} onChange={event => setQuery(event.target.value)}
             onKeyDown={event => {
               if (event.key === 'Escape') setQuery('');
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing && results.length) reveal(results[0]);
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                if (matchAppearance) showAppearance();
+                else if (results.length) reveal(results[0]);
+              }
             }} />
           <button type="button" className="btn btn-ghost" onClick={reloadAll} disabled={settings.loading || info.loading}>刷新</button>
         </>}
       />
       {keyword && <section className="panel settings-matches">
-        <p role="status">{results.length ? '找到 ' + results.length + ' 项设置' : '没有匹配项，请换一个关键词。'}</p>
+        <p role="status">{matchCount ? '找到 ' + matchCount + ' 项设置' : '没有匹配项，请换一个关键词。'}</p>
+        {matchAppearance && <button type="button" onClick={showAppearance}><span>界面主题与布局密度</span><span>外观 ›</span></button>}
         {results.map(item => <button type="button" key={item.key} onClick={() => reveal(item)}>
           <span>{item.label || item.key}</span><span>{TABS.find(t => t.id === sectionTabs[item.section!])?.label} ›</span>
         </button>)}
@@ -650,6 +692,7 @@ export function SystemPage() {
             </div>
           ) : null}
 
+          {tab === 'appearance' && <Appearance />}
           {tab === 'runtime' ? (
             <div className="sys-stack">
               <Panel

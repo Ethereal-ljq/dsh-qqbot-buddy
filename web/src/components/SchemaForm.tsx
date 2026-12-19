@@ -9,7 +9,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { api, toApiError } from '../api/client';
-import type { SchemaItem, SchemaPayload } from '../api/types';
+import { useApi, type AsyncState } from '../state/useApi';
+import type { LlmCatalog, SchemaItem, SchemaPayload } from '../api/types';
 import { getPath } from '../lib/objects';
 import { modelFieldProps } from '../lib/modelFields';
 import { prettyJson } from '../lib/format';
@@ -17,57 +18,29 @@ import { Field } from './Field';
 
 type Widget = 'switch' | 'radio' | 'select' | 'number' | 'text' | 'password' | 'textarea' | 'tags' | 'json';
 
-// ── optionsFrom 动态候选 ─────────────────────────────────────
-// 设置项只声明候选来源（llmProviders/llmModels/ttsProviders），具体 list 由这些
-// console API 提供。结果按来源缓存，避免同一页多个字段重复请求；写操作后由页面
-// 调 invalidateSchemaOptions() 失效。
-
-export type SchemaOptionsSource = 'llmProviders' | 'llmModels' | 'ttsProviders' | 'asrProviders';
-
-interface DynamicOption {
-  value: string;
-  label: string;
-  provider?: string;
+// 同一次渲染中模型、预设和推理强度共用一份目录。重新进入页面时重新读取宿主。
+let inFlight: Promise<LlmCatalog> | undefined;
+export function useModelCatalog(items: SchemaItem[]) {
+  const needed = items.some(item => item.optionsFrom?.startsWith('llm') || item.key === 'model.preset' || /reasoningEffort$/i.test(item.key));
+  return useApi(async () => {
+    if (!needed) return null;
+    inFlight ??= api.llmCatalog().finally(() => { inFlight = undefined; });
+    return inFlight;
+  }, [needed]);
 }
 
+export type SchemaOptionsSource = 'ttsProviders' | 'asrProviders';
+interface DynamicOption { value: string; label: string }
 const dynamicOptionCache = new Map<SchemaOptionsSource, Promise<DynamicOption[]>>();
-
 function isOptionsSource(value?: string): value is SchemaOptionsSource {
-  return value === 'llmProviders' || value === 'llmModels' || value === 'ttsProviders' || value === 'asrProviders';
+  return value === 'ttsProviders' || value === 'asrProviders';
 }
-
 async function fetchDynamicOptions(source: SchemaOptionsSource): Promise<DynamicOption[]> {
-  if (source === 'ttsProviders' || source === 'asrProviders') {
-    const payload = await api.ttsProviders();
-    const wantAsr = source === 'asrProviders';
-    return payload.providers
-      .filter((provider) => (wantAsr ? provider.capability === 'asr' : provider.capability !== 'asr'))
-      .map((provider) => ({
-        value: provider.id,
-        label: provider.name + ' · ' + (provider.kindShort || provider.kind) + (provider.enabled ? '' : '（已停用）'),
-      }));
-  }
-  const catalog = await api.llmCatalog();
-  if (source === 'llmProviders') {
-    return catalog.providers.map((provider) => ({
-      value: provider.id,
-      label: provider.name === provider.id ? provider.id : provider.name + ' · ' + provider.id,
-    }));
-  }
-  // 缓存保留供应商维度，渲染时再按当前表单草稿筛选。
-  const seen = new Set<string>();
-  const options: DynamicOption[] = [];
-  for (const model of catalog.models) {
-    const key = JSON.stringify([model.provider, model.id]);
-    if (model.id === '' || seen.has(key)) continue;
-    seen.add(key);
-    options.push({
-      provider: model.provider,
-      value: model.id,
-      label: model.provider + ' / ' + (model.name === model.id ? model.id : model.name),
-    });
-  }
-  return options;
+  const payload = await api.ttsProviders();
+  const wantAsr = source === 'asrProviders';
+  return payload.providers
+    .filter(provider => wantAsr ? provider.capability === 'asr' : provider.capability !== 'asr')
+    .map(provider => ({ value: provider.id, label: provider.name + ' · ' + provider.id }));
 }
 
 function loadDynamicOptions(source: SchemaOptionsSource): Promise<DynamicOption[]> {
@@ -89,8 +62,7 @@ export function invalidateSchemaOptions(source?: SchemaOptionsSource): void {
 }
 
 /** optionsFrom 下拉：异步候选 + 失败时把当前值保留成一个选项。 */
-function DynamicSelect({ id, item, value, onChange, disabled, revision, provider }: {
-  provider?: string;
+function DynamicSelect({ id, item, value, onChange, disabled, revision }: {
   id: string;
   item: SchemaItem;
   value: unknown;
@@ -126,15 +98,14 @@ function DynamicSelect({ id, item, value, onChange, disabled, revision, provider
 
   const current = String(value ?? '');
   const merged = useMemo(() => {
-    const next = options.filter(option => option.provider === provider);
+    const next = [...options];
     if (current !== '' && !next.some((option) => option.value === current)) {
       next.unshift({ value: current, label: current + '（当前值）' });
     }
     return next;
-  }, [options, current, provider]);
+  }, [options, current]);
 
   if (!source) return null;
-  const needsProvider = source === 'llmModels' && !provider;
 
   return (
     <div className="dynamic-select">
@@ -142,10 +113,10 @@ function DynamicSelect({ id, item, value, onChange, disabled, revision, provider
         id={id}
         className="input"
         value={current}
-        disabled={disabled || (needsProvider && !current)}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
       >
-        <option value="">{needsProvider ? '请先选择供应商' : source === 'llmModels' && !current ? '请选择模型' : '跟随默认 / 留空'}</option>
+        <option value="">跟随默认 / 留空</option>
         {merged.map((option) => (
           <option key={option.value} value={option.value}>{option.label}</option>
         ))}
@@ -157,7 +128,7 @@ function DynamicSelect({ id, item, value, onChange, disabled, revision, provider
           <button type="button" className="link-btn" onClick={() => setAttempt((count) => count + 1)}>重试</button>
         </p>
       ) : null}
-      {!needsProvider && !loading && !error && merged.length === 0 ? <p className="field-help">暂无候选，可留空跟随默认。</p> : null}
+      {!loading && !error && merged.length === 0 ? <p className="field-help">暂无候选，可留空跟随默认。</p> : null}
     </div>
   );
 }
@@ -294,7 +265,9 @@ function JsonInput({ id, value, onChange, disabled }: {
   );
 }
 
-export function WidgetInput({ item, widget, id, value, onChange, disabled, optionsRevision, provider }: {
+export function WidgetInput({ item, widget, id, value, onChange, disabled, optionsRevision, provider, choices, catalog }: {
+  choices?: DynamicOption[];
+  catalog?: AsyncState<LlmCatalog | null>;
   provider?: string;
   item: SchemaItem;
   widget: Widget;
@@ -304,6 +277,30 @@ export function WidgetInput({ item, widget, id, value, onChange, disabled, optio
   disabled?: boolean;
   optionsRevision?: number;
 }) {
+  if (choices || item.optionsFrom === 'llmModels' || item.optionsFrom === 'llmProviders') {
+    const current = String(value ?? '');
+    const models = item.optionsFrom === 'llmModels';
+    const options = new Map<string, string>();
+    if (choices) {
+      for (const option of choices) options.set(option.value, option.label);
+    } else if (models) {
+      options.set('', !provider ? '请先选择供应商' : current ? '跟随默认 / 留空' : '请选择模型');
+      for (const row of catalog?.data?.models ?? []) {
+        if (row.provider === provider && row.id) options.set(row.id, row.provider + ' / ' + row.name);
+      }
+    } else {
+      options.set('', '跟随默认 / 留空');
+      for (const row of catalog?.data?.providers ?? []) options.set(row.id, row.name === row.id ? row.id : row.name + ' · ' + row.id);
+    }
+    if (current && !options.has(current)) options.set(current, current + '（当前值）');
+    return <div className="dynamic-select">
+      <select id={id} className="input" value={current} disabled={disabled || catalog?.loading || options.size === 1}
+        onChange={event => onChange(event.target.value)}>
+        {Array.from(options, ([key, name]) => <option key={key} value={key}>{name}</option>)}
+      </select>
+      {catalog?.error && <button className="link-btn" type="button" onClick={catalog.reload}>重新读取模型目录</button>}
+    </div>;
+  }
   // 声明了 optionsFrom 的设置项（provider/model/TTS 供应商）走异步候选下拉。
   if (isOptionsSource(item.optionsFrom)) {
     return (
@@ -313,7 +310,6 @@ export function WidgetInput({ item, widget, id, value, onChange, disabled, optio
         value={value}
         disabled={disabled}
         revision={optionsRevision}
-        provider={provider}
         onChange={onChange}
       />
     );
@@ -443,8 +439,9 @@ export function WidgetInput({ item, widget, id, value, onChange, disabled, optio
 }
 
 export function SchemaForm({
-  payload, values, dirty, onChange, scopes, showScope = true, showProfileSource = false, disabled = false, sectionId, optionsRevision, onRestore,
+  payload, values, dirty, onChange, scopes, showScope = true, showProfileSource = false, disabled = false, sectionId, optionsRevision, onRestore, modelCatalog,
 }: {
+  modelCatalog?: AsyncState<LlmCatalog | null>;
   payload: SchemaPayload;
   values: Record<string, unknown>;
   dirty: Record<string, unknown>;
@@ -460,6 +457,8 @@ export function SchemaForm({
   /** 递增触发 optionsFrom 候选重新拉取（配合 invalidateSchemaOptions 使用）。 */
   optionsRevision?: number;
 }) {
+  const localCatalog = useModelCatalog(modelCatalog ? [] : payload.items.filter(item => !sectionId || item.section === sectionId));
+  const catalog = modelCatalog ?? localCatalog;
   const groups = useMemo(() => {
     const sectionMap = new Map(payload.sections.map((section) => [section.id, section]));
     const items = payload.items.filter((item) => {
@@ -541,7 +540,7 @@ export function SchemaForm({
           value={value}
           disabled={disabled}
           optionsRevision={optionsRevision}
-          {...modelFieldProps(item.key, values, dirty, onChange)}
+          catalog={catalog} {...modelFieldProps(item.key, values, dirty, onChange, catalog.data)}
         />
       </Field>
     );

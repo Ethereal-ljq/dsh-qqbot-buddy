@@ -7,6 +7,7 @@
 (function () {
   try {
     var mode = localStorage.getItem('qqbot.console.theme') || 'auto';
+    document.documentElement.dataset.density = localStorage.getItem('qqbot.console.density') === 'compact' ? 'compact' : 'standard';
     var dark = mode === 'dark'
       || (mode !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
     var root = document.documentElement;

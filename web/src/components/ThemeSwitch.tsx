@@ -1,8 +1,7 @@
 /**
  * components/ThemeSwitch —— 顶栏主题开关：自动 / 浅色 / 深色 三态。
  *
- * 只放图标（标题与 aria-label 提供文案），桌面与窄屏都不挤占顶栏；
- * 状态持久化在 localStorage（见 state/theme.ts），首屏由 index.html 内联脚本应用。
+ * 顶栏只放图标，外观设置同时显示文字。首屏由 theme-init.js 应用本地偏好。
  */
 import type { ReactNode } from 'react';
 
@@ -41,7 +40,7 @@ const OPTIONS: Array<{ mode: ThemeMode; label: string; icon: ReactNode }> = [
   { mode: 'dark', label: '深色模式', icon: <MoonIcon /> },
 ];
 
-export function ThemeSwitch() {
+export function ThemeSwitch({ showLabels = false }: { showLabels?: boolean }) {
   const mode = useThemeMode();
   return (
     <div className="theme-switch" role="group" aria-label="界面主题">
@@ -55,6 +54,7 @@ export function ThemeSwitch() {
           onClick={() => setThemeMode(option.mode)}
         >
           {option.icon}
+          {showLabels && option.label.replace('模式', '')}
         </button>
       ))}
     </div>

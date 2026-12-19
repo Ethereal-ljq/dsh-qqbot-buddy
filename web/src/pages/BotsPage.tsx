@@ -18,6 +18,7 @@ import { SessionCare } from '../components/SessionCare';
 import { Tabs } from '../components/Tabs';
 import { BotAvatar, BotAvatarPicker } from '../components/BotAvatar';
 import { BotBindings } from '../components/BotBindings';
+import { BotReferences } from '../components/BotReferences';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CopyButton } from '../components/CopyButton';
 import { DataTable, type Column } from '../components/DataTable';
@@ -665,6 +666,7 @@ function BotWorkspace({ homeId, filter, setFilter, openDetail }: {
                 <button type="button" className="btn" onClick={() => setDetailTab('bindings')}>调整适用范围</button>
               </div>
             </section>
+            <BotReferences key={detail.id + detail.appId} bot={detail} />
             <BotAvatarPicker botId={detail.id} />
             <section className="detail-section">
               <h3 className="subsection-title">基础信息</h3>

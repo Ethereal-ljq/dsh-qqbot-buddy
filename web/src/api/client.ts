@@ -9,7 +9,7 @@
  */
 import type {
   KbDocDetail,
-  AuditEntry, JobRunEntry, Binding, Bot, BotInput, Health, IngestResult, KbDoc, KbHit, LlmCatalog, Member, MemberInput, MemberRelationPromptInfo,
+  AuditEntry, JobRunEntry, Binding, Bot, BotInput, Health, IngestResult, KbDoc, KbHit, LlmCatalog, ModelSessions, Member, MemberInput, MemberRelationPromptInfo,
   Memory, MemoryConsolidateResult, MemoryEpisode, MemoryHit, MemoryMaintenanceStatus, MemoryPromptInfo, MemorySaveResult, ModelSlotsPayload, Persona, PersonaInput, Profile, PromptPreview,
   PromptPreviewInput, SchemaPayload, SessionInfo, SettingsPayload, SkillPolicy, SkillsPayload, SleepCleanupResult, StateSnapshot,
   SystemInfo, SystemSettingsPayload, DirListing, SystemDefaultsPayload, ApplyDefaultsResult, BackupInfo, ImportSnapshotResult, DataDirMigrationResult,
@@ -251,6 +251,9 @@ export const api = {
   async modelSlots(signal?: AbortSignal): Promise<ModelSlotsPayload> {
     return normModelSlots(await request('/models/slots', { signal }));
   },
+  async modelSessions(profile: string, signal?: AbortSignal): Promise<ModelSessions> {
+    return request('/models/sessions', { query: { profile }, signal });
+  },
   async llmCatalog(signal?: AbortSignal): Promise<LlmCatalog> {
     return normLlmCatalog(await request('/models/llm', { signal }));
   },
@@ -442,6 +445,9 @@ export const api = {
   },
   async testEmbeddingModel(input: { profileId?: string; baseUrl?: string; apiKey?: string; model?: string; dimensions?: number; timeoutMs?: number } = {}): Promise<{ ok: boolean; model: string; dims: number; latencyMs: number }> {
     return request('/models/embedding/test', { method: 'POST', body: input });
+  },
+  async discoverImageModels(input: { profileId?: string; baseUrl?: string; apiKey?: string } = {}): Promise<{ ok: boolean; models: string[]; recommended: string[] }> {
+    return request('/models/imagegen/discover', { method: 'POST', body: input });
   },
   async deleteMemory(id: number, botId: string): Promise<{ ok: boolean; id: number }> {
     if (!botId) throw new Error('缺少记忆所属的机器人');

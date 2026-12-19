@@ -14,7 +14,9 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import { api, toApiError } from '../api/client';
-import { modelPairError } from '../lib/modelFields';
+import { SessionModels } from '../components/SessionModels';
+import { Choice } from '../components/ProfileFields';
+import { effortOptions, modelPairError, taskModels } from '../lib/modelFields';
 import type {
   ModelSlot, TtsAudioList, TtsField, TtsGroup, TtsKind, TtsPrepareResult, TtsProvider, TtsProviderInput,
   TtsTestResult,
@@ -23,6 +25,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Drawer } from '../components/Drawer';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
+import { ImageModels } from '../components/ImageModels';
 import { Field } from '../components/Field';
 import { PageHeader } from '../components/PageHeader';
 import { invalidateSchemaOptions, SchemaForm } from '../components/SchemaForm';
@@ -94,8 +97,8 @@ function audioDataUrl(result: TtsTestResult): string {
 const modelLabels: Record<string, { label: string; help?: string }> = {
   'model.provider': { label: '模型供应商', help: '选择已在宿主中配置的服务。' },
   'model.model': { label: '对话模型', help: '选择与供应商对应的模型。' },
-  'model.reasoningEffort': { label: '推理强度', help: '留空时由模型决定。' },
-  'model.preset': { label: '助手预设', help: '留空使用内置精简组合。' },
+  'model.reasoningEffort': { label: '推理强度', help: '候选来自当前模型。切换模型后恢复默认，已有会话从下一次请求生效。' },
+  'model.preset': { label: '助手预设', help: '仅在新建会话时生效，已有会话保留原预设。' },
   'vision.provider': { label: '视觉供应商', help: '留空时由宿主选择服务。' },
   'vision.model': { label: '识图模型', help: '供独立识图和读图工具使用。' },
   'vision.inlineImages': { label: '直接发送图片', help: '仅在对话模型看图时有效。' },
@@ -170,7 +173,7 @@ export function ModelsPage() {
     const list: ModelTab[] = data.slots
       .filter((slot) => slot.status === 'ready')
       .map((slot) => ({ id: slot.id, label: slot.label, section: slot.settingsSection || slot.id, slot }));
-    list.push({ id: MORE_TAB, label: '更多类型', section: MORE_TAB, slot: null });
+    if (data.planned.length) list.push({ id: MORE_TAB, label: '更多类型', section: MORE_TAB, slot: null });
     return list;
   }, [slots.data]);
 
@@ -185,6 +188,12 @@ export function ModelsPage() {
   const sectionByKey = useMemo(() => {
     const map = new Map<string, string>();
     for (const item of schema.data?.items ?? []) map.set(item.key, item.section || 'other');
+    for (const task of taskModels) {
+      map.set(task.provider, 'model');
+      map.set(task.model, 'model');
+      map.set(task.effort, 'model');
+    }
+    for (const key of ['imagegen', 'image_edit']) map.set('tools.capabilities.' + key, 'imagegen');
     return map;
   }, [schema.data]);
 
@@ -204,17 +213,36 @@ export function ModelsPage() {
     if (keys.length === 0) return;
     const patch: Record<string, unknown> = {};
     for (const key of keys) patch[key] = dirty[key];
+    if (section === 'imagegen') {
+      const read = (key: string) => String(patch[key] ?? getPath(selected.data, key, '')).trim();
+      if (read('imagegen.source') === 'native') {
+        if (!read('imagegen.baseUrl') || !read('imagegen.model') || !read('imagegen.apiKey')) {
+          return notify('error', '请填写接口地址、API 密钥和模型 ID。');
+        }
+        if (!/^[^\s<>]{1,160}$/u.test(read('imagegen.model'))) {
+          return notify('error', '模型 ID 最长 160 个字符，不能包含空格和尖括号。');
+        }
+        if ('imagegen.baseUrl' in patch && read('imagegen.baseUrl') !== getPath(selected.data, 'imagegen.baseUrl')
+          && (!patch['imagegen.apiKey'] || read('imagegen.apiKey') === '********')) {
+          return notify('error', '更换生图接口时需要重新输入 API 密钥。');
+        }
+      } else {
+        // 切回插件时不写入隐藏的密钥草稿，也不能顺带放行插件工具。
+        for (const key of keys) if (key !== 'imagegen.source') delete patch[key];
+      }
+    }
     const issue = modelPairError(selected.data, patch);
     if (issue) return notify('error', issue);
     setSaving(true);
     try {
-      await api.updateProfile(selected.id, { data: pathsToPatch(patch) });
+      await api.updateProfile(selected.id, { data: pathsToPatch(patch),
+        ...(section === 'imagegen' || section === 'model' ? { expected: { botId: selected.botId, updatedAt: selected.updatedAt } } : {}) });
       setDirty((prev) => {
         const next = { ...prev };
         for (const key of keys) delete next[key];
         return next;
       });
-      notify('ok', '已保存 ' + keys.length + ' 项模型设置');
+      notify('ok', '已保存 ' + Object.keys(patch).length + ' 项模型设置');
       await reloadState();
     } catch (err) {
       const error = toApiError(err);
@@ -473,8 +501,9 @@ export function ModelsPage() {
     return (
       <SchemaForm
         payload={{ ...schema.data, items: schema.data.items
-          .filter(item => item.key !== 'vision.mode')
+          .filter(item => item.key !== 'vision.mode' && !item.key.startsWith('taskModels.'))
           .map(item => ({ ...item, ...modelLabels[item.key] })) }}
+        modelCatalog={catalog}
         sectionId={section}
         values={selected?.data ?? {}}
         dirty={dirty}
@@ -820,30 +849,80 @@ export function ModelsPage() {
   const routeValue = (key: string) => String(dirty[key] ?? getPath(selected?.data, key) ?? '').trim();
   const provider = routeValue('model.provider');
   const model = routeValue('model.model');
-  const extraction = routeValue('memory.extractModel');
-  const extractionProvider = routeValue('memory.extractProvider');
+  const taskOptions = new Map<string, string>();
+  for (const entry of catalog.data?.models ?? []) {
+    if (!entry.provider || !entry.id) continue;
+    const name = entry.name && entry.name !== entry.id ? entry.name + ' (' + entry.id + ')' : entry.id;
+    taskOptions.set(JSON.stringify([entry.provider, entry.id]), entry.provider + ' / ' + name);
+  }
+  const taskChoices = Array.from(taskOptions, ([value, label]) => ({ value, label }));
+  const chooseTask = (task: typeof taskModels[number], value: string) => {
+    const [provider, model] = JSON.parse(value) as [string, string];
+    setDirty(prev => {
+      const next = { ...prev };
+      for (const [key, current] of [[task.provider, provider], [task.model, model], [task.effort, '']]) {
+        if (current === (getPath(selected?.data, key) ?? '')) delete next[key];
+        else next[key] = current;
+      }
+      return next;
+    });
+  };
   const llmContent = currentTab ? (
     <>
       <section className="panel">
         <header className="panel-head">
-          <div>
+          <div className="panel-head-main">
             <h2 className="panel-title">对话模型</h2>
             <p className="panel-desc">更换模型会同步到使用此配置档的会话。留空时沿用会话选择，新会话使用宿主默认模型。</p>
           </div>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => {
+            const panel = document.getElementById('task-models');
+            panel?.focus({ preventScroll: true });
+            panel?.scrollIntoView({ block: 'start' });
+          }}>配置任务模型 ↓</button>
         </header>
         {catalog.error && <ErrorNote error={catalog.error} onRetry={catalog.reload} compact />}
         {catalog.data?.warning && <p className="panel-pad hint-warning">{catalog.data.warning}</p>}
         <div className="panel-body">{renderSchemaSection(currentTab.section)}</div>
-        {saveBarFor(currentTab.section)}
+        {selected && <SessionModels key={selected.id + '-' + selected.updatedAt} profile={selected.id} catalog={catalog.data} />}
       </section>
-      <section className="panel model-uses">
-        <h2 className="panel-title">其他任务使用的模型</h2>
-        <p className="panel-desc">{dirtyCountFor('model') ? '按当前编辑内容预览，保存后生效。' : '按当前配置档显示。'}</p>
-        <dl className="kv">
-          <div className="kv-row"><dt>群日报与关系评估</dt><dd>{provider && model ? provider + ' / ' + model : '宿主默认'}</dd></div>
-          <div className="kv-row"><dt>记忆提炼</dt><dd>{extraction && extractionProvider ? extractionProvider + ' / ' + extraction : '跟随对话模型'}</dd></div>
-        </dl>
-        <a href={'#/profiles?section=memory&profile=' + encodeURIComponent(selectedId)}>调整记忆提炼设置 →</a>
+      <section className="panel">
+        <div id="task-models" className="model-uses" tabIndex={-1} aria-label="任务模型">
+          <h2 className="panel-title">任务模型</h2>
+          <p className="panel-desc">
+            配置档对话模型为 <strong>{provider && model ? provider + ' / ' + model : '跟随会话'}</strong>。
+            选择独立模型不会开启任务。跟随会话的任务按配置档或宿主默认模型列出档位，实际模型不支持时会自动回退。
+          </p>
+          {taskModels.map(task => {
+            const id = 'task-model-' + task.key;
+            const pair = [routeValue(task.provider), routeValue(task.model)];
+            const effort = routeValue(task.effort);
+            const levels = effortOptions(task.effort, selected?.data ?? {}, dirty, catalog.data);
+            const available = schema.data?.items.some(item => item.key === task.model);
+            const follow = task.followSession ? '跟随当前会话' : provider && model ? '跟随配置档对话模型' : '使用宿主默认模型';
+            return (
+              <div key={id} className="profile-row field">
+                <div className="profile-copy">
+                  <label htmlFor={id}>{task.label}</label>
+                  <p>{task.help}</p>
+                </div>
+                <div className="profile-control task-choices">
+                  <Choice id={id} selected={JSON.stringify(pair)} disabled={saving || catalog.loading || !available || !selected}
+                    options={[{ value: '["",""]', label: follow }, ...taskChoices]}
+                    fallback={pair.filter(Boolean).join(' / ')} onSelect={value => chooseTask(task, value)} />
+                  <div className="task-effort">
+                    <label htmlFor={id + '-effort'} aria-label={task.label + '推理强度'}>推理强度</label>
+                    <Choice id={id + '-effort'} selected={effort} options={levels}
+                      disabled={saving || catalog.loading || !available || !selected || (!effort && levels.length === 1)}
+                      onSelect={value => setDirty(prev => ({ ...prev, [task.effort]: value }))} />
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+          <a href={'#/profiles?section=memory&profile=' + encodeURIComponent(selectedId)}>调整记忆提炼设置 →</a>
+        </div>
+        {saveBarFor(currentTab.section)}
       </section>
     </>
   ) : null;
@@ -892,12 +971,21 @@ export function ModelsPage() {
       </div>
       <section className="panel">
         <header className="panel-head">
-          <div>
+          <div className="panel-head-main">
             <h2 className="panel-title">视觉模型设置</h2>
             <p className="panel-desc">
               {visionMode === 'dedicated' ? '请为独立识图选择供应商和模型。' : '直接看图时，下方识图模型仅供专用读图工具使用。'}
             </p>
           </div>
+          {selectedId ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => navigate('/profiles?group=capability&section=media_access&profile=' + encodeURIComponent(selectedId))}
+            >
+              图片与头像权限 →
+            </button>
+          ) : null}
         </header>
         <div className="panel-body">{renderSchemaSection(currentTab.section)}</div>
         {saveBarFor(currentTab.section)}
@@ -1121,6 +1209,94 @@ export function ModelsPage() {
           {currentTab?.id === MORE_TAB ? moreContent
             : currentTab?.id === 'llm' ? llmContent
             : currentTab?.id === 'vision' ? visionContent
+            : currentTab?.id === 'imagegen' && selected ? <section className="panel image-models">
+              <ImageModels profile={selected} botName={bot?.name} items={schema.data?.items ?? []} dirty={dirty} disabled={saving}
+                change={patch => setDirty(prev => ({ ...prev, ...patch }))}
+                onToggleNative={async (enable, affectedTools) => {
+                  const curMode = String(getPath(selected.data, 'tools.mode', 'allow'));
+                  const curAllow = Array.isArray(getPath(selected.data, 'tools.allow', []))
+                    ? (getPath(selected.data, 'tools.allow', []) as string[]) : [];
+                  const curDeny = Array.isArray(getPath(selected.data, 'tools.deny', []))
+                    ? (getPath(selected.data, 'tools.deny', []) as string[]) : [];
+                  const curGen = Boolean(getPath(selected.data, 'tools.capabilities.imagegen', false));
+                  const curEdit = Boolean(getPath(selected.data, 'tools.capabilities.image_edit', curGen));
+                  const toolsPatch: Record<string, unknown> = {};
+                  if (enable) {
+                    const nextDeny = curDeny.filter(name => !affectedTools.includes(name));
+                    const nextAllow = curMode !== 'deny' && curAllow.length > 0
+                      ? Array.from(new Set([...curAllow, ...affectedTools])) : curAllow;
+                    const nextGen = (!curGen && !curEdit) ? true : curGen;
+                    const nextEdit = (!curGen && !curEdit) ? true : curEdit;
+                    toolsPatch.allow = nextAllow;
+                    toolsPatch.deny = nextDeny;
+                    toolsPatch.capabilities = { imagegen: nextGen, image_edit: nextEdit };
+                  } else {
+                    if (curMode !== 'deny' && curAllow.length > 0) {
+                      const filtered = curAllow.filter(name => !affectedTools.includes(name));
+                      // 避免删空后触发空白名单回退放行，仅在仍有剩余放行项时移除
+                      if (filtered.length > 0) toolsPatch.allow = filtered;
+                    }
+                    toolsPatch.capabilities = { imagegen: false, image_edit: false };
+                  }
+                  try {
+                    await api.updateProfile(selected.id, {
+                      data: {
+                        imagegen: { source: enable ? 'native' : 'external' },
+                        tools: toolsPatch,
+                      },
+                      expected: { botId: selected.botId, updatedAt: selected.updatedAt },
+                    });
+                    setDirty((prev) => {
+                      const next = { ...prev };
+                      delete next['imagegen.source'];
+                      delete next['tools.capabilities.imagegen'];
+                      delete next['tools.capabilities.image_edit'];
+                      return next;
+                    });
+                    const hasEndpoint = Boolean(
+                      String(dirty['imagegen.baseUrl'] ?? getPath(selected.data, 'imagegen.baseUrl', '')).trim()
+                      && String(dirty['imagegen.model'] ?? getPath(selected.data, 'imagegen.model', '')).trim()
+                      && String(dirty['imagegen.apiKey'] ?? getPath(selected.data, 'imagegen.apiKey', '')).trim(),
+                    );
+                    if (enable) {
+                      notify(
+                        hasEndpoint ? 'ok' : 'info',
+                        hasEndpoint
+                          ? '已开启 Buddy 原生生图并放行相关工具'
+                          : '已开启 Buddy 原生生图并放行相关工具，请填写接口地址、密钥和模型后点击保存',
+                      );
+                    } else {
+                      notify('ok', '已关闭 Buddy 原生生图，相关原生生图工具已停用');
+                    }
+                    await reloadState();
+                  } catch (err) {
+                    const error = toApiError(err);
+                    notify('error', (enable ? '开启失败：' : '关闭失败：') + error.message, error.code);
+                  }
+                }}
+                onUnblockTools={async (missing) => {
+                  const curMode = String(getPath(selected.data, 'tools.mode', 'allow'));
+                  const curAllow = Array.isArray(getPath(selected.data, 'tools.allow', []))
+                    ? (getPath(selected.data, 'tools.allow', []) as string[]) : [];
+                  const curDeny = Array.isArray(getPath(selected.data, 'tools.deny', []))
+                    ? (getPath(selected.data, 'tools.deny', []) as string[]) : [];
+                  const nextDeny = curDeny.filter(name => !missing.includes(name));
+                  const nextAllow = curMode !== 'deny' && curAllow.length > 0
+                    ? Array.from(new Set([...curAllow, ...missing])) : curAllow;
+                  try {
+                    await api.updateProfile(selected.id, {
+                      data: { tools: { allow: nextAllow, deny: nextDeny } },
+                      expected: { botId: selected.botId, updatedAt: selected.updatedAt },
+                    });
+                    notify('ok', '已放行原生绘图工具：' + missing.join('、'));
+                    await reloadState();
+                  } catch (err) {
+                    const error = toApiError(err);
+                    notify('error', '放行失败：' + error.message, error.code);
+                  }
+                }} />
+              {saveBarFor('imagegen')}
+            </section>
             : currentTab?.id === 'voice' ? voiceContent
             : genericContent}
           </div>

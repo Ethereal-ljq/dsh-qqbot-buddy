@@ -405,12 +405,21 @@ export interface StalePolicyEntry {
   where: 'allow' | 'deny' | 'tiers';
 }
 
+export interface NativeImagegenState {
+  enabled: boolean;
+  ready: boolean;
+  canGenerate: boolean;
+  canEdit: boolean;
+  tools: string[];
+}
+
 export interface ToolsPayload {
   items: ToolItem[];
   hiddenHostTools?: HiddenHostToolItem[];
   policy: ToolPolicy;
   capabilities?: HostCapabilityItem[];
   featureCapabilities?: FeatureCapabilityItem[];
+  nativeImagegen?: NativeImagegenState;
   workspaceGuard?: WorkspaceGuardPolicy;
   visible: string[];
   groups?: ToolGroup[];
@@ -761,7 +770,10 @@ export interface LlmProvider {
 }
 
 /** 宿主 LLM 模型目录项。 */
+export type ModelSelection = { provider: string; model: string; reasoningEffort?: string };
+export type ModelSessions = { profileId: string; items: { peer: string; selection: ModelSelection | null; last: ModelSelection | null }[] };
 export interface LlmModel {
+  reasoning?: { efforts: { id: string; name: string }[]; defaultEffort?: string } | null;
   provider: string;
   id: string;
   name: string;
@@ -771,6 +783,8 @@ export interface LlmModel {
 
 /** GET /api/models/llm：宿主 llm 服务不可用时返回空目录 + warning，不报错。 */
 export interface LlmCatalog {
+  default?: ModelSelection;
+  presets: { id: string; name: string }[];
   providers: LlmProvider[];
   models: LlmModel[];
   warning?: string;
@@ -1129,6 +1143,7 @@ export interface MemberRelationPromptInfo {
   enabled: boolean;
   allowManual: boolean;
   chatRoute: ModelRouteRef | null;
+  effectiveRoute?: ModelRouteRef | null;
   rules: {
     levelMin: number;
     levelMax: number;

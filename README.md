@@ -6,17 +6,20 @@
 
 | 代码来源 | 状态 | Node.js | DSH |
 | --- | --- | --- | --- |
-| v2 工作区 | `1.1.0-alpha.2` 已发布至 `@next` | ≥ 24 | 当前适配 0.3.0-rc.2，保留 rc.1 验收基线，详见[支持矩阵](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/SUPPORT.md) |
+| [GitHub 预览版](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/releases/tag/v1.1.0-alpha.3) | `1.1.0-alpha.3` | ≥ 24 | 从 0.3.0-rc.1 起按 0.3 系列放行，已验证 rc.3，旧版范围见[支持矩阵](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/SUPPORT.md) |
+| npm `@next` | `1.1.0-alpha.2` | ≥ 24 | 0.3 系列仅接受 0.3.0-alpha.1、rc.1 和 rc.2，无法在 rc.3 加载 |
 | `v1.0.0-rc.2` 标签 | 升级与回退基线 | ≥ 24 | 0.2.2 系列起的 0.2.x |
 
-安装第二个预览版可用 `dsh plugin add dsh-qqbot-buddy@1.1.0-alpha.2`。使用 `@next` 跟随预览通道。升级前请阅读[数据与备份](#数据与备份)。
+使用 DSH 0.3.0-rc.3 时，请从 [GitHub Release 下载 alpha.3 安装包](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/releases/download/v1.1.0-alpha.3/dsh-qqbot-buddy-1.1.0-alpha.3.tgz)，在下载目录运行 `dsh plugin --profile web add ./dsh-qqbot-buddy-1.1.0-alpha.3.tgz`，再重启 dsh。首次启动会将数据库升级到 v23，请先备份数据目录、机器人工作区和宿主 profile。
+
+通过 npm 安装第二个预览版可用 `dsh plugin add dsh-qqbot-buddy@1.1.0-alpha.2`。使用 `@next` 跟随预览通道。升级前请阅读[数据与备份](#数据与备份)。
 
 ## 快速开始
 
 ```bash
 # 1) 装进某个 dsh profile（不写 --profile 时默认 web）
 dsh plugin --profile web add dsh-qqbot-buddy          # = @latest
-dsh plugin --profile web add dsh-qqbot-buddy@next     # 要最新预发布时用这个
+dsh plugin --profile web add dsh-qqbot-buddy@next     # npm 预览通道，尚不含 GitHub alpha.3
 
 # 2) 重启 dsh，控制台随插件一起启动
 dsh web

@@ -32,7 +32,7 @@ import { SourceTag } from '../components/Status';
 import { Tabs } from '../components/Tabs';
 import { cloneValue } from '../lib/objects';
 import { truncate } from '../lib/format';
-import { navigate } from '../router';
+import { currentQuery, navigate } from '../router';
 import { confirmDiscard, useDraftGuard } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
@@ -160,7 +160,15 @@ function riskBadge(risk: HostCapabilityItem['risk']) {
 export function ToolsPage() {
   const { botId, profiles, activeProfile } = useApp();
   const [tab, setTab] = useState<TabId>('tools');
-  const [picked, pick] = useState('');
+  const [picked, pick] = useState(() => currentQuery().get('profile') || '');
+  useEffect(() => {
+    const onHash = () => {
+      const next = currentQuery().get('profile') || '';
+      if (next) pick(next);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
   const profileId = botId ? profiles.find(p => p.id === picked)?.id ?? activeProfile?.id ?? '' : '';
   // 配置档切换时连同请求和草稿一起重建，避免两份相同策略共用旧草稿。
   return <PolicyEditor key={profileId} profileId={profileId} tab={tab} setTab={setTab} pick={pick} />;
@@ -540,20 +548,55 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
     }
   };
 
-  // 按分组卡片聚合数据（宿主能力 / 业务功能 + QQ 基础 / 外部第三方）
+  // 按三分区聚合数据：Buddy 原生能力 / DSH 宿主内置能力 / 动态发现的外部插件与 MCP 工具
   const groupedSections = useMemo(() => {
     const allItems = tools.data?.items ?? [];
     const byName = new Map(allItems.map((item) => [item.name, item]));
     const assigned = new Set<string>();
+    const nativeImageOrder = tools.data?.nativeImagegen?.tools?.length
+      ? tools.data.nativeImagegen.tools
+      : ['qqbot_send_image_card', 'qqbot_generate_image', 'qqbot_edit_image', 'qqbot_find_inspiration', 'qqbot_get_avatar'];
+    const nativeImageSet = new Set(nativeImageOrder);
+    const buddyCapIds = new Set(['imagegen', 'image_edit', 'vision']);
 
-    const hostCaps: Array<{ meta: HostCapabilityItem; items: ToolItem[]; groupId: string | null }> = [];
     const groupsByCap = new Map<string, string>();
     for (const g of tools.data?.groups ?? []) {
       if (g.capability && !groupsByCap.has(g.capability)) groupsByCap.set(g.capability, g.id);
     }
 
+    // 1) Buddy 原生 · 生图（集中展示全部原生生图/改图/卡片/灵感/头像素材工具）
+    const nativeImageAll = allItems
+      .filter((item) => nativeImageSet.has(item.name))
+      .sort((a, b) => nativeImageOrder.indexOf(a.name) - nativeImageOrder.indexOf(b.name));
+    nativeImageAll.forEach((item) => assigned.add(item.name));
+    const nativeImageFiltered = nativeImageAll.filter(matchesSearch);
+    const showNativeImage = nativeImageAll.length > 0 && (
+      keyword === ''
+      || nativeImageFiltered.length > 0
+      || 'buddy 原生 生图 改图 图像生成 imagegen image_edit'.includes(keyword)
+    );
+
+    // 2) Buddy 原生 · 识图（保留能力总开关）
+    const visionMeta = (tools.data?.capabilities ?? []).find((cap) => cap.id === 'vision') ?? null;
+    const visionAll = visionMeta
+      ? allItems.filter((item) => !assigned.has(item.name) && item.capability === 'vision')
+      : [];
+    visionAll.forEach((item) => assigned.add(item.name));
+    const visionFiltered = visionAll.filter(matchesSearch);
+    const visionCard = visionMeta && (
+      keyword === ''
+      || visionFiltered.length > 0
+      || visionMeta.label.toLowerCase().includes(keyword)
+      || visionMeta.id.toLowerCase().includes(keyword)
+    )
+      ? { meta: visionMeta, items: visionFiltered, groupId: groupsByCap.get('vision') ?? 'vision' }
+      : null;
+
+    // 3) DSH 宿主内置能力（仅 DSH 官方按 Agent 挂载的 6 个内置模块）
+    const hostCaps: Array<{ meta: HostCapabilityItem; items: ToolItem[]; groupId: string | null }> = [];
     for (const cap of tools.data?.capabilities ?? []) {
-      const capItems = allItems.filter((item) => item.capability === cap.id);
+      if (buddyCapIds.has(cap.id)) continue;
+      const capItems = allItems.filter((item) => !assigned.has(item.name) && item.capability === cap.id);
       capItems.forEach((item) => assigned.add(item.name));
       const filtered = capItems.filter(matchesSearch);
       if (keyword !== '' && filtered.length === 0 && !cap.label.toLowerCase().includes(keyword) && !cap.id.toLowerCase().includes(keyword)) {
@@ -562,9 +605,10 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
       hostCaps.push({ meta: cap, items: filtered, groupId: groupsByCap.get(cap.id) ?? cap.id });
     }
 
+    // 4) Buddy 原生业务功能
     const featureCards: Array<{ meta: FeatureCapabilityItem; items: ToolItem[]; groupId: string | null }> = [];
     for (const feat of tools.data?.featureCapabilities ?? []) {
-      const featItems = allItems.filter((item) => item.capability === feat.id);
+      const featItems = allItems.filter((item) => !assigned.has(item.name) && item.capability === feat.id);
       featItems.forEach((item) => assigned.add(item.name));
       const filtered = featItems.filter(matchesSearch);
       if (keyword !== '' && filtered.length === 0 && !feat.label.toLowerCase().includes(keyword) && !feat.id.toLowerCase().includes(keyword)) {
@@ -573,14 +617,15 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
       featureCards.push({ meta: feat, items: filtered, groupId: groupsByCap.get(feat.id) ?? null });
     }
 
+    // 5) QQ 基础发送与元工具
     const coreItems = allItems.filter((item) => !assigned.has(item.name) && item.source === 'qqbot');
     coreItems.forEach((item) => assigned.add(item.name));
     const filteredCore = coreItems.filter(matchesSearch);
 
+    // 6) 动态发现的外部插件与 MCP 工具（不硬编码具体第三方插件）
     const externalItems = allItems.filter((item) => !assigned.has(item.name));
     const filteredExternal = externalItems.filter(matchesSearch);
 
-    // 按 MCP 服务名自动动态分组（mcp__<server>__*），其余归入未分类外部兜底组
     const mcpMap = new Map<string, ToolItem[]>();
     const otherExternalItems: ToolItem[] = [];
     for (const item of filteredExternal) {
@@ -599,6 +644,8 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
       .map(([server, items]) => ({ server, items }));
 
     return {
+      nativeImageCard: showNativeImage ? { items: nativeImageFiltered, total: nativeImageAll.length } : null,
+      visionCard,
       hostCaps,
       featureCards,
       coreItems: filteredCore,
@@ -860,20 +907,269 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
       (acc, { meta }, idx) => (meta.id === 'workspace_read' || meta.id === 'workspace_write' ? idx : acc),
       -1,
     );
+    const hasBuddyNative = Boolean(
+      groupedSections.coreItems.length > 0
+      || groupedSections.nativeImageCard
+      || groupedSections.visionCard
+      || groupedSections.featureCards.length > 0,
+    );
+    const buddyGroupCount = (groupedSections.coreItems.length > 0 ? 1 : 0)
+      + (groupedSections.nativeImageCard ? 1 : 0)
+      + (groupedSections.visionCard ? 1 : 0)
+      + groupedSections.featureCards.length;
     const hasExternal = groupedSections.mcpGroups.length > 0 || groupedSections.otherExternalItems.length > 0;
+    const nativeImg = tools.data.nativeImagegen;
 
     return (
       <div className="tool-acc-stack">
-        {!groupedSections.hostCaps.length && !groupedSections.featureCards.length && !groupedSections.coreItems.length && !hasExternal &&
+        {!hasBuddyNative && !groupedSections.hostCaps.length && !hasExternal &&
           <EmptyState compact title={keyword ? '没有匹配的工具' : '暂无可用工具'}
             description={keyword ? '换个关键词，或清空搜索。' : '可以在更多操作中刷新工具发现。'} />}
-        {/* 面板 1：宿主与外部能力 */}
+
+        {/* 面板 1：Buddy 原生能力 */}
+        {hasBuddyNative ? (
+          <section className="panel">
+            <header className="panel-head">
+              <div className="panel-head-main">
+                <h2 className="panel-title">Buddy 原生能力</h2>
+                <span className="panel-sub">本插件自带工具与业务能力，展开可按单项调整档位与放行名单。</span>
+              </div>
+              <span className="muted mono" style={{ fontSize: 'var(--text-support)' }}>
+                {buddyGroupCount} 组
+              </span>
+            </header>
+            <div className="tool-acc-list">
+              {groupedSections.coreItems.length > 0 ? (() => {
+                const isOpen = Boolean(expandedCards['qq:core']) || keyword !== '';
+                const activeCount = countActiveIn(groupedSections.coreItems);
+                return (
+                  <div className="tool-acc-group">
+                    <div
+                      className={'tool-acc-row' + (isOpen ? ' is-open' : '')}
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isOpen}
+                      onClick={() => toggleExpand('qq:core')}
+                      onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          toggleExpand('qq:core');
+                        }
+                      }}
+                    >
+                      <span className="tool-acc-chevron" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+                      <div className="tool-acc-main">
+                        <div className="tool-acc-title-row">
+                          <span className="tool-acc-title">QQ 基础发送与元工具</span>
+                        </div>
+                        <span className="tool-acc-desc">发图/发文件、引用回复、卡片与按需装载入口（与表情包功能解绑）</span>
+                      </div>
+                      <div className="tool-acc-right" onClick={(event) => event.stopPropagation()}>
+                        <span className="tool-acc-count mono">{activeCount}/{groupedSections.coreItems.length} 项</span>
+                        <span className="tool-acc-state is-on">基础能力</span>
+                      </div>
+                    </div>
+                    {isOpen ? (
+                      <div className="tool-acc-body">{renderToolDetailRows(groupedSections.coreItems)}</div>
+                    ) : null}
+                  </div>
+                );
+              })() : null}
+
+              {groupedSections.nativeImageCard ? (() => {
+                const cardKey = 'buddy:imagegen';
+                const isOpen = Boolean(expandedCards[cardKey]) || keyword !== '';
+                const items = groupedSections.nativeImageCard.items;
+                const activeCount = countActiveIn(items);
+                const enabled = Boolean(nativeImg?.enabled && (nativeImg.canGenerate || nativeImg.canEdit));
+                const stateLabel = !nativeImg?.enabled
+                  ? '未启用'
+                  : !nativeImg.ready
+                    ? '待填接口'
+                    : (nativeImg.canGenerate || nativeImg.canEdit)
+                      ? '已启用'
+                      : '子开关关闭';
+                return (
+                  <div className={'tool-acc-group' + (enabled ? '' : ' is-off')}>
+                    <div
+                      className={'tool-acc-row' + (isOpen ? ' is-open' : '')}
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isOpen}
+                      onClick={() => toggleExpand(cardKey)}
+                      onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          toggleExpand(cardKey);
+                        }
+                      }}
+                    >
+                      <span className="tool-acc-chevron" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+                      <div className="tool-acc-main">
+                        <div className="tool-acc-title-row">
+                          <span className="tool-acc-title">Buddy 原生 · 生图</span>
+                          <span className="badge warn">计费/确认</span>
+                        </div>
+                        <span className="tool-acc-desc">
+                          原生文生图、改图、确认卡片、绘图灵感与本人头像素材；由「模型 → 图像生成」总开关统一启停
+                        </span>
+                      </div>
+                      <div className="tool-acc-right" onClick={(event) => event.stopPropagation()}>
+                        <span className="tool-acc-count mono" title="当前可用 / 组内总数">
+                          {activeCount}/{items.length} 项
+                        </span>
+                        <span className={'tool-acc-state' + (enabled && nativeImg?.ready ? ' is-on' : ' is-off')}>
+                          {stateLabel}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => navigate('/models?tab=imagegen')}
+                          title="前往「模型 → 图像生成」配置 Buddy 原生生图开关与接口"
+                        >
+                          去设置 →
+                        </button>
+                      </div>
+                    </div>
+                    {isOpen ? (
+                      <div className="tool-acc-body">{renderToolDetailRows(items)}</div>
+                    ) : null}
+                  </div>
+                );
+              })() : null}
+
+              {groupedSections.visionCard ? (() => {
+                const { meta, items, groupId } = groupedSections.visionCard;
+                const enabled = toolsDraft.capabilities?.[meta.id] ?? meta.enabled;
+                const cardKey = 'buddy:vision';
+                const isOpen = Boolean(expandedCards[cardKey]) || keyword !== '';
+                const groupOverride = groupId ? (toolsDraft.tiers?.[groupId] ?? '') : '';
+                const activeCount = countActiveIn(items);
+                return (
+                  <div className={'tool-acc-group' + (enabled ? '' : ' is-off')}>
+                    <div
+                      className={'tool-acc-row' + (isOpen ? ' is-open' : '')}
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isOpen}
+                      onClick={() => toggleExpand(cardKey)}
+                      onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          toggleExpand(cardKey);
+                        }
+                      }}
+                    >
+                      <span className="tool-acc-chevron" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+                      <div className="tool-acc-main">
+                        <div className="tool-acc-title-row">
+                          <span className="tool-acc-title">{meta.label}</span>
+                        </div>
+                        <span className="tool-acc-desc">{meta.desc}</span>
+                      </div>
+                      <div className="tool-acc-right" onClick={(event) => event.stopPropagation()}>
+                        <span className="tool-acc-count mono" title="当前可用 / 组内总数">
+                          {activeCount}/{items.length} 项
+                        </span>
+                        <label className="cap-switch" title={enabled ? '点击关闭识图能力' : '点击开启识图能力'}>
+                          <input
+                            type="checkbox"
+                            checked={enabled}
+                            onChange={(event) => toggleHostCap(meta.id, event.target.checked)}
+                            aria-label={'能力开关 ' + meta.label}
+                          />
+                          <span className="cap-switch-track" />
+                        </label>
+                      </div>
+                    </div>
+                    {isOpen ? (
+                      <div className="tool-acc-body">
+                        <div className="tool-acc-body-bar">
+                          <span className="muted mono" style={{ fontSize: 'var(--text-support)' }}>能力 ID：{meta.id}</span>
+                          {groupId ? (
+                            <select
+                              className="input select-compact"
+                              value={groupOverride}
+                              disabled={!toolsDraft}
+                              aria-label={'组档位 ' + groupId}
+                              onChange={(event) => setTierOverride(groupId, event.target.value as '' | ToolTier)}
+                            >
+                              <option value="">整组档位：跟随默认</option>
+                              <option value="active">整组常驻</option>
+                              <option value="passive">整组按需</option>
+                              <option value="cold">整组冷备</option>
+                            </select>
+                          ) : null}
+                        </div>
+                        {renderToolDetailRows(items)}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })() : null}
+
+              {groupedSections.featureCards.map(({ meta, items }) => {
+                const cardKey = 'feat:' + meta.id;
+                const isOpen = Boolean(expandedCards[cardKey]) || keyword !== '';
+                const activeCount = countActiveIn(items);
+                return (
+                  <div className={'tool-acc-group' + (meta.enabled ? '' : ' is-off')} key={meta.id}>
+                    <div
+                      className={'tool-acc-row' + (isOpen ? ' is-open' : '')}
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isOpen}
+                      onClick={() => toggleExpand(cardKey)}
+                      onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          toggleExpand(cardKey);
+                        }
+                      }}
+                    >
+                      <span className="tool-acc-chevron" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+                      <div className="tool-acc-main">
+                        <div className="tool-acc-title-row">
+                          <span className="tool-acc-title">{meta.label}</span>
+                        </div>
+                        <span className="tool-acc-desc">受配置档「{meta.label}」总开关单源控制</span>
+                      </div>
+                      <div className="tool-acc-right" onClick={(event) => event.stopPropagation()}>
+                        <span className="tool-acc-count mono">{activeCount}/{items.length} 项</span>
+                        <span className={'tool-acc-state' + (meta.enabled ? ' is-on' : ' is-off')}>
+                          {meta.enabled ? '已启用' : '未启用'}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => navigate('/settings')}
+                          title={'前往配置档修改「' + meta.label + '」总开关'}
+                        >
+                          去设置 →
+                        </button>
+                      </div>
+                    </div>
+                    {isOpen ? (
+                      <div className="tool-acc-body">{renderToolDetailRows(items)}</div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ) : null}
+
+        {/* 面板 2：DSH 宿主内置能力 */}
         {groupedSections.hostCaps.length > 0 ? (
           <section className="panel">
             <header className="panel-head">
               <div className="panel-head-main">
-                <h2 className="panel-title">宿主与外部能力</h2>
-                <span className="panel-sub">开关控制整组权限，展开可调整单个工具。</span>
+                <h2 className="panel-title">DSH 宿主内置能力</h2>
+                <span className="panel-sub">对应 DSH 官方按会话挂载的工具模块，开关控制整组权限，展开可调整单项。</span>
               </div>
               <span className="muted mono" style={{ fontSize: 'var(--text-support)' }}>{groupedSections.hostCaps.length} 组</span>
             </header>
@@ -954,116 +1250,13 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
           </section>
         ) : null}
 
-        {/* 面板 2：QQ 基础与业务功能工具 */}
-        {groupedSections.coreItems.length > 0 || groupedSections.featureCards.length > 0 ? (
-          <section className="panel">
-            <header className="panel-head">
-              <div className="panel-head-main">
-                <h2 className="panel-title">QQ 基础与业务功能</h2>
-                <span className="panel-sub">先在配置档开启对应功能，白名单才能生效。</span>
-              </div>
-              <span className="muted mono" style={{ fontSize: 'var(--text-support)' }}>
-                {(groupedSections.coreItems.length > 0 ? 1 : 0) + groupedSections.featureCards.length} 组
-              </span>
-            </header>
-            <div className="tool-acc-list">
-              {groupedSections.coreItems.length > 0 ? (() => {
-                const isOpen = Boolean(expandedCards['qq:core']) || keyword !== '';
-                const activeCount = countActiveIn(groupedSections.coreItems);
-                return (
-                  <div className="tool-acc-group">
-                    <div
-                      className={'tool-acc-row' + (isOpen ? ' is-open' : '')}
-                      role="button"
-                      tabIndex={0}
-                      aria-expanded={isOpen}
-                      onClick={() => toggleExpand('qq:core')}
-                      onKeyDown={(event) => {
-                        if (event.target !== event.currentTarget) return;
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault();
-                          toggleExpand('qq:core');
-                        }
-                      }}
-                    >
-                      <span className="tool-acc-chevron" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
-                      <div className="tool-acc-main">
-                        <div className="tool-acc-title-row">
-                          <span className="tool-acc-title">QQ 基础发送与元工具</span>
-                        </div>
-                        <span className="tool-acc-desc">发图/发文件、引用回复、卡片与按需装载入口（与表情包功能解绑）</span>
-                      </div>
-                      <div className="tool-acc-right" onClick={(event) => event.stopPropagation()}>
-                        <span className="tool-acc-count mono">{activeCount}/{groupedSections.coreItems.length} 项</span>
-                        <span className="tool-acc-state is-on">基础能力</span>
-                      </div>
-                    </div>
-                    {isOpen ? (
-                      <div className="tool-acc-body">{renderToolDetailRows(groupedSections.coreItems)}</div>
-                    ) : null}
-                  </div>
-                );
-              })() : null}
-
-              {groupedSections.featureCards.map(({ meta, items }) => {
-                const cardKey = 'feat:' + meta.id;
-                const isOpen = Boolean(expandedCards[cardKey]) || keyword !== '';
-                const activeCount = countActiveIn(items);
-                return (
-                  <div className={'tool-acc-group' + (meta.enabled ? '' : ' is-off')} key={meta.id}>
-                    <div
-                      className={'tool-acc-row' + (isOpen ? ' is-open' : '')}
-                      role="button"
-                      tabIndex={0}
-                      aria-expanded={isOpen}
-                      onClick={() => toggleExpand(cardKey)}
-                      onKeyDown={(event) => {
-                        if (event.target !== event.currentTarget) return;
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault();
-                          toggleExpand(cardKey);
-                        }
-                      }}
-                    >
-                      <span className="tool-acc-chevron" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
-                      <div className="tool-acc-main">
-                        <div className="tool-acc-title-row">
-                          <span className="tool-acc-title">{meta.label}</span>
-                        </div>
-                        <span className="tool-acc-desc">受配置档「{meta.label}」总开关单源控制</span>
-                      </div>
-                      <div className="tool-acc-right" onClick={(event) => event.stopPropagation()}>
-                        <span className="tool-acc-count mono">{activeCount}/{items.length} 项</span>
-                        <span className={'tool-acc-state' + (meta.enabled ? ' is-on' : ' is-off')}>
-                          {meta.enabled ? '已启用' : '未启用'}
-                        </span>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-ghost"
-                          onClick={() => navigate('/settings')}
-                          title={'前往配置档修改「' + meta.label + '」总开关'}
-                        >
-                          去设置 →
-                        </button>
-                      </div>
-                    </div>
-                    {isOpen ? (
-                      <div className="tool-acc-body">{renderToolDetailRows(items)}</div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        ) : null}
-
-        {/* 面板 3：MCP 与外部插件工具（按 mcp__<server> 自动动态分组 + 未分类兜底） */}
+        {/* 面板 3：外部插件与 MCP 工具（100% 动态发现，不硬编码第三方插件） */}
         {hasExternal ? (
           <section className="panel">
             <header className="panel-head">
               <div className="panel-head-main">
-                <h2 className="panel-title">MCP 与外部工具</h2>
-                <span className="panel-sub">新工具默认关闭，勾选放行后才可在 QQ 会话中使用。</span>
+                <h2 className="panel-title">外部插件与 MCP 工具</h2>
+                <span className="panel-sub">动态发现宿主当前已安装的外部插件与 MCP 服务，卸载即自动消失；新工具默认关闭，勾选放行后可用。</span>
               </div>
               <span className="muted mono" style={{ fontSize: 'var(--text-support)' }}>{groupedSections.externalItems.length} 项</span>
             </header>
@@ -1132,10 +1325,10 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
                       <span className="tool-acc-chevron" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
                       <div className="tool-acc-main">
                         <div className="tool-acc-title-row">
-                          <span className="tool-acc-title">其他外部与未分类工具</span>
+                          <span className="tool-acc-title">第三方插件与外部工具</span>
                           {pendingCount > 0 ? <span className="badge warn">待审核 {pendingCount}</span> : null}
                         </div>
-                        <span className="tool-acc-desc">宿主新增或第三方插件注册的工具会自动落入此组（默认拒绝）</span>
+                        <span className="tool-acc-desc">宿主新装第三方插件注册的工具会自动动态出现在此组（默认拒绝）</span>
                       </div>
                       <div className="tool-acc-right" onClick={(event) => event.stopPropagation()}>
                         <span className="tool-acc-count mono">已放行 {activeCount}/{groupedSections.otherExternalItems.length}</span>
