@@ -24,6 +24,7 @@ import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { Field } from '../components/Field';
 import { PageHeader } from '../components/PageHeader';
+import { FloatingSaveBar } from '../components/FloatingSaveBar';
 import { SchemaForm } from '../components/SchemaForm';
 import { Badge } from '../components/Status';
 import { Tabs } from '../components/Tabs';
@@ -1079,23 +1080,23 @@ export function SystemPage() {
 
             </div>
           </div>
-          {dirtyCount > 0 ? (
-            <div className="sys-savebar">
-              <div className="sys-savebar-main">
-                <span>已修改 <strong>{dirtyCount}</strong> 项</span>
-                {restartNeeded ? (
-                  <label className="checkline">
-                    <input type="checkbox" checked={restartBots} onChange={(event) => setRestartBots(event.target.checked)} />
-                    保存后重启受影响的机器人（约 1–2 秒，期间可能漏消息）
-                  </label>
-                ) : <span className="muted">这些项即时生效或下次启动生效，不需要重启机器人</span>}
-              </div>
-              <div className="row-actions">
-                <button type="button" className="btn btn-ghost" onClick={() => setDirty({})} disabled={saving}>放弃修改</button>
-                <button type="button" className="btn btn-primary" onClick={() => void save()} disabled={saving}>保存</button>
-              </div>
-            </div>
-          ) : null}
+          <FloatingSaveBar
+            visible={dirtyCount > 0}
+            className="sys-savebar"
+            summary={<>已修改 <strong>{dirtyCount}</strong> 项系统设置</>}
+            extra={restartNeeded ? (
+              <label className="checkline">
+                <input type="checkbox" checked={restartBots} onChange={(event) => setRestartBots(event.target.checked)} />
+                保存后重启受影响的机器人（约 1–2 秒，期间可能漏消息）
+              </label>
+            ) : (
+              <span>这些项即时生效或下次启动生效，不需要重启机器人</span>
+            )}
+            saving={saving}
+            saveLabel="保存修改"
+            onDiscard={() => setDirty({})}
+            onSave={() => void save()}
+          />
         </>
       ) : null}
 

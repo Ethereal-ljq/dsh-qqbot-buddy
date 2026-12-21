@@ -7,6 +7,7 @@ import { useApp } from '../state/AppContext';
 import { BotAvatar } from './BotAvatar';
 import { Mark } from './Mark';
 import { StatusDot } from './Status';
+import { NiceSelect } from './NiceSelect';
 import { ThemeSwitch } from './ThemeSwitch';
 
 const NAV_KEY = 'qqbot.console.sidebar';
@@ -264,14 +265,26 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
                 <span className="scope-global-val">整机全局</span>
               </span>
             ) : (
-              <label className="scope-select">
+              <div className="scope-select">
                 {selectedBot && bots.some(bot => bot.id === selectedBot) && <BotAvatar botId={selectedBot} />}
-                <select
-                  aria-label={canFilter ? '筛选机器人' : '当前机器人'}
-                  className="input select-compact"
+                <NiceSelect
+                  ariaLabel={canFilter ? '筛选机器人' : '当前机器人'}
+                  variant="ghost"
+                  menuAlign="right"
+                  menuMinWidth={190}
                   value={selectedBot}
-                  onChange={(event) => {
-                    const next = event.target.value;
+                  options={[
+                    ...((homeId || requested) && !bots.some(item => item.id === selectedBot)
+                      ? [{ value: selectedBot, label: '未找到机器人', disabled: true }]
+                      : []),
+                    ...(canFilter ? [{ value: '', label: '全部机器人' }] : []),
+                    ...bots.map((bot) => ({
+                      value: bot.id,
+                      label: bot.name,
+                      badge: bot.enabled ? undefined : '已停用',
+                    })),
+                  ]}
+                  onChange={(next) => {
                     if (conversationRoute) {
                       navigate(path + '?bot=' + encodeURIComponent(next));
                       return;
@@ -282,14 +295,8 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
                     }
                     if (confirmDiscard('切换到「' + (state?.bots.find(item => item.id === next)?.name ?? '全部机器人') + '」')) setBotId(next);
                   }}
-                >
-                  {(homeId || requested) && !bots.some(item => item.id === selectedBot) && <option value={selectedBot} disabled>未找到机器人</option>}
-                  {canFilter && <option value="">全部机器人</option>}
-                  {bots.map((bot) => (
-                    <option key={bot.id} value={bot.id}>{bot.name}</option>
-                  ))}
-                </select>
-              </label>
+                />
+              </div>
             )}
             <a href="#/logs?tab=events" className={'sse-pill sse-' + sse} title={sseLabel + ' · 查看实时事件'}>
               <StatusDot tone={sse === 'live' ? 'ok' : sse === 'connecting' ? 'warn' : 'danger'} pulse={sse === 'live'} />

@@ -4,6 +4,7 @@ import { api, toApiError } from '../api/client';
 import type { Member } from '../api/types';
 import { CopyButton } from '../components/CopyButton';
 import { Field } from '../components/Field';
+import { FloatingSaveBar } from '../components/FloatingSaveBar';
 import { fmtTimeSmart, prettyJson } from '../lib/format';
 import { useDraftGuard } from '../state/useDraftGuard';
 
@@ -158,13 +159,17 @@ export function MemberRecord({ member, botId, botName, editing, onBack, onSaved 
           </details>
         </fieldset>
       </section>
-      {edit && <footer className="panel-foot save-bar">
-        {error ? <span role="alert" className="field-error">{error}</span> : <span>{botName} · {dirty ? '有未保存的修改' : '尚未修改'}</span>}
-        <div className="row-actions">
-          <button className="btn" disabled={saving} onClick={onBack}>取消</button>
-          <button className="btn btn-primary" disabled={saving || !dirty} onClick={() => void save()}>{saving ? '保存中…' : '保存'}</button>
-        </div>
-      </footer>}
+      <FloatingSaveBar
+        visible={edit}
+        summary={botName + ' · ' + (dirty ? '群友资料有未保存的修改' : '编辑模式 · 尚未修改')}
+        error={error}
+        saving={saving}
+        saveDisabled={!dirty}
+        discardLabel="取消"
+        saveLabel="保存"
+        onDiscard={onBack}
+        onSave={() => void save()}
+      />
     </div>
   );
 }

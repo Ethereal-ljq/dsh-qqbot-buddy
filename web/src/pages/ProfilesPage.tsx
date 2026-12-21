@@ -21,6 +21,8 @@ import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { Field } from '../components/Field';
 import { PageHeader } from '../components/PageHeader';
+import { NiceSelect } from '../components/NiceSelect';
+import { FloatingSaveBar } from '../components/FloatingSaveBar';
 import { PromptPreview } from '../components/PromptPreview';
 import { ProfileFields, commonSettings } from '../components/ProfileFields';
 import { modelPairError } from '../lib/modelFields';
@@ -480,15 +482,21 @@ export function ProfilesPage() {
       <header className="profile-heading">
         <div className="profile-identity">
           <div className="profile-title-line">
-            <h1 className="page-title">
-              <span>{selected?.name || '配置档'}</span>
-              <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4" stroke="currentColor" strokeWidth="2" fill="none" /></svg>
-              <select aria-label="切换配置档" value={selectedId} disabled={saving || !profiles.length}
-                onChange={event => switchProfile(event.target.value)}>
-                {profiles.map(profile => <option key={profile.id} value={profile.id}>
-                  {profile.name}{profile.isDefault ? ' · 默认' : ''}
-                </option>)}
-              </select>
+            <h1 className="page-title profile-title-picker">
+              <NiceSelect
+                ariaLabel="切换配置档"
+                variant="title"
+                menuMinWidth={220}
+                value={selectedId}
+                disabled={saving || !profiles.length}
+                placeholder="配置档"
+                options={profiles.map((profile) => ({
+                  value: profile.id,
+                  label: profile.name,
+                  badge: profile.isDefault ? '默认' : undefined,
+                }))}
+                onChange={(next) => switchProfile(next)}
+              />
             </h1>
             <details className="profile-actions" onBlur={event => {
               if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
@@ -726,33 +734,26 @@ export function ProfilesPage() {
               )}
             </div>
           </div>
-          {hasChanges && <footer className="panel-foot save-bar">
-            <span className={'save-hint' + (hasChanges ? ' dirty' : '')}>
-              {bot?.name || botId} · {selected.name} · 有未保存的修改
-              {dirtyCount > 0 ? '（' + dirtyCount + ' 项设置）' : ''}
-              {policyError && <span className="field-error" role="alert">{policyError}</span>}
-            </span>
-            <div className="row-actions">
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                disabled={!hasChanges || saving}
-                onClick={() => {
-                  setDirty({});
-                  setName(selected.name);
-                  setIsDefault(selected.isDefault);
-                  setRawText(prettyJson(selected.data));
-                  setRawError(null);
-                  setChangedOnly(false);
-                }}
-              >
-                放弃修改
-              </button>
-              <button type="button" className="btn btn-primary btn-sm" disabled={saving || !hasChanges || !!policyError} onClick={() => void saveProfile()}>
-                {saving ? '保存中…' : '保存修改'}
-              </button>
-            </div>
-          </footer>}
+          <FloatingSaveBar
+            visible={hasChanges}
+            summary={
+              (bot?.name || botId) + ' · ' + selected.name + ' · 有未保存的修改'
+              + (dirtyCount > 0 ? '（' + dirtyCount + ' 项设置）' : '')
+            }
+            error={policyError}
+            saving={saving}
+            saveDisabled={!hasChanges}
+            saveLabel="保存修改"
+            onDiscard={() => {
+              setDirty({});
+              setName(selected.name);
+              setIsDefault(selected.isDefault);
+              setRawText(prettyJson(selected.data));
+              setRawError(null);
+              setChangedOnly(false);
+            }}
+            onSave={() => void saveProfile()}
+          />
         </section>
       ) : (
         <section className="panel">

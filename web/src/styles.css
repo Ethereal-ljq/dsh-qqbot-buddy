@@ -2977,8 +2977,7 @@ button.mode-card:focus-visible { outline: 2px solid var(--accent); outline-offse
 .profile-title-line h1 { font-size: 28px; line-height: 44px; position: relative; }
 .profile-title-line h1 span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profile-title-line h1 svg { flex: none; }
-.profile-title-line select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font-size: var(--text-body); }
-.profile-title-line h1:focus-within { outline: 2px solid var(--accent); border-radius: 8px; }
+.profile-title-line h1.profile-title-picker { line-height: 1.25; }
 .profile-heading .page-meta { color: var(--ink-2); font-size: var(--text-support); display: block; margin-top: 4px; }
 .profile-actions { position: relative; flex: none; }
 .profile-actions summary { display: grid; place-items: center; width: 44px; height: 44px; cursor: pointer; color: var(--ink-3); border-radius: 10px; list-style: none; }

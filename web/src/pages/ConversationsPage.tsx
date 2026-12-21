@@ -24,6 +24,8 @@ import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { Field } from '../components/Field';
 import { MemberPicker } from '../components/MemberPicker';
+import { NiceSelect } from '../components/NiceSelect';
+import { FloatingSaveBar } from '../components/FloatingSaveBar';
 import { PageHeader } from '../components/PageHeader';
 import { Badge } from '../components/Status';
 import { Tabs } from '../components/Tabs';
@@ -256,16 +258,18 @@ function ConversationDetailView({ botId, peer, onBack, onChanged }: DetailViewPr
         actions={(
           <div className="row-actions">
             <button type="button" className="btn btn-sm" onClick={onBack}>← 返回列表</button>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              disabled={saving || !dirty}
-              onClick={() => void save()}
-            >
-              {saving ? '保存中…' : '保存设置'}
-            </button>
           </div>
         )}
+      />
+
+      <FloatingSaveBar
+        visible={dirty || saving}
+        summary={detail.row.displayName + ' · 有未保存的会话设置（保存后 0 秒热生效）'}
+        saving={saving}
+        saveDisabled={!dirty}
+        saveLabel="保存设置"
+        onDiscard={() => { hydrate(detail); setSaveError(null); }}
+        onSave={() => void save()}
       />
 
       {saveError ? <ErrorNote error={saveError} /> : null}
@@ -292,19 +296,20 @@ function ConversationDetailView({ botId, peer, onBack, onChanged }: DetailViewPr
             </Field>
 
             <Field label="绑定配置档" htmlFor="conv-profile" help={'当前生效：' + detail.row.profileName}>
-              <select
+              <NiceSelect
                 id="conv-profile"
-                className="input"
+                ariaLabel="绑定配置档"
                 value={profileId}
-                onChange={(e) => setProfileId(e.target.value)}
-              >
-                <option value="">继承默认 / 通配规则（{detail.row.profileName}）</option>
-                {detail.profiles.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}{p.isDefault ? '（默认档）' : ''}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: '', label: '继承默认 / 通配规则（' + detail.row.profileName + '）' },
+                  ...detail.profiles.map((p) => ({
+                    value: p.id,
+                    label: p.name,
+                    badge: p.isDefault ? '默认档' : undefined,
+                  })),
+                ]}
+                onChange={(next) => setProfileId(next)}
+              />
             </Field>
 
             <Field label="允许机器人响应" help={enabled ? '已启用；若当前渠道为白名单模式，保存时将自动确保它在白名单中。' : '停用后 0 秒生效，机器人将忽略该会话的所有消息。'}>
@@ -339,142 +344,152 @@ function ConversationDetailView({ botId, peer, onBack, onChanged }: DetailViewPr
           </header>
           <div className="panel-pad conv-overrides-grid">
             <Field label="自动回复总开关" htmlFor="ov-reply-enabled">
-              <select
+              <NiceSelect
                 id="ov-reply-enabled"
-                className="input"
+                ariaLabel="自动回复总开关"
                 value={boolToSelect(overrides.replyEnabled as boolean | undefined)}
-                onChange={(e) => setOverrideField('replyEnabled', selectToBool(e.target.value))}
-              >
-                <option value="">继承配置档（当前：{eff.replyEnabled ? '开启' : '暂停'}）</option>
-                <option value="true">开启回复</option>
-                <option value="false">暂停回复（只收不发）</option>
-              </select>
+                options={[
+                  { value: '', label: '继承配置档（当前：' + (eff.replyEnabled ? '开启' : '暂停') + '）' },
+                  { value: 'true', label: '开启回复' },
+                  { value: 'false', label: '暂停回复（只收不发）' },
+                ]}
+                onChange={(next) => setOverrideField('replyEnabled', selectToBool(next))}
+              />
             </Field>
 
             <Field label="回复触发模式" htmlFor="ov-reply-mode">
-              <select
+              <NiceSelect
                 id="ov-reply-mode"
-                className="input"
+                ariaLabel="回复触发模式"
                 value={String(overrides.replyMode || '')}
-                onChange={(e) => setOverrideField('replyMode', e.target.value || null)}
-              >
-                <option value="">继承配置档（当前：{REPLY_LABELS[eff.replyMode] || eff.replyMode}）</option>
-                <option value="adaptive">自适应（推荐）</option>
-                <option value="mention">仅 @ 或引用时回</option>
-                <option value="always">每条都回</option>
-                <option value="probability">按概率</option>
-                <option value="interval">按间隔</option>
-              </select>
+                options={[
+                  { value: '', label: '继承配置档（当前：' + (REPLY_LABELS[eff.replyMode] || eff.replyMode) + '）' },
+                  { value: 'adaptive', label: '自适应（推荐）' },
+                  { value: 'mention', label: '仅 @ 或引用时回' },
+                  { value: 'always', label: '每条都回' },
+                  { value: 'probability', label: '按概率' },
+                  { value: 'interval', label: '按间隔' },
+                ]}
+                onChange={(next) => setOverrideField('replyMode', next || null)}
+              />
             </Field>
 
             <Field label="图像生成与改图" htmlFor="ov-imagegen">
-              <select
+              <NiceSelect
                 id="ov-imagegen"
-                className="input"
+                ariaLabel="图像生成与改图"
                 value={boolToSelect(overrides.imagegenEnabled as boolean | undefined)}
-                onChange={(e) => setOverrideField('imagegenEnabled', selectToBool(e.target.value))}
-              >
-                <option value="">继承配置档（当前：{eff.imagegenEnabled ? '允许' : '关闭'}）</option>
-                <option value="true">允许生图/改图</option>
-                <option value="false">禁止生图/改图</option>
-              </select>
+                options={[
+                  { value: '', label: '继承配置档（当前：' + (eff.imagegenEnabled ? '允许' : '关闭') + '）' },
+                  { value: 'true', label: '允许生图/改图' },
+                  { value: 'false', label: '禁止生图/改图' },
+                ]}
+                onChange={(next) => setOverrideField('imagegenEnabled', selectToBool(next))}
+              />
             </Field>
 
             {isGroup ? (
               <Field label="查看群友头像范围" htmlFor="ov-avatar-scope">
-                <select
+                <NiceSelect
                   id="ov-avatar-scope"
-                  className="input"
+                  ariaLabel="查看群友头像范围"
                   value={String(overrides.avatarScope || '')}
-                  onChange={(e) => setOverrideField('avatarScope', e.target.value || null)}
-                >
-                  <option value="">继承配置档（当前：{eff.avatarScope === 'group' ? '允许同群' : '仅限本人'}）</option>
-                  <option value="group">允许查看同群成员头像</option>
-                  <option value="self">仅允许查看发言人本人头像</option>
-                </select>
+                  options={[
+                    { value: '', label: '继承配置档（当前：' + (eff.avatarScope === 'group' ? '允许同群' : '仅限本人') + '）' },
+                    { value: 'group', label: '允许查看同群成员头像' },
+                    { value: 'self', label: '仅允许查看发言人本人头像' },
+                  ]}
+                  onChange={(next) => setOverrideField('avatarScope', next || null)}
+                />
               </Field>
             ) : null}
 
             {isGroup ? (
               <Field label="近期图片引用范围" htmlFor="ov-recent-scope">
-                <select
+                <NiceSelect
                   id="ov-recent-scope"
-                  className="input"
+                  ariaLabel="近期图片引用范围"
                   value={String(overrides.recentScope || '')}
-                  onChange={(e) => setOverrideField('recentScope', e.target.value || null)}
-                >
-                  <option value="">继承配置档（当前：{eff.recentScope === 'peer' ? '同群共享' : '仅限本人'}）</option>
-                  <option value="peer">同群共享近期图片</option>
-                  <option value="self">仅限本人近期图片</option>
-                </select>
+                  options={[
+                    { value: '', label: '继承配置档（当前：' + (eff.recentScope === 'peer' ? '同群共享' : '仅限本人') + '）' },
+                    { value: 'peer', label: '同群共享近期图片' },
+                    { value: 'self', label: '仅限本人近期图片' },
+                  ]}
+                  onChange={(next) => setOverrideField('recentScope', next || null)}
+                />
               </Field>
             ) : null}
 
             {isGroup ? (
               <Field label="定时群日报" htmlFor="ov-daily">
-                <select
+                <NiceSelect
                   id="ov-daily"
-                  className="input"
+                  ariaLabel="定时群日报"
                   value={boolToSelect(overrides.dailyEnabled as boolean | undefined)}
-                  onChange={(e) => setOverrideField('dailyEnabled', selectToBool(e.target.value))}
-                >
-                  <option value="">继承配置档（当前：{eff.dailyEnabled ? '开启' : '关闭'}）</option>
-                  <option value="true">开启群日报</option>
-                  <option value="false">暂停本群日报</option>
-                </select>
+                  options={[
+                    { value: '', label: '继承配置档（当前：' + (eff.dailyEnabled ? '开启' : '关闭') + '）' },
+                    { value: 'true', label: '开启群日报' },
+                    { value: 'false', label: '暂停本群日报' },
+                  ]}
+                  onChange={(next) => setOverrideField('dailyEnabled', selectToBool(next))}
+                />
               </Field>
             ) : null}
 
             <Field label="记忆写入与修改权限" htmlFor="ov-mem-write">
-              <select
+              <NiceSelect
                 id="ov-mem-write"
-                className="input"
+                ariaLabel="记忆写入与修改权限"
                 value={String(overrides.memoryWrite || '')}
-                onChange={(e) => setOverrideField('memoryWrite', e.target.value || null)}
-              >
-                <option value="">默认（全体成员可触发记忆写入）</option>
-                <option value="all">全体成员</option>
-                <option value="admin">仅管理员</option>
-              </select>
+                options={[
+                  { value: '', label: '默认（全体成员可触发记忆写入）' },
+                  { value: 'all', label: '全体成员' },
+                  { value: 'admin', label: '仅管理员' },
+                ]}
+                onChange={(next) => setOverrideField('memoryWrite', next || null)}
+              />
             </Field>
 
             <Field label="知识库写入权限" htmlFor="ov-kb-write" help="规则(rule)与置顶(pinned)知识始终仅限管理员写入。">
-              <select
+              <NiceSelect
                 id="ov-kb-write"
-                className="input"
+                ariaLabel="知识库写入权限"
                 value={String(overrides.kbWrite || '')}
-                onChange={(e) => setOverrideField('kbWrite', e.target.value || null)}
-              >
-                <option value="">默认（全体成员可写普通知识）</option>
-                <option value="all">全体成员</option>
-                <option value="admin">仅管理员</option>
-              </select>
+                options={[
+                  { value: '', label: '默认（全体成员可写普通知识）' },
+                  { value: 'all', label: '全体成员' },
+                  { value: 'admin', label: '仅管理员' },
+                ]}
+                onChange={(next) => setOverrideField('kbWrite', next || null)}
+              />
             </Field>
 
             <Field label="宿主 Shell / Skill 执行" htmlFor="ov-shell" help="私人小群可按需放开；公开大群建议保持关闭。">
-              <select
+              <NiceSelect
                 id="ov-shell"
-                className="input"
+                ariaLabel="宿主 Shell / Skill 执行"
                 value={boolToSelect(overrides.shellEnabled as boolean | undefined)}
-                onChange={(e) => setOverrideField('shellEnabled', selectToBool(e.target.value))}
-              >
-                <option value="">继承配置档（当前：{eff.shellEnabled ? '允许' : '关闭'}）</option>
-                <option value="true">允许本群使用 Shell</option>
-                <option value="false">禁止本群使用 Shell</option>
-              </select>
+                options={[
+                  { value: '', label: '继承配置档（当前：' + (eff.shellEnabled ? '允许' : '关闭') + '）' },
+                  { value: 'true', label: '允许本群使用 Shell' },
+                  { value: 'false', label: '禁止本群使用 Shell' },
+                ]}
+                onChange={(next) => setOverrideField('shellEnabled', selectToBool(next))}
+              />
             </Field>
 
             <Field label="记忆与知识库隔离模式" htmlFor="ov-data-mode">
-              <select
+              <NiceSelect
                 id="ov-data-mode"
-                className="input"
+                ariaLabel="记忆与知识库隔离模式"
                 value={String(overrides.dataMode || '')}
-                onChange={(e) => setOverrideField('dataMode', e.target.value || null)}
-              >
-                <option value="">继承默认（当前：{eff.dataMode === 'strict' ? '严格本群独立' : '共享可读'}）</option>
-                <option value="shared">共享（可读本机共享记忆与知识）</option>
-                <option value="strict">严格独立（仅限本群私有记忆与知识）</option>
-              </select>
+                options={[
+                  { value: '', label: '继承默认（当前：' + (eff.dataMode === 'strict' ? '严格本群独立' : '共享可读') + '）' },
+                  { value: 'shared', label: '共享（可读本机共享记忆与知识）' },
+                  { value: 'strict', label: '严格独立（仅限本群私有记忆与知识）' },
+                ]}
+                onChange={(next) => setOverrideField('dataMode', next || null)}
+              />
             </Field>
           </div>
         </section>
@@ -824,17 +839,20 @@ export function ConversationsPage() {
                 <strong>群聊准入策略</strong>
                 <span className="muted">不同机器人的群 OpenID 相互独立</span>
               </div>
-              <select
-                className="input select-compact"
-                aria-label="群聊准入策略"
+              <NiceSelect
+                variant="compact"
+                ariaLabel="群聊准入策略"
+                menuAlign="right"
+                menuMinWidth={200}
                 value={data.access.group.mode}
                 disabled={savingAccess}
-                onChange={(e) => handleModeChange('group', e.target.value as BotAccessMode)}
-              >
-                <option value="allowlist">仅白名单（{data.access.group.allow.length} 个）</option>
-                <option value="open">全部放行（危险）</option>
-                <option value="disabled">全部关闭</option>
-              </select>
+                options={[
+                  { value: 'allowlist', label: '仅白名单', badge: data.access.group.allow.length + ' 个' },
+                  { value: 'open', label: '全部放行（危险）' },
+                  { value: 'disabled', label: '全部关闭' },
+                ]}
+                onChange={(next) => handleModeChange('group', next as BotAccessMode)}
+              />
             </div>
 
             <div className="conv-access-item">
@@ -842,17 +860,20 @@ export function ConversationsPage() {
                 <strong>私聊准入策略</strong>
                 <span className="muted">控制谁可以私聊本机器人</span>
               </div>
-              <select
-                className="input select-compact"
-                aria-label="私聊准入策略"
+              <NiceSelect
+                variant="compact"
+                ariaLabel="私聊准入策略"
+                menuAlign="right"
+                menuMinWidth={200}
                 value={data.access.c2c.mode}
                 disabled={savingAccess}
-                onChange={(e) => handleModeChange('c2c', e.target.value as BotAccessMode)}
-              >
-                <option value="allowlist">仅白名单（{data.access.c2c.allow.length} 个）</option>
-                <option value="open">全部放行（危险）</option>
-                <option value="disabled">全部关闭</option>
-              </select>
+                options={[
+                  { value: 'allowlist', label: '仅白名单', badge: data.access.c2c.allow.length + ' 个' },
+                  { value: 'open', label: '全部放行（危险）' },
+                  { value: 'disabled', label: '全部关闭' },
+                ]}
+                onChange={(next) => handleModeChange('c2c', next as BotAccessMode)}
+              />
             </div>
           </div>
 
@@ -902,15 +923,16 @@ export function ConversationsPage() {
           </header>
           <div className="panel-pad conv-add-grid">
             <Field label="类型" htmlFor="add-kind">
-              <select
+              <NiceSelect
                 id="add-kind"
-                className="input"
+                ariaLabel="会话类型"
                 value={addKind}
-                onChange={(e) => setAddKind(e.target.value as 'group' | 'c2c')}
-              >
-                <option value="group">群聊</option>
-                <option value="c2c">私聊</option>
-              </select>
+                options={[
+                  { value: 'group', label: '群聊' },
+                  { value: 'c2c', label: '私聊' },
+                ]}
+                onChange={(next) => setAddKind(next as 'group' | 'c2c')}
+              />
             </Field>
             <Field label="OpenID" htmlFor="add-openid" required>
               <input
@@ -931,17 +953,20 @@ export function ConversationsPage() {
               />
             </Field>
             <Field label="绑定配置档（可选）" htmlFor="add-profile">
-              <select
+              <NiceSelect
                 id="add-profile"
-                className="input"
+                ariaLabel="绑定配置档"
                 value={addProfileId}
-                onChange={(e) => setAddProfileId(e.target.value)}
-              >
-                <option value="">使用默认配置档</option>
-                {(data?.profiles ?? []).map((p) => (
-                  <option key={p.id} value={p.id}>{p.name}{p.isDefault ? '（默认）' : ''}</option>
-                ))}
-              </select>
+                options={[
+                  { value: '', label: '使用默认配置档' },
+                  ...(data?.profiles ?? []).map((p) => ({
+                    value: p.id,
+                    label: p.name,
+                    badge: p.isDefault ? '默认' : undefined,
+                  })),
+                ]}
+                onChange={(next) => setAddProfileId(next)}
+              />
             </Field>
           </div>
           <div className="panel-pad conv-add-actions">

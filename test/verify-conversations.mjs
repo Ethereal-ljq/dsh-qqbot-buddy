@@ -112,17 +112,30 @@ try {
   await page.locator('#ov-mem-write').selectOption('admin');
   await page.locator('#ov-shell').selectOption('true');
 
-  // 使用 MemberPicker 选取「阿岚」作为本群管理员
+  // 使用 MemberPicker 选取「阿岚」作为本群管理员（下拉面板 Portal 挂载在 body，不被卡片裁剪）
   const adminPicker = page.getByLabel('本群管理员选择器');
   assert.ok((await adminPicker.innerText()).includes('七七'), '全机管理员应以锁定标签展示');
   await adminPicker.locator('.mp-search').click();
-  await adminPicker.getByRole('option', { name: /阿岚/ }).click();
+  const mpDropdown = page.locator('.mp-dropdown');
+  await mpDropdown.waitFor();
+  if (shots) await page.screenshot({ path: join(shots, 'member-picker-open.png') });
+  await mpDropdown.getByRole('option', { name: /阿岚/ }).click();
   assert.ok((await adminPicker.locator('.mp-chips').innerText()).includes('阿岚'));
 
-  if (shots) await page.screenshot({ path: join(shots, 'conversation-detail.png'), fullPage: true });
+  // 确认统一悬浮保存栏可见
+  await page.locator('.fsb-dock').waitFor();
+  if (shots) await page.screenshot({ path: join(shots, 'conversation-detail.png') });
 
-  // 直接点击保存（无多步审批仪式）
-  await page.getByRole('button', { name: '保存设置' }).click();
+  // 顺手打开顶栏机器人下拉框截图核验 NiceSelect
+  if (shots) {
+    await page.locator('.topbar .scope-select .ns-native').dispatchEvent('mousedown');
+    await page.locator('.ns-menu').waitFor();
+    await page.screenshot({ path: join(shots, 'topbar-niceselect.png') });
+    await page.keyboard.press('Escape');
+  }
+
+  // 直接点击悬浮保存栏的「保存设置」（无多步审批仪式）
+  await page.locator('.fsb-dock').getByRole('button', { name: '保存设置' }).click();
   await page.getByText('已保存并即时生效').waitFor();
 
   // 校验 DB 持久化与热生效

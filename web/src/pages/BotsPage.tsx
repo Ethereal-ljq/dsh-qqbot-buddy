@@ -28,6 +28,7 @@ import { ErrorNote } from '../components/ErrorNote';
 import { Field } from '../components/Field';
 import { MemberPicker } from '../components/MemberPicker';
 import { PageHeader } from '../components/PageHeader';
+import { FloatingSaveBar } from '../components/FloatingSaveBar';
 import { Badge, StatusDot, qqTone, runtimeTone } from '../components/Status';
 import { actionFeedback, summarizeActionResult } from '../lib/actions';
 import { fmtTimeSmart, truncate } from '../lib/format';
@@ -124,11 +125,15 @@ function BotAdminSettings({ botId }: { botId: string }) {
             />
           </Field>
           {saveAction.error ? <ErrorNote error={saveAction.error} /> : null}
-          <div className="row-actions detail-actions">
-            <button type="button" className="btn btn-sm btn-primary" disabled={saveAction.busy || Object.keys(dirty).length === 0} onClick={() => void save()}>
-              {saveAction.busy ? '保存中…' : '保存管理员设置'}
-            </button>
-          </div>
+          <FloatingSaveBar
+            visible={Object.keys(dirty).length > 0 || saveAction.busy}
+            summary={'机器人管理员设置 · 已修改 ' + Object.keys(dirty).length + ' 项'}
+            saving={saveAction.busy}
+            saveDisabled={Object.keys(dirty).length === 0}
+            saveLabel="保存管理员设置"
+            onDiscard={() => setDirty({})}
+            onSave={() => void save()}
+          />
         </>
       ) : null}
     </section>

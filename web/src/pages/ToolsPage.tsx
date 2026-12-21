@@ -27,6 +27,8 @@ import { DataTable, type Column } from '../components/DataTable';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { PageHeader } from '../components/PageHeader';
+import { NiceSelect } from '../components/NiceSelect';
+import { FloatingSaveBar } from '../components/FloatingSaveBar';
 import { Badge } from '../components/Status';
 import { SourceTag } from '../components/Status';
 import { Tabs } from '../components/Tabs';
@@ -844,17 +846,20 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
             <span className="ws-guard-title">工作区路径围栏</span>
             <span className="tool-acc-desc">限制文件读写目录边界，防止越界访问宿主机；开放群聊建议保持「仅当前会话工作区」</span>
           </div>
-          <select
-            className="input select-compact"
-            aria-label="工作区路径范围"
+          <NiceSelect
+            variant="compact"
+            ariaLabel="工作区路径范围"
+            menuAlign="right"
+            menuMinWidth={200}
             value={wsGuard.scope}
             disabled={!toolsDraft}
-            onChange={(event) => setWorkspaceScope(event.target.value as WorkspaceScope)}
-          >
-            <option value="session">仅当前会话工作区</option>
-            <option value="paths">会话 + 指定目录</option>
-            <option value="unrestricted">不限路径</option>
-          </select>
+            options={[
+              { value: 'session', label: '仅当前会话工作区' },
+              { value: 'paths', label: '会话 + 指定目录' },
+              { value: 'unrestricted', label: '不限路径' },
+            ]}
+            onChange={(next) => setWorkspaceScope(next as WorkspaceScope)}
+          />
         </div>
         {wsGuard.scope === 'paths' ? (
           <div className="ws-guard-paths">
@@ -1446,16 +1451,23 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
           {toolsDirty && <Badge tone="warn">工具未保存</Badge>}
           {skillsDirty && <Badge tone="warn">技能未保存</Badge>}</span>}
         actions={tab !== 'sessions' && (
-          <label className="scope-select">
+          <div className="scope-select">
             <span className="scope-select-label">配置档</span>
-            <select className="input select-compact" value={profileId}
-              aria-label={tab === 'tools' ? '策略作用域配置档' : '技能策略配置档'}
-              disabled={savingTools || savingSkills} onChange={event => switchPolicy(event.target.value)}>
-              {profiles.map(profile => <option key={profile.id} value={profile.id}>
-                {profile.name}{profile.isDefault ? '（默认）' : ''}
-              </option>)}
-            </select>
-          </label>
+            <NiceSelect
+              variant="compact"
+              ariaLabel={tab === 'tools' ? '策略作用域配置档' : '技能策略配置档'}
+              menuAlign="right"
+              menuMinWidth={200}
+              value={profileId}
+              disabled={savingTools || savingSkills}
+              options={profiles.map((profile) => ({
+                value: profile.id,
+                label: profile.name,
+                badge: profile.isDefault ? '默认' : undefined,
+              }))}
+              onChange={(next) => switchPolicy(next)}
+            />
+          </div>
         )}
       />
 
@@ -1495,22 +1507,22 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
             </div>
 
             <div className="tools-sticky-right">
-              <select
-                className="input select-compact"
-                aria-label="策略模式"
-                title={toolsDraft?.mode === 'deny'
-                  ? '黑名单：只屏蔽勾选的工具，其余按能力开关放行'
-                  : '白名单：只放行勾选的工具；列表为空时按能力开关放行'}
+              <NiceSelect
+                variant="compact"
+                ariaLabel="策略模式"
+                menuAlign="right"
+                menuMinWidth={210}
                 value={toolsDraft?.mode ?? 'allow'}
                 disabled={!toolsDraft}
-                onChange={(event) => {
-                  const mode = event.target.value === 'deny' ? 'deny' : 'allow';
+                options={[
+                  { value: 'allow', label: '白名单模式', description: '仅放行勾选的工具；列表为空时按能力开关放行' },
+                  { value: 'deny', label: '黑名单模式', description: '只屏蔽勾选的工具，其余按能力开关放行' },
+                ]}
+                onChange={(next) => {
+                  const mode = next === 'deny' ? 'deny' : 'allow';
                   setToolsDraft((prev) => (prev ? { ...prev, mode } : prev));
                 }}
-              >
-                <option value="allow">白名单模式</option>
-                <option value="deny">黑名单模式</option>
-              </select>
+              />
 
               <div className="tools-more-wrap" ref={moreRef}>
                 <button
@@ -1539,18 +1551,19 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
                   </div>
                 ) : null}
               </div>
-
-              {toolsDirty ? (
-                <>
-                  <span className="dirty-flag">未保存</span>
-                  <button type="button" className="btn btn-sm btn-ghost" disabled={savingTools} onClick={resetToolsDraft}>放弃</button>
-                </>
-              ) : null}
-              <button type="button" className="btn btn-sm btn-primary" disabled={!toolsDirty || savingTools} onClick={() => void saveTools()}>
-                {savingTools ? '保存中…' : toolsDirty ? '保存策略' : '已保存'}
-              </button>
             </div>
           </div>
+
+          <FloatingSaveBar
+            visible={toolsDirty || savingTools}
+            summary="工具策略有未保存修改（保存后按配置档即时生效）"
+            saving={savingTools}
+            saveDisabled={!toolsDirty}
+            discardLabel="放弃"
+            saveLabel="保存策略"
+            onDiscard={resetToolsDraft}
+            onSave={() => void saveTools()}
+          />
 
           {discoveryNote !== '' ? (
             <div className="note note-pending">
@@ -1632,38 +1645,38 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
             </div>
 
             <div className="tools-sticky-right">
-              <select
-                className="input select-compact"
-                aria-label="技能可见策略"
+              <NiceSelect
+                variant="compact"
+                ariaLabel="技能可见策略"
+                menuAlign="right"
+                menuMinWidth={190}
                 value={skillsDraft?.mode ?? 'all'}
                 disabled={!skillsDraft}
-                onChange={(event) => {
-                  const mode = event.target.value === 'allow' ? 'allow' : 'all';
+                options={[
+                  { value: 'all', label: '全部可见' },
+                  { value: 'allow', label: '仅白名单' },
+                ]}
+                onChange={(next) => {
+                  const mode = next === 'allow' ? 'allow' : 'all';
                   setSkillsDraft((prev) => (prev ? { ...prev, mode } : prev));
                 }}
-              >
-                <option value="all">全部可见</option>
-                <option value="allow">仅白名单</option>
-              </select>
+              />
               <button type="button" className="btn btn-sm btn-ghost" disabled={discovering} onClick={() => void rediscover()}>
                 {discovering ? '刷新中…' : '刷新发现'}
               </button>
-              {skillsDirty ? (
-                <>
-                  <span className="dirty-flag">未保存</span>
-                  <button type="button" className="btn btn-sm btn-ghost" disabled={savingSkills} onClick={resetSkillsDraft}>放弃</button>
-                </>
-              ) : null}
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                disabled={!skillsDirty || savingSkills}
-                onClick={() => void saveSkills()}
-              >
-                {savingSkills ? '保存中…' : skillsDirty ? '保存策略' : '已保存'}
-              </button>
             </div>
           </div>
+
+          <FloatingSaveBar
+            visible={skillsDirty || savingSkills}
+            summary="技能可见策略有未保存修改"
+            saving={savingSkills}
+            saveDisabled={!skillsDirty}
+            discardLabel="放弃"
+            saveLabel="保存策略"
+            onDiscard={resetSkillsDraft}
+            onSave={() => void saveSkills()}
+          />
 
           {skills.error?.unimplemented ? (
             <section className="panel"><div className="panel-pad">

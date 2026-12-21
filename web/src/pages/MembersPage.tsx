@@ -16,6 +16,7 @@ import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { MemberMark, MemberRecord, memberSummary } from './MemberRecord';
 import { PageHeader } from '../components/PageHeader';
+import { NiceSelect } from '../components/NiceSelect';
 import { Badge } from '../components/Status';
 import { fmtTimeSmart, prettyJson } from '../lib/format';
 import { confirmDiscard, currentPath, currentQuery, navigate } from '../router';
@@ -282,19 +283,21 @@ export function MembersPage() {
               <p className="panel-desc">共 {members.data?.length ?? 0} 人；按当前机器人独立管理。</p>
             </div>
             <div className="panel-tools">
-              <select
-                className="input select-compact"
-                aria-label="按群聊筛选群友"
+              <NiceSelect
+                variant="compact"
+                ariaLabel="按群聊筛选群友"
+                menuMinWidth={210}
                 value={selectedGroup}
-                onChange={(event) => setSelectedGroup(event.target.value)}
-              >
-                <option value="">全部群聊</option>
-                {(groupsReq.data ?? []).map((g) => (
-                  <option key={g.peer} value={g.peer}>
-                    {(g.name || '群 ' + shortPeerId(g.peer)) + ' (' + g.memberCount + '人)'}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: '', label: '全部群聊' },
+                  ...(groupsReq.data ?? []).map((g) => ({
+                    value: g.peer,
+                    label: g.name || '群 ' + shortPeerId(g.peer),
+                    badge: g.memberCount + '人',
+                  })),
+                ]}
+                onChange={(next) => setSelectedGroup(next)}
+              />
               <label className="toolbar-search">
                 <span className="search-icon" aria-hidden="true">⌕</span>
                 <input

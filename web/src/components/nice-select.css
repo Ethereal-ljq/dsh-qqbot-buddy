@@ -1,0 +1,272 @@
+/* components/nice-select.css —— 统一的主题化自定义下拉框样式 */
+
+.ns-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  user-select: none;
+}
+
+.ns-display {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  border-radius: 10px;
+  border: 1px solid var(--line, var(--border));
+  background: var(--panel, var(--surface, var(--bg)));
+  color: var(--ink, inherit);
+  font-size: var(--text-ui, 13.5px);
+  font-weight: 500;
+  padding: 7px 11px 7px 12px;
+  min-height: 36px;
+  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+}
+
+.ns-wrap:hover:not(.is-disabled) .ns-display {
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 45%, var(--line, #d1d5db));
+  background: var(--panel-hover, var(--surface, var(--bg)));
+}
+
+.ns-wrap:focus-within .ns-display,
+.ns-wrap.is-open .ns-display {
+  border-color: var(--accent, #6366f1);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #6366f1) 16%, transparent);
+}
+
+.ns-wrap.is-disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
+/* 默认表单全宽态 */
+.ns-variant-default {
+  width: 100%;
+}
+
+/* 紧凑工具栏态（筛选栏、顶栏等） */
+.ns-variant-compact .ns-display {
+  min-height: 34px;
+  padding: 5px 10px 5px 11px;
+  font-size: var(--text-support, 13px);
+  border-radius: 9px;
+}
+
+/* 顶栏机器人切换 / 幽灵药丸态 */
+.ns-variant-ghost .ns-display {
+  border-color: transparent;
+  background: transparent;
+  padding: 5px 10px 5px 8px;
+  min-height: 36px;
+  font-size: var(--text-body, 14px);
+  font-weight: 600;
+  border-radius: 10px;
+}
+
+.ns-variant-ghost:hover:not(.is-disabled) .ns-display,
+.ns-variant-ghost.is-open .ns-display {
+  background: var(--panel-hover, rgba(127, 127, 127, 0.08));
+  border-color: var(--line, transparent);
+}
+
+/* 配置档大标题切换态（替代原生透明覆盖 select） */
+.ns-variant-title .ns-display {
+  border-color: transparent;
+  background: transparent;
+  padding: 2px 10px 2px 6px;
+  margin-left: -6px;
+  min-height: 44px;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  border-radius: 12px;
+  gap: 8px;
+}
+
+.ns-variant-title:hover:not(.is-disabled) .ns-display,
+.ns-variant-title.is-open .ns-display {
+  background: var(--panel-hover, rgba(99, 102, 241, 0.08));
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 30%, transparent);
+}
+
+.ns-variant-title .ns-chevron {
+  width: 20px;
+  height: 20px;
+  opacity: 0.7;
+}
+
+.ns-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.ns-badge {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent, #6366f1) 12%, transparent);
+  color: var(--accent, #6366f1);
+}
+
+.ns-chevron {
+  flex: none;
+  color: var(--ink-3, var(--muted, #6b7280));
+  transition: transform 160ms ease, color 140ms ease;
+}
+
+.ns-wrap.is-open .ns-chevron {
+  transform: rotate(180deg);
+  color: var(--accent, #6366f1);
+}
+
+.ns-native {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.ns-wrap.is-disabled .ns-native {
+  cursor: not-allowed;
+}
+
+/* Portal 弹出菜单 */
+.ns-menu {
+  position: fixed;
+  z-index: 1250;
+  padding: 6px;
+  border-radius: 13px;
+  border: 1px solid var(--line, var(--border));
+  background: var(--panel, var(--surface, #ffffff));
+  color: var(--ink, inherit);
+  box-shadow: var(--shadow-pop, 0 16px 40px rgba(15, 23, 42, 0.16));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: ns-pop-in 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transform-origin: top center;
+}
+
+.ns-menu.ns-menu-above {
+  transform-origin: bottom center;
+}
+
+@keyframes ns-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ns-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--ink, inherit);
+  padding: 8px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  font-size: var(--text-ui, 13.5px);
+  line-height: 1.35;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.ns-option:hover:not(:disabled),
+.ns-option.is-active:not(:disabled) {
+  background: var(--panel-hover, rgba(127, 127, 127, 0.09));
+}
+
+.ns-option.is-selected {
+  background: color-mix(in srgb, var(--accent, #6366f1) 12%, transparent);
+  color: var(--accent, #6366f1);
+  font-weight: 600;
+}
+
+.ns-option.is-selected:hover:not(:disabled),
+.ns-option.is-selected.is-active:not(:disabled) {
+  background: color-mix(in srgb, var(--accent, #6366f1) 17%, transparent);
+}
+
+.ns-option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ns-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ns-option-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ns-option-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ns-option-badge {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent, #6366f1) 14%, transparent);
+  color: var(--accent, #6366f1);
+}
+
+.ns-option-desc {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-3, var(--muted, #6b7280));
+  white-space: normal;
+}
+
+.ns-check {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent, #6366f1);
+}
+
+@media (max-width: 720px) {
+  .ns-variant-title .ns-display {
+    font-size: 22px;
+  }
+}

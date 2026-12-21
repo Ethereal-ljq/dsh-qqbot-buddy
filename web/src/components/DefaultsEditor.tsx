@@ -11,6 +11,7 @@ import type { ApplyDefaultsResult, SchemaItem, SystemDefaultsPayload } from '../
 import { ConfirmDialog } from './ConfirmDialog';
 import { EmptyState } from './EmptyState';
 import { ErrorNote } from './ErrorNote';
+import { FloatingSaveBar } from './FloatingSaveBar';
 import { SchemaForm } from './SchemaForm';
 import { modelPairError } from '../lib/modelFields';
 import { Tabs } from './Tabs';
@@ -190,9 +191,6 @@ export function DefaultsEditor() {
           <button type="button" className="btn btn-sm btn-ghost" onClick={() => setResetOpen(true)} disabled={busy !== '' || saving || payload.leaves === 0}>
             重置为内置默认
           </button>
-          <button type="button" className="btn btn-sm btn-primary" onClick={() => void save()} disabled={dirtyCount === 0 || saving || busy !== ''}>
-            {saving ? '保存中…' : dirtyCount > 0 ? '保存 ' + dirtyCount + ' 项' : '已保存'}
-          </button>
         </div>
       </header>
       <div className="panel-pad">
@@ -242,13 +240,15 @@ export function DefaultsEditor() {
           </section>
         ))}
 
-        {dirtyCount > 0 ? (
-          <div className="row-actions defaults-actions">
-            <span className="muted">已修改 {dirtyCount} 项（保存后只影响之后新建的机器人/配置档）</span>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setDirty({})} disabled={saving}>放弃修改</button>
-            <button type="button" className="btn btn-sm btn-primary" onClick={() => void save()} disabled={saving}>保存</button>
-          </div>
-        ) : null}
+        <FloatingSaveBar
+          visible={dirtyCount > 0 || saving}
+          summary={'全局新建模板 · 已修改 ' + dirtyCount + ' 项（只影响之后新建的机器人/配置档）'}
+          saving={saving}
+          saveDisabled={dirtyCount === 0 || busy !== ''}
+          saveLabel={'保存 ' + dirtyCount + ' 项'}
+          onDiscard={() => setDirty({})}
+          onSave={() => void save()}
+        />
       </div>
 
       <ConfirmDialog

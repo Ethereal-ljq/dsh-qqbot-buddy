@@ -320,3 +320,57 @@ test('视觉模型留空时 qqbot_view_avatar 优先回落到当前会话或配�
   assert.match(unsupported.text, /不支持图片输入/);
   assert.match(unsupported.text, /不要猜测/);
 });
+
+test('主对话模型支持图片输入且非独立视觉模式时，qqbot_view_avatar 直接返回头像图片块给主模型', async () => {
+  const { state, begin, load, agent } = rig();
+  // 注入支持 image 模态的宿主 llm 与完整 attachment 元数据
+  const origSave = state.saved;
+  const fullRef = { attachmentId: 'att-avatar-1', mediaType: 'image/png', bytes: 12, width: 64, height: 64 };
+  const avatars = createMemberAvatars({ now: () => state.now, fetchImage: async () => (
+    new Response(Buffer.from('89504e470d0a1a0a00000000', 'hex'), { headers: { 'content-type': 'image/png' } })
+  ) });
+  const routes = createReplyRoutes();
+  const member = { botId: 'bot', id: 1, openid: 'self' };
+  const token = avatars.remember(member, 'app', 'https://q.qlogo.cn/direct-img');
+  const avatar = { ...member, token, appId: 'app', peer };
+  const liveAgent = { model: { current: () => ({ provider: 'google', model: 'gemini-vision' }) } };
+  const record = { agent: liveAgent, peer, replyRoutes: routes };
+  const liveSettings = { features: { vision: true }, vision: { mode: 'llm', inlineImages: true } };
+  const botRuntime = { id: 'bot', sessions: new Map([[peer, record]]), readSettingsFor: () => liveSettings };
+  let oneShotCalls = 0;
+  const runtime = {
+    members: { avatars },
+    config: { getBot: () => ({ appId: 'app' }) },
+    oneShot: { async generate() { oneShotCalls++; return { ok: true, text: '不应该走旁路' }; } },
+  };
+  const ctx = {
+    get(key) {
+      if (key === 'attachments') return { saveImage: async () => fullRef, imageLimits: { mediaTypes: ['image/png', 'image/jpeg'] } };
+      if (key === 'llm') return { resolveModelInfo: async () => ({ inputModalities: ['text', 'image'] }) };
+    },
+  };
+  const factory = createToolFactory({ runtime, ctx, logger: { warn() {}, info() {} } });
+  addActivation(botRuntime, peer, { groups: matchGroups('看看我的头像', liveSettings) });
+  const defs = new Map();
+  await factory({ agent: liveAgent, runtime: botRuntime, peer, agentCtx: { tools: { register(def, opts) { defs.set(def.name, { ...def, when: opts.when }); } } }, settings: liveSettings });
+  const tool = defs.get(name);
+  routes.register('m', target, avatar);
+  routes.start(1);
+  routes.claim(claim('m'));
+
+  const out = await tool.execute({}, { agent: liveAgent });
+  assert.equal(oneShotCalls, 0, '支持直看图片时不应额外调用旁路 oneShot 视觉模型');
+  assert.deepEqual(out.attachment, fullRef);
+  const rendered = tool.output.render({}, out);
+  assert.equal(rendered.length, 2);
+  assert.equal(rendered[0].type, 'text');
+  assert.deepEqual(rendered[1], { type: 'image', attachment: fullRef });
+
+  // 切换到独立视觉模式时自动回退到旁路描述
+  liveSettings.vision.mode = 'dedicated';
+  const fallbackOut = await tool.execute({}, { agent: liveAgent });
+  assert.equal(oneShotCalls, 1);
+  assert.equal(fallbackOut.attachment, undefined);
+  assert.equal(fallbackOut.text, '不应该走旁路');
+  assert.ok(origSave);
+});

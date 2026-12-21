@@ -6,7 +6,8 @@
  *  - 本群额外管理员（ConversationsPage）
  *  - 本群拉黑成员（ConversationsPage）
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import { api } from '../api/client';
 import type { Member } from '../api/types';
@@ -54,6 +55,33 @@ export function MemberPicker({
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const [menuStyle, setMenuStyle] = useState<{
+    left: number;
+    width: number;
+    top?: number;
+    bottom?: number;
+    maxHeight: number;
+    above: boolean;
+  } | null>(null);
+
+  const updateMenuPosition = useCallback(() => {
+    const anchor = anchorRef.current;
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const gap = 6;
+    const margin = 12;
+    const spaceBelow = window.innerHeight - rect.bottom - gap - margin;
+    const spaceAbove = rect.top - gap - margin;
+    const openAbove = spaceBelow < 220 && spaceAbove > spaceBelow;
+    const available = Math.max(120, Math.min(300, openAbove ? spaceAbove : spaceBelow));
+    const width = Math.max(240, Math.min(rect.width, window.innerWidth - margin * 2));
+    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
+    setMenuStyle(openAbove
+      ? { left, width, bottom: window.innerHeight - rect.top + gap, maxHeight: available, above: true }
+      : { left, width, top: rect.bottom + gap, maxHeight: available, above: false });
+  }, []);
 
   const effectivePeer = peer && !scopeAll ? peer : undefined;
   const membersReq = useApi(
@@ -95,16 +123,29 @@ export function MemberPicker({
     && !selectedSet.has(trimmedQuery)
     && !lockedSet.has(trimmedQuery);
 
+  useLayoutEffect(() => {
+    if (!open) return;
+    updateMenuPosition();
+  }, [open, updateMenuPosition, candidates.length, canManualAdd, query]);
+
   useEffect(() => {
     if (!open) return;
     const onDocClick = (event: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
+      const target = event.target as Node;
+      if (wrapRef.current?.contains(target)) return;
+      if (dropdownRef.current?.contains(target)) return;
+      setOpen(false);
     };
+    const onReposition = () => updateMenuPosition();
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, [open]);
+    window.addEventListener('resize', onReposition);
+    window.addEventListener('scroll', onReposition, true);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('resize', onReposition);
+      window.removeEventListener('scroll', onReposition, true);
+    };
+  }, [open, updateMenuPosition]);
 
   function addOpenid(openid: string) {
     const clean = openid.trim();
@@ -162,7 +203,7 @@ export function MemberPicker({
       </div>
 
       {!disabled ? (
-        <div className="mp-input-wrap">
+        <div className="mp-input-wrap" ref={anchorRef}>
           <div className="mp-input-row">
             <input
               type="text"
@@ -205,8 +246,19 @@ export function MemberPicker({
             ) : null}
           </div>
 
-          {open ? (
-            <div className="mp-dropdown" role="listbox">
+          {open && menuStyle ? createPortal(
+            <div
+              ref={dropdownRef}
+              className={'mp-dropdown mp-dropdown-portal' + (menuStyle.above ? ' mp-dropdown-above' : '')}
+              role="listbox"
+              style={{
+                left: menuStyle.left,
+                width: menuStyle.width,
+                ...(menuStyle.top !== undefined ? { top: menuStyle.top } : {}),
+                ...(menuStyle.bottom !== undefined ? { bottom: menuStyle.bottom } : {}),
+                maxHeight: menuStyle.maxHeight,
+              }}
+            >
               {membersReq.loading && candidates.length === 0 ? (
                 <div className="mp-dropdown-note">正在读取群友库…</div>
               ) : null}
@@ -251,7 +303,8 @@ export function MemberPicker({
                     : (effectivePeer ? '本群暂无其他已记录成员，可点右侧切换「全机群友」或直接输入 OpenID。' : '群友库暂无更多可选成员，可直接输入 OpenID 添加。')}
                 </div>
               ) : null}
-            </div>
+            </div>,
+            document.body,
           ) : null}
         </div>
       ) : null}

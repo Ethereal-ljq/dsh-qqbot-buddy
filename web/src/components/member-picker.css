@@ -126,21 +126,19 @@
 }
 
 .mp-dropdown {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: calc(100% + 4px);
-  z-index: 40;
-  max-height: 260px;
+  position: fixed;
+  z-index: 1200;
   overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md, 10px);
-  background: var(--surface, var(--bg));
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.16);
-  padding: 4px;
+  border: 1px solid var(--line, var(--border));
+  border-radius: 12px;
+  background: var(--panel, var(--surface, var(--bg)));
+  color: var(--ink, inherit);
+  box-shadow: var(--shadow-pop, 0 16px 36px rgba(15, 23, 42, 0.18));
+  padding: 6px;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  overscroll-behavior: contain;
 }
 
 .mp-option {

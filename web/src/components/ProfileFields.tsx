@@ -6,6 +6,7 @@ import { getPath } from '../lib/objects';
 import { modelFieldProps, modelPair, resetEffort } from '../lib/modelFields';
 import { useApi } from '../state/useApi';
 import { resolveWidget, useModelCatalog, WidgetInput } from './SchemaForm';
+import { NiceSelect } from './NiceSelect';
 
 const common = [
   ['reply.enabled', '启用回复', '关闭后停止自动回复'],
@@ -33,10 +34,16 @@ export function Choice({ id, selected, options, onSelect, fallback, disabled }: 
 }) {
   const missing = selected && !options.some(option => option.value === selected);
   return (
-    <select className="input" id={id} value={selected} disabled={disabled} onChange={e => onSelect(e.target.value)}>
-      {missing && <option value={selected}>{fallback || selected}（当前值）</option>}
-      {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-    </select>
+    <NiceSelect
+      id={id}
+      value={selected}
+      disabled={disabled}
+      options={[
+        ...(missing ? [{ value: selected, label: (fallback || selected) + '（当前值）' }] : []),
+        ...options,
+      ]}
+      onChange={onSelect}
+    />
   );
 }
 

@@ -15,6 +15,7 @@ import { getPath } from '../lib/objects';
 import { modelFieldProps } from '../lib/modelFields';
 import { prettyJson } from '../lib/format';
 import { Field } from './Field';
+import { NiceSelect } from './NiceSelect';
 
 type Widget = 'switch' | 'radio' | 'select' | 'number' | 'text' | 'password' | 'textarea' | 'tags' | 'json';
 
@@ -109,18 +110,17 @@ function DynamicSelect({ id, item, value, onChange, disabled, revision }: {
 
   return (
     <div className="dynamic-select">
-      <select
+      <NiceSelect
         id={id}
-        className="input"
+        ariaLabel={item.label}
         value={current}
         disabled={disabled}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        <option value="">跟随默认 / 留空</option>
-        {merged.map((option) => (
-          <option key={option.value} value={option.value}>{option.label}</option>
-        ))}
-      </select>
+        options={[
+          { value: '', label: '跟随默认 / 留空' },
+          ...merged.map((option) => ({ value: option.value, label: option.label })),
+        ]}
+        onChange={(next) => onChange(next)}
+      />
       {loading ? <p className="field-help">正在加载候选…</p> : null}
       {error ? (
         <p className="field-error">
@@ -294,10 +294,14 @@ export function WidgetInput({ item, widget, id, value, onChange, disabled, optio
     }
     if (current && !options.has(current)) options.set(current, current + '（当前值）');
     return <div className="dynamic-select">
-      <select id={id} className="input" value={current} disabled={disabled || catalog?.loading || options.size === 1}
-        onChange={event => onChange(event.target.value)}>
-        {Array.from(options, ([key, name]) => <option key={key} value={key}>{name}</option>)}
-      </select>
+      <NiceSelect
+        id={id}
+        ariaLabel={item.label}
+        value={current}
+        disabled={disabled || catalog?.loading || options.size === 1}
+        options={Array.from(options, ([key, name]) => ({ value: key, label: name }))}
+        onChange={(next) => onChange(next)}
+      />
       {catalog?.error && <button className="link-btn" type="button" onClick={catalog.reload}>重新读取模型目录</button>}
     </div>;
   }
@@ -336,19 +340,18 @@ export function WidgetInput({ item, widget, id, value, onChange, disabled, optio
   }
 
   if (widget === 'select' || widget === 'radio') {
+    const list = widget === 'select' && !options.some(o => o.value === '')
+      ? [{ value: '', label: '跟随默认 / 留空' }, ...options]
+      : options;
     return (
-      <select
+      <NiceSelect
         id={id}
-        className="input"
+        ariaLabel={item.label}
         value={String(value ?? '')}
         disabled={disabled}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        {widget === 'select' && !options.some(o => o.value === '') && <option value="">跟随默认 / 留空</option>}
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>{option.label}</option>
-        ))}
-      </select>
+        options={list}
+        onChange={(next) => onChange(next)}
+      />
     );
   }
 

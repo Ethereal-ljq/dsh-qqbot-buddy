@@ -942,10 +942,12 @@ async function avatarReplay({ model, transport, runtime, dispatchEvent, sent, ga
   await dispatch('c', '下午好');
   for (let i = 0; i < 100 && sent.length < 3; i++) await delay(10);
   assert.deepEqual(downloads, ['https://q.qlogo.cn/private-a', 'https://q.qlogo.cn/private-b']);
-  assert.match(results[0], /图片描述1/);
-  assert.match(results[1], /图片描述2/);
+  assert.match(results[0], /"type":"image"/);
+  assert.match(results[0], /"attachmentId"/);
+  assert.match(results[1], /"type":"image"/);
+  assert.match(results[1], /"attachmentId"/);
   assert.match(results[2], /看不到/);
-  assert.equal(vision, 2);
+  assert.equal(vision, 0);
   assert.deepEqual(sent, [['a', 'final-2'], ['b', 'final-4'], ['c', 'final-6']]);
   return { main, vision, replies: sent.length };
 }

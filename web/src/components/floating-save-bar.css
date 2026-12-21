@@ -1,0 +1,159 @@
+/* components/floating-save-bar.css —— 全站统一底部悬浮保存栏 */
+
+.fsb-host {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 18px;
+  z-index: 950;
+  pointer-events: none;
+  display: flex;
+  justify-content: center;
+  padding: 0 16px;
+}
+
+@media (min-width: 960px) {
+  .fsb-host {
+    padding-left: 228px;
+  }
+}
+
+.fsb-dock {
+  pointer-events: auto;
+  position: static;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: min(760px, 100%);
+  padding: 11px 16px 11px 18px;
+  border-radius: 16px;
+  border: 1.5px solid color-mix(in srgb, var(--accent, #6366f1) 42%, var(--line, #d1d5db));
+  background: color-mix(in srgb, var(--panel, #ffffff) 94%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow:
+    0 14px 36px rgba(15, 23, 42, 0.18),
+    0 2px 8px color-mix(in srgb, var(--accent, #6366f1) 14%, transparent);
+  animation: fsb-rise 180ms cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+
+.fsb-dock.is-error {
+  border-color: color-mix(in srgb, var(--danger, #dc2626) 55%, var(--line, #d1d5db));
+}
+
+@keyframes fsb-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.fsb-info {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}
+
+.fsb-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--warn, #f59e0b);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--warn, #f59e0b) 22%, transparent);
+  animation: fsb-pulse 2.2s ease-in-out infinite;
+}
+
+.fsb-dot.is-saving {
+  background: var(--accent, #6366f1);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent, #6366f1) 24%, transparent);
+}
+
+.fsb-dot.is-error {
+  background: var(--danger, #dc2626);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger, #dc2626) 24%, transparent);
+  animation: none;
+}
+
+@keyframes fsb-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(0.86); opacity: 0.72; }
+}
+
+.fsb-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.fsb-summary {
+  font-size: var(--text-ui, 13.5px);
+  font-weight: 600;
+  color: var(--ink, inherit);
+  line-height: 1.35;
+}
+
+.fsb-extra {
+  font-size: var(--text-support, 12px);
+  color: var(--ink-2, var(--muted));
+}
+
+.fsb-extra .checkline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.fsb-error {
+  font-size: var(--text-support, 12px);
+  margin: 0;
+}
+
+.fsb-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fsb-save-btn {
+  min-width: 92px;
+  font-weight: 600;
+}
+
+/* 给页面底部留出呼吸空间，避免最底部内容被悬浮保存栏遮住 */
+.content {
+  padding-bottom: 84px;
+}
+
+/* 悬浮保存栏可见时自动抬高右下角 Toast，避免重叠遮挡 */
+body:has(.fsb-dock) .toasts {
+  bottom: 86px;
+  transition: bottom 160ms ease;
+}
+
+@media (max-width: 720px) {
+  .fsb-host {
+    bottom: 12px;
+    padding: 0 10px;
+  }
+  .fsb-dock {
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 14px;
+  }
+  .fsb-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}

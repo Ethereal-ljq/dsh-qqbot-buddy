@@ -28,6 +28,8 @@ import { ErrorNote } from '../components/ErrorNote';
 import { ImageModels } from '../components/ImageModels';
 import { Field } from '../components/Field';
 import { PageHeader } from '../components/PageHeader';
+import { NiceSelect } from '../components/NiceSelect';
+import { FloatingSaveBar } from '../components/FloatingSaveBar';
 import { invalidateSchemaOptions, SchemaForm } from '../components/SchemaForm';
 import { Badge } from '../components/Status';
 import { Tabs } from '../components/Tabs';
@@ -519,32 +521,20 @@ export function ModelsPage() {
   const saveBarFor = (section: string): ReactNode => {
     const count = dirtyCountFor(section);
     const others = totalDirtyCount - count;
-    if (!count && !others && !saving) return null;
     return (
-      <footer className="panel-foot save-bar">
-        <span className={'save-hint' + (count > 0 ? ' dirty' : '')}>
-          {count > 0 ? '本页 ' + count + ' 项未保存' : '本页没有待保存的修改'}
-          {others > 0 ? '，其他分区还有 ' + others + ' 项未保存' : ''}
-        </span>
-        <div className="row-actions">
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            disabled={count === 0 || saving}
-            onClick={() => discardSection(section)}
-          >
-            放弃修改
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            disabled={count === 0 || saving}
-            onClick={() => void saveSection(section)}
-          >
-            {saving ? '保存中…' : count > 0 ? '保存 ' + count + ' 项' : '已保存'}
-          </button>
-        </div>
-      </footer>
+      <FloatingSaveBar
+        visible={count > 0 || others > 0 || saving}
+        summary={
+          (count > 0 ? '本页 ' + count + ' 项未保存' : '本页没有待保存的修改')
+          + (others > 0 ? '，其他分区还有 ' + others + ' 项未保存' : '')
+        }
+        saving={saving}
+        saveDisabled={count === 0}
+        discardDisabled={count === 0}
+        saveLabel={count > 0 ? '保存 ' + count + ' 项' : '已保存'}
+        onDiscard={() => discardSection(section)}
+        onSave={() => void saveSection(section)}
+      />
     );
   };
 
@@ -1184,21 +1174,23 @@ export function ModelsPage() {
         )}
         actions={(
           <div className="models-profile">
-            <label className="scope-select">
+            <div className="scope-select">
               <span className="scope-select-label">配置档</span>
-              <select
-                className="input select-compact"
+              <NiceSelect
+                variant="compact"
+                ariaLabel="模型配置档"
+                menuAlign="right"
+                menuMinWidth={200}
                 value={selectedId}
                 disabled={saving}
-                onChange={(event) => switchProfile(event.target.value)}
-              >
-                {profiles.map((profile) => (
-                  <option key={profile.id} value={profile.id}>
-                    {profile.name}{profile.isDefault ? '（默认）' : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
+                options={profiles.map((profile) => ({
+                  value: profile.id,
+                  label: profile.name,
+                  badge: profile.isDefault ? '默认' : undefined,
+                }))}
+                onChange={(next) => switchProfile(next)}
+              />
+            </div>
           </div>
         )}
       />
