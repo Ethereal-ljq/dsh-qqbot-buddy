@@ -249,7 +249,6 @@ function ConversationDetailView({ botId, peer, onBack, onChanged }: DetailViewPr
           <span className="cell-inline">
             <Badge tone="info">{detail.botName}</Badge>
             {accessStatusBadge(detail.row)}
-            <span className="mono conv-id-inline">{detail.row.openid}</span>
             <CopyButton text={detail.row.openid} label="复制 OpenID" />
             {dirty ? <Badge tone="warn">有未保存修改</Badge> : null}
           </span>
@@ -1005,7 +1004,6 @@ export function ConversationsPage() {
                         {overrideCount > 0 ? <Badge tone="info">覆写 {overrideCount} 项</Badge> : null}
                       </div>
                       <div className="conv-row-meta">
-                        <span className="mono">{row.shortId}</span>
                         <CopyButton text={row.openid} label="复制" />
                         {row.kind === 'group' ? <span>群友 {row.memberCount} 人</span> : null}
                         {row.admins.length > 0 ? <span>群管理员 +{row.admins.length}</span> : null}

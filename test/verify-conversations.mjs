@@ -1,309 +1,172 @@
-// node test/verify-conversations.mjs /path/to/playwright/index.mjs /path/to/chromium
+// node test/verify-conversations.mjs <playwright/index.mjs> <chromium> [截图目录]
+// 浏览器端到端验收：新版「群聊与私聊」工作台、热生效准入、MemberPicker 群友选择器、
+// 群友库按群筛选、机器人管理员选择器、精简后的系统安全页，以及 1440 / 390 双宽响应式检查。
 import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createHarness } from './console-helpers.js';
-import { createKbStore } from '../lib/core/kb/store.js';
-import { reserveImages } from '../lib/core/image-quota.js';
-import { readPolicy } from '../lib/core/policy-store.js';
-import { createAccessLog } from '../lib/qq/access-log.js';
 
-const { chromium } = await import(pathToFileURL(resolve(process.argv[2])));
-const runtime = { cfgBase: { access: { groupAllow: ['groupAlpha8888', 'groupBeta9999'], c2cMode: 'open' } }, accessLog: createAccessLog() };
-const transport = { ready: true, inspectAccess: (_app, kind, id) => ({
-  allowed: kind === 'c2c' || id === 'groupAlpha8888', mode: kind === 'c2c' ? 'open' : 'allowlist',
-  synced: kind === 'c2c', startedAt: Date.now() - 240000,
-}) };
+import { createAccessLog } from '../lib/qq/access-log.js';
+import { createConversationsStore } from '../lib/core/conversations/store.js';
+import { createMembersStore } from '../lib/core/members/store.js';
+import { createHarness } from './console-helpers.js';
+
+const [playwrightPath, executablePath, shots] = process.argv.slice(2);
+if (!playwrightPath || !executablePath) {
+  throw new Error('用法：node test/verify-conversations.mjs <playwright/index.mjs> <chromium> [截图目录]');
+}
+if (shots) mkdirSync(shots, { recursive: true });
+
+const { chromium } = await import(pathToFileURL(resolve(playwrightPath)).href);
+const accessLog = createAccessLog();
 const h = await createHarness({
   webDist: process.env.BUDDY_WEB_DIST || join(import.meta.dirname, '../web/dist'),
-  deps: { getRuntime: () => runtime, getHost: () => ({ runtimeOf: () => ({ transport }) }) },
+  deps: {
+    getRuntime: () => ({ accessLog }),
+  },
 });
+
+const convStore = createConversationsStore({ db: h.db });
+const membersStore = createMembersStore({ db: h.db });
+
+const botA = h.config.createBot({ name: '鱼鱼', appId: '1904029298', enabled: true });
+const botB = h.config.createBot({ name: '哈吉米', appId: '1905163823', enabled: true });
+const drawProfile = h.config.createProfile(botA.id, { name: '画画专属档', data: { reply: { mode: 'mention' } } });
+
+h.config.patchSettings(botA.id, { admin: { enabled: true, openids: ['ADMIN_QIQI'] } });
+convStore.saveBotAccess(botA.id, {
+  group: { mode: 'allowlist', allow: ['GROUP_MAIN_01', 'GROUP_PLAY_02'] },
+  c2c: { mode: 'allowlist', allow: ['ADMIN_QIQI'] },
+});
+convStore.saveConversation(botA.id, 'group:GROUP_MAIN_01', { name: '摸鱼主力群', enabled: true });
+convStore.saveConversation(botA.id, 'group:GROUP_PLAY_02', { name: '游戏开黑群', enabled: true });
+convStore.saveBotAccess(botB.id, {
+  group: { mode: 'allowlist', allow: ['HAJIMI_GROUP_01'] },
+  c2c: { mode: 'allowlist', allow: ['HAJIMI_USER_01'] },
+});
+convStore.saveConversation(botB.id, 'group:HAJIMI_GROUP_01', { name: '哈吉米小群', enabled: true });
+
+membersStore.upsert({ botId: botA.id, openid: 'ADMIN_QIQI', nickname: '七七', note: '群主本人', peerScope: 'group:GROUP_MAIN_01' });
+membersStore.upsert({ botId: botA.id, openid: 'MEMBER_ALAN', nickname: '阿岚', note: '爱画画', peerScope: 'group:GROUP_MAIN_01' });
+membersStore.upsert({ botId: botA.id, openid: 'MEMBER_CAT', nickname: '小橘猫', note: '开黑队友', peerScope: 'group:GROUP_PLAY_02' });
+accessLog.push({ botId: botA.id, kind: 'group', openid: 'BLOCKED_NEW_99', reason: 'not_in_allowlist', at: Date.now() });
+
 let browser;
 try {
-  const { config, db } = h;
-  const { id: a } = config.createBot({ name: '七七', appId: '1001' });
-  const { id: b } = config.createBot({ name: '云雀', appId: '1002', enabled: false });
-  const shared = config.createProfile(a, { name: '日常陪伴', data: { tools: { deny: ['memory_save'] } } });
-  config.upsertBinding(a,'qq:group:*',shared.id);
-  config.upsertBinding(a,'qq:group:groupBeta9999',shared.id);
-  config.upsertBinding(a,'qq:c2c:privateUser',config.listProfiles(a)[0].id);
-  config.upsertBinding(b,'qq:group:groupAlpha8888',config.listProfiles(b)[0].id);
-  config.patchSettings(a, { admin: { enabled: true, openids: ['legacyOwner888'] } });
-  const add = db.prepare("INSERT INTO flow_messages(bot_id,peer,sender_id,content,created_at) VALUES (?,'group:groupAlpha8888',?,'hidden-message',?)");
-  add.run(a, 'ordinarySender', Date.now() - 240000);
-  add.run(a, 'legacyOwner888', Date.now() - 120000);
-  runtime.accessLog.push({ botId: a, kind: 'group', openid: 'blockedVisitor', at: Date.now() });
+  browser = await chromium.launch({ executablePath, headless: true });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (err) => errors.push('pageerror: ' + err.message));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push('console: ' + msg.text());
+  });
+
+  // 1) 登录控制台
   await h.loginOk();
-  browser = await chromium.launch({ executablePath: process.argv[3] });
-  for (const width of [1440, 390]) {
-    const page = await browser.newPage({ colorScheme: width === 390 ? 'dark' : 'light', viewport: { width, height: 920 } });
-    page.setDefaultTimeout(6000);
-    const errors = [], urls = [];
-    page.on('pageerror', e => errors.push(e.message));
-    await page.context().addCookies([{ name: 'qqbot_console_sid', value: h.cookie.split('=')[1], url: h.baseUrl }]);
-    await page.route('**/*', route => {
-      const url = new URL(route.request().url());
-      urls.push(url.href);
-      return url.origin === h.baseUrl ? route.continue() : route.abort();
-    });
-    const button = name => page.getByRole('button', { name, exact: true });
-    const check = async name => {
-      const overflow = await page.evaluate(() => Math.max(document.documentElement.scrollWidth - innerWidth,
-        ...[...document.querySelectorAll('.cv-page,.cv-grid,.cv-controls,.cv-rule,.cv-row')].map(el => el.scrollWidth - el.clientWidth)));
-      assert.ok(overflow < 2, name + ' overflow ' + overflow);
-      assert.doesNotMatch(page.url(), /groupAlpha|legacyOwner|ordinarySender|futureGroup/);
-      if (process.env.BUDDY_SHOTS) await page.screenshot({ path: join(process.env.BUDDY_SHOTS, name + width + '.png'), animations: 'disabled' });
-    };
-    await page.goto(h.baseUrl + '/#/conversations?bot=' + a);
-    const list = page.locator('.cv-row:not(.cv-head)');
-    await list.nth(1).waitFor();
-    assert.equal(await list.count(), 2);
-    await check('list');
-    await list.first().getByText('查看').click();
-    const reset = page.locator('.cv-rule').filter({ hasText: '/reset' });
-    await reset.getByText(/选择群内成员/).waitFor();
-    await page.getByLabel('最近发言人').selectOption({ index: 1 });
-    await button('核对权限').click();
-    await reset.getByText(/命中机器人管理员名单/).waitFor();
-    assert.equal(await reset.getByText('允许', { exact: true }).count(), 2);
-    await check('detail');
-    await page.getByLabel('最近发言人').selectOption({ index: 2 });
-    await button('核对权限').click();
-    await reset.getByText(/未命中/).waitFor();
-    await button('工具').click();
-    await page.getByText(/多人合并消息仅支持普通对话/).waitFor();
-    await page.locator('.cv-rule').filter({ hasText: 'memory_save' }).getByText(/黑名单/).waitFor();
-    await check('tools');
-    await page.getByLabel('模拟成员').fill('legacyOwner888');
-    await page.getByLabel('额外工具').fill('plugin_example');
-    assert.equal(await page.locator('.cv-rule').count(), 0);
-    await button('核对权限').click();
-    await page.locator('.cv-rule').filter({ hasText: 'plugin_example' }).getByText(/默认拒绝/).waitFor();
-    await page.reload();
-    await reset.getByText(/选择群内成员/).waitFor();
-    await button('返回列表').click();
-    await page.getByRole('button', { name: /^私聊/ }).click();
-    await list.first().getByText('查看').click();
-    await reset.waitFor();
-    assert.equal(await page.locator('.cv-rule').filter({ hasText: '/daily' }).count(), 0);
-    await page.goBack();
-    await list.first().waitFor();
-    await page.getByRole('button', { name: /^最近被拦/ }).click();
-    await list.first().getByText('系统阻止').waitFor();
-    await page.locator('.topbar .scope-select select').selectOption(b);
-    await list.first().getByText('机器人停用').waitFor();
-    await page.goto(h.baseUrl + '/#/permissions?bot=' + a);
-    await page.getByLabel('群 OpenID').fill('futureGroup');
-    await button('模拟会话').click();
-    await reset.getByText(/准入已阻止/).waitFor();
-    await page.getByText(/收紧立即生效/).waitFor();
-    await check('simulation');
-    await page.goto(h.baseUrl + '/#/conversations?bot=' + b + '&detail=stale');
-    await page.getByText('会话已失效或不存在').waitFor();
-    await button('重新选择').click();
-    await list.first().getByText('机器人停用').waitFor();
-    await page.goto(h.baseUrl + '/#/conversations?bot=' + a + '&profile=' + shared.id);
-    await list.nth(1).waitFor();
-    assert.equal(await page.getByLabel('配置档筛选').inputValue(), shared.id);
-    await page.getByLabel('配置档筛选').selectOption(config.listProfiles(a).find(p => p.id !== shared.id).id);
-    await page.getByText('没有匹配的会话').waitFor();
-    await page.goBack();
-    await list.nth(1).waitFor();
-    await page.getByLabel('系统准入').selectOption('allowed');
-    await page.waitForURL(/access=allowed/);
-    await list.first().getByText('查看').click();
-    await reset.waitFor();
-    await page.reload();
-    await reset.waitFor();
-    await button('返回列表').click();
-    await list.nth(1).waitFor();
-    assert.equal(await page.getByLabel('配置档筛选').inputValue(), shared.id);
-    assert.equal(await page.getByLabel('系统准入').inputValue(), 'allowed');
-    await page.getByLabel('搜索会话').fill('groupAlpha8888');
-    await button('搜索').click();
-    await page.getByText(/共 1 条/).waitFor();
-    assert.equal(await list.count(), 1);
-    await page.goto(h.baseUrl + '/#/permissions?bot=' + a);
-    await page.getByRole('link', { name: '迁移比对' }).click();
-    await button('生成候选并比对').click();
-    await button('确认比对').click();
-    await page.getByText('差异报告', { exact: true }).waitFor();
-    await page.getByText('未来群聊').waitFor();
-    await check('migration');
-    await page.reload();
-    await page.getByText('差异报告', { exact: true }).waitFor();
-    await button('清除候选').click();
-    await page.keyboard.press('Escape');
-    await page.locator('.topbar .scope-select select').selectOption(b);
-    await button('生成候选并比对').waitFor();
-    assert.equal(await page.getByText('差异报告', { exact: true }).count(), 0);
-    await page.locator('.topbar .scope-select select').selectOption(a);
-    await button('清除候选').click();
-    config.patchSettings(a, { admin: { enabled: false } });
-    await button('确认清除').click();
-    await page.getByText(/来源或候选已变更/).waitFor();
-    await page.getByRole('main').getByRole('button', { name: '刷新', exact: true }).click();
-    await page.getByText(/管理员门控已关闭/).waitFor();
-    await page.getByText('候选已过期').waitFor();
-    await button('重新生成候选').click();
-    await button('确认比对').click();
-    await page.getByText('差异报告', { exact: true }).waitFor();
-    await button('清除候选').click();
-    await button('确认清除').click();
-    await page.getByText('未生成候选').waitFor();
-    config.patchSettings(a, { admin: { enabled: true } });
-    const {id: managed}=config.createBot({name:'权限验收',appId:String(88000+width)});
-    config.upsertBinding(managed,'qq:group:groupAlpha8888',config.listProfiles(managed)[0].id);
-    await page.goto(h.baseUrl+'/#/permissions?bot='+managed+'&tab=migration');
-    await page.reload();
-    await button('生成候选并比对').click();
-    await button('确认比对').click();
-    async function confirm(label) {
-      await button(label).click();
-      for(const input of await page.locator('.policy-confirm input[type=checkbox]').all()) await input.check();
-      await button('确认'+label).click();
-    }
-    await confirm('暂停并准备切换');
-    await button('启用新权限').waitFor();
-    await check('ready');
-    await confirm('启用新权限');
-    await button('回切旧规则').waitFor();
-    await page.reload();
-    await page.getByText('管理权限模板与成员 ↗').click();
-    await button('修改共享模板').waitFor();
-    await check('policies');
-    await list.first().getByText('查看').click();
-    await button('仅修改本会话权限').click();
-    await page.getByLabel('手动群日报允许范围').selectOption('roles');
-    await page.getByLabel('日报员',{exact:true}).check();
-    await check('local-action');
-    async function save(botId=managed,conflict=false,back='授予成员角色') {
-      const revision=()=>db.prepare('SELECT revision FROM bot_policy_state WHERE bot_id=?').get(botId).revision;
-      const prior=revision();
-      await button('预览变更').click();
-      await button('确认保存').waitFor();
-      await check('policy-review');
-      for(const input of await page.locator('.policy-confirm input[type=checkbox]').all()) await input.check();
-      if(conflict) {
-        config.updateProfile(config.listProfiles(botId)[0].id,{name:'另一窗口更新'});
-        await button('确认保存').click();
-        await button('保留草稿并按最新版本重新预览').click();
-        await page.getByText('确认变更 · 修订 '+revision(),{exact:true}).waitFor();
-        assert.equal(await page.getByLabel('准入状态').inputValue(),'approved');
-        assert.equal(await button('确认保存').isDisabled(),true);
-        for(const input of await page.locator('.policy-confirm input[type=checkbox]').all()) await input.check();
-      }
-      await button('确认保存').click();
-      await button(back).waitFor();
-      assert.ok(revision()>prior);
-      await page.getByText(/已保存 · 修订/).waitFor();
-    }
-    await save();
-    await button('授予成员角色').click();
-    await page.getByLabel('授权成员 OpenID').fill('ordinarySender');
-    await page.getByLabel('日报员',{exact:true}).check();
-    await save();
-    await button('撤销').waitFor();
-    await page.getByLabel('模拟成员').fill('ordinarySender');
-    await button('核对权限').click();
-    await page.locator('.cv-rule').filter({hasText:'/daily'}).getByText('待核验',{exact:true}).first().waitFor();
-    await reset.getByText('拒绝',{exact:true}).first().waitFor();
-    await check('granted');
-    await button('撤销').click();
-    await save();
-    await button('仅修改本会话权限').click();
-    await page.getByLabel('手动群日报允许范围').selectOption('');
-    await save();
-    const persisted=JSON.parse(db.prepare('SELECT policy_json FROM bot_policy_state WHERE bot_id=?').get(managed).policy_json);
-    assert.equal(persisted.assignments.length,0);
-    assert.deepEqual(persisted.conversations[0].actions,{});
-    await page.locator('.policy-editor summary').filter({hasText:'绘图额度'}).click();
-    await button('设置成员额度').click();
-    await page.getByLabel('成员 OpenID',{exact:true}).fill('ordinarySender');
-    await page.getByLabel('每日张数').fill('2');
-    await save();
-    const old=createKbStore({db}).ingest({botId:managed,source:'rule',title:'旧群规',text:'仅供本群核对的原文'});
-    await button('查看数据隔离与旧资料').click();
-    await page.getByText(/本会话可见知识/).waitFor();
-    await check('data-detail');
-    await page.getByText('在机器人权限页管理资料分配 ↗').click();
-    await button('查看数据隔离与旧资料').click();
-    await button('核对原文').click();
-    await page.locator('.data-blocks').getByText('仅供本群核对的原文').waitFor();
-    await page.getByLabel('资料去向 '+old.docId).selectOption('private');
-    await page.locator('.policy-rule input[type=radio]').first().check();
-    await check('data-assignment');
-    await button('预览严格隔离（1 项）').click();
-    await button('确认资料变更').waitFor();
-    assert.equal(await button('确认资料变更').isDisabled(),true);
-    await check('data-review');
-    for(const input of await page.locator('.policy-confirm input[type=checkbox]').all()) await input.check();
-    await button('确认资料变更').click();
-    await page.getByText(/资料范围已保存/).waitFor();
-    assert.equal(db.prepare('SELECT owner_peer FROM kb_docs WHERE id=?').get(old.docId).owner_peer,'group:groupAlpha8888');
-    await page.reload();
-    await button('查看数据隔离与旧资料').click();
-    await page.getByText('严格隔离',{exact:true}).waitFor();
-    await check('data-strict');
-    const saveBot=()=>save(managed,false,'新建自定义角色');
-    await button('新建自定义角色').click();
-    await page.getByLabel('角色名称').fill('限绘成员');
-    await page.locator('.policy-editor label').filter({hasText:'文生图'}).locator('select').selectOption('deny');
-    await check('custom-role');
-    await saveBot();
-    await button('编辑角色').waitFor();
-    await page.locator('.policy-editor summary').filter({hasText:'绘图额度'}).click();
-    await button('设置机器人额度').click();
-    await page.getByLabel('每日张数').fill('8');
-    await saveBot();
-    await button('批量调整会话').click();
-    await page.locator('.policy-editor .policy-roles input').first().check();
-    await page.getByLabel('批量准入').selectOption('approved');
-    await page.getByLabel('覆盖单项动作').selectOption('report.generate');
-    await page.getByLabel('动作规则').selectOption('roles');
-    await page.getByLabel('日报员',{exact:true}).check();
-    await check('batch');
-    await saveBot();
-    const enhanced=JSON.parse(db.prepare('SELECT policy_json FROM bot_policy_state WHERE bot_id=?').get(managed).policy_json);
-    assert.deepEqual(enhanced.customRoles[0].deny,['image.generate']);
-    assert.deepEqual(enhanced.imageLimits,[{peer:'group:groupAlpha8888',sender:'ordinarySender',limit:2},{peer:'*',sender:'',limit:8}]);
-    const held=reserveImages(db,{botId:managed,peer:'group:groupAlpha8888',sender:'ordinarySender',
-      count:1,sourceId:'offline-review',revision:readPolicy(db,managed).revision});
-    held.submit(1);
-    held.close();
-    await page.reload();
-    await button('释放占用').waitFor();
-    await check('quota-review');
-    await button('释放占用').click();
-    await saveBot();
-    assert.equal(db.prepare('SELECT status FROM image_quota WHERE bot_id=?').get(managed).status,'released');
-    config.deleteBot(managed);
-    const pilot=config.createBot({name:'逐个批准验收',appId:String(99000+width),approval:true}).id;
-    await page.goto(h.baseUrl+'/#/permissions?bot='+pilot);
-    await page.reload();
-    await page.getByLabel('群 OpenID').fill('groupAlpha8888');
-    await button('模拟会话').click();
-    await button('行为与准入').click();
-    await page.getByLabel('准入状态').selectOption('approved');
-    const dialog=page.waitForEvent('dialog');
-    const back=button('返回列表').click();
-    await (await dialog).dismiss();
-    await back;
-    assert.equal(await page.getByLabel('准入状态').inputValue(),'approved');
-    await save(pilot,true);
-    await button('行为与准入').click();
-    await page.waitForFunction(()=>[...document.querySelectorAll('select')].some(s=>s.value==='approved'));
-    await check('approved');
-    assert.equal(JSON.parse(db.prepare('SELECT policy_json FROM bot_policy_state WHERE bot_id=?').get(pilot).policy_json)
-      .conversations[0].status,'approved');
-    config.deleteBot(pilot);
-    assert.deepEqual(errors, []);
-    assert.doesNotMatch(urls.join(' '), /groupAlpha|legacyOwner|ordinarySender|futureGroup/);
-    await page.close();
-  }
-  assert.equal(db.prepare('SELECT count(*) n FROM sessions').get().n, 0);
-  assert.equal(db.prepare('SELECT count(*) n FROM policy_migrations').get().n, 0);
-  console.log('P1/P2/P3/P4/P5 browser OK: desktop light, mobile dark, list, detail, members, tools, refresh, history, switch, simulation, compare, conflict, discard, activate, override, grant, revoke, inherit, approve, draft, re-preview, strict data scope, single-group assignment, role, quota, batch');
+  await context.addCookies([{ name: 'qqbot_console_sid', value: h.cookie.split('=')[1], url: h.baseUrl }]);
+  await page.goto(h.baseUrl + '/#/overview');
+  await page.locator('.sidebar').waitFor();
+
+  // 侧栏确认无冗余「权限与角色」入口
+  const navText = await page.locator('.sidebar').innerText();
+  assert.ok(navText.includes('群聊与私聊'), '侧栏应包含「群聊与私聊」');
+  assert.ok(!navText.includes('权限与角色'), '侧栏不应再显示旧版「权限与角色」');
+
+  // 旧链接 #/permissions 自动重定向到 #/conversations
+  await page.goto(h.baseUrl + '/#/permissions');
+  await page.waitForFunction(() => location.hash.startsWith('#/conversations'));
+
+  // 2) 进入「群聊与私聊」验证列表与热生效准入
+  await page.goto(h.baseUrl + '/#/conversations?bot=' + encodeURIComponent(botA.id));
+  await page.getByText('摸鱼主力群').waitFor();
+  assert.ok((await page.locator('.conv-list').innerText()).includes('游戏开黑群'));
+  assert.ok(!(await page.locator('.conv-list').innerText()).includes('哈吉米小群'), '跨机器人群聊应完全隔离');
+
+  // 切换 open 需 OPEN 二次确认
+  await page.getByLabel('群聊准入策略').selectOption('open');
+  await page.getByText('切换为「全部放行」需要二次确认').waitFor();
+  await page.getByRole('button', { name: '取消' }).click();
+  assert.equal(await page.getByLabel('群聊准入策略').inputValue(), 'allowlist');
+
+  if (shots) await page.screenshot({ path: join(shots, 'conversations-list.png'), fullPage: true });
+
+  // 3) 切到「最近被拦」一键放行（0 秒热生效）
+  await page.getByRole('tab', { name: /最近被拦/ }).click();
+  await page.getByText('BLOCKED_NEW_99').first().waitFor();
+  await page.locator('.conv-approve-name').fill('新加测试群');
+  await page.getByRole('button', { name: '立即放行' }).click();
+  await page.getByText('暂无最近拦截记录').waitFor();
+  assert.equal(convStore.checkAccess(botA.id, 'group', 'BLOCKED_NEW_99').allowed, true);
+
+  // 切回群聊 tab 确认「新加测试群」已在列表
+  await page.getByRole('tab', { name: /群聊/ }).click();
+  await page.getByText('新加测试群').waitFor();
+
+  // 4) 进入「摸鱼主力群」详情：修改备注名、配置档、覆写项，并用 MemberPicker 选管理员和拉黑成员
+  await page.locator('.conv-row').filter({ hasText: '摸鱼主力群' }).getByRole('button', { name: '管理设置' }).click();
+  await page.locator('#conv-name').waitFor();
+  await page.locator('#conv-name').fill('摸鱼超级主力群');
+  await page.locator('#conv-profile').selectOption(drawProfile.id);
+  await page.locator('#ov-avatar-scope').selectOption('group');
+  await page.locator('#ov-mem-write').selectOption('admin');
+  await page.locator('#ov-shell').selectOption('true');
+
+  // 使用 MemberPicker 选取「阿岚」作为本群管理员
+  const adminPicker = page.getByLabel('本群管理员选择器');
+  assert.ok((await adminPicker.innerText()).includes('七七'), '全机管理员应以锁定标签展示');
+  await adminPicker.locator('.mp-search').click();
+  await adminPicker.getByRole('option', { name: /阿岚/ }).click();
+  assert.ok((await adminPicker.locator('.mp-chips').innerText()).includes('阿岚'));
+
+  if (shots) await page.screenshot({ path: join(shots, 'conversation-detail.png'), fullPage: true });
+
+  // 直接点击保存（无多步审批仪式）
+  await page.getByRole('button', { name: '保存设置' }).click();
+  await page.getByText('已保存并即时生效').waitFor();
+
+  // 校验 DB 持久化与热生效
+  const savedConv = convStore.getConversation(botA.id, 'group:GROUP_MAIN_01');
+  assert.equal(savedConv.name, '摸鱼超级主力群');
+  assert.deepEqual(savedConv.admins, ['MEMBER_ALAN']);
+  assert.equal(savedConv.overrides.avatarScope, 'group');
+  assert.equal(savedConv.overrides.memoryWrite, 'admin');
+  assert.equal(savedConv.overrides.shellEnabled, true);
+
+  // 5) 群友库按群筛选验证（显示更新后的中文群名「摸鱼超级主力群」）
+  await page.goto(h.baseUrl + '/#/members');
+  await page.getByLabel('按群聊筛选群友').waitFor();
+  await page.getByLabel('按群聊筛选群友').selectOption('group:GROUP_MAIN_01');
+  await page.getByText('群内成员：摸鱼超级主力群').waitFor();
+  const memberTableText = await page.locator('table').innerText();
+  assert.ok(memberTableText.includes('阿岚') && memberTableText.includes('七七'));
+  assert.ok(!memberTableText.includes('小橘猫'), '筛选主力群后不应出现游戏开黑群的专属成员');
+  if (shots) await page.screenshot({ path: join(shots, 'members-group-filter.png'), fullPage: true });
+
+  // 6) 机器人详情页「管理员」Tab 使用 MemberPicker
+  await page.goto(h.baseUrl + '/#/bots?detail=' + encodeURIComponent(botA.id));
+  await page.getByRole('tab', { name: '权限与会话' }).click();
+  const botAdminPicker = page.getByLabel('机器人管理员选择器');
+  await botAdminPicker.waitFor();
+  assert.ok((await botAdminPicker.innerText()).includes('七七'));
+
+  // 7) 系统设置「安全与访问」已清理旧全局白名单，展示按机器人概览
+  await page.goto(h.baseUrl + '/#/system?tab=security');
+  await page.getByText('群聊与私聊访问控制（已按机器人独立管理）').waitFor();
+  const sysText = await page.locator('.page').innerText();
+  assert.ok(sysText.includes('鱼鱼') && sysText.includes('哈吉米'));
+  assert.equal(await page.locator('[id="schema-access.groupAllow"]').count(), 0, '系统设置不应再出现全局群白名单输入框');
+  if (shots) await page.screenshot({ path: join(shots, 'system-security-clean.png'), fullPage: true });
+
+  // 8) 移动端 390px 宽度无横向溢出检查
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(h.baseUrl + '/#/conversations?bot=' + encodeURIComponent(botA.id));
+  await page.getByText('摸鱼超级主力群').waitFor();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  assert.ok(overflow <= 2, '移动端出现横向溢出: ' + overflow);
+
+  assert.deepEqual(errors, [], '浏览器出现异常日志: ' + errors.join('; '));
+  console.log('Conversations E2E OK: list, hot-approve, detail overrides, MemberPicker, group-filtered MembersPage, BotAdmin, clean SystemPage, mobile');
 } finally {
   await browser?.close();
   await h.close();

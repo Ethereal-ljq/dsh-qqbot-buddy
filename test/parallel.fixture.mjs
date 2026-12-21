@@ -42,6 +42,13 @@ export async function parallel(runtime, model, phase) {
     }
   }
   const access = { groupMode: 'allowlist', groupAllow: ['race', 'queued', 'missing', 'first'], c2cMode: 'allowlist', c2cAllow: ['private'] };
+  if (!writer) {
+    const { createConversationsStore } = await import('./node_modules/dsh-qqbot-buddy/lib/core/conversations/store.js');
+    createConversationsStore({ db: runtime.db }).saveBotAccess(bot.id, {
+      group: { mode: 'allowlist', allow: access.groupAllow },
+      c2c: { mode: 'allowlist', allow: access.c2cAllow },
+    });
+  }
   const transport = host.registerTransport(bot.id, createQqTransportFactory({
     ctx: host.ctx, runtime: { ...runtime, cfgBase: { ...runtime.cfgBase, access }, cfg: { ...runtime.cfg, access } },
     sdk: { ...sdk, QQBot: Local, typingIndicator: () => (_, next) => next() }, logger: host.logger,

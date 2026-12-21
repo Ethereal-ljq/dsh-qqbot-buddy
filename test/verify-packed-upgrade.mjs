@@ -109,27 +109,12 @@ async function boot(attempt) {
     assert.equal(state.activeProfiles[bot], 'default');
     assert.deepEqual(state.bindings.map(b => [b.scope, b.profileId]), [['qq:group:reading', 'reading']]);
     const conversations = await get('conversations?bot=demo');
-    assert.equal(conversations.total, 1);
-    const preview = await get('conversations/' + conversations.items[0].id + '?bot=demo');
-    assert.equal(preview.row.issue, null);
-    assert.deepEqual([preview.row.profile.id, preview.row.profile.level, preview.row.access.loaded], ['reading', 4, null]);
-    assert.equal(preview.rules.find(r => r.name === '/reset').saved.code, 'bot_disabled');
-    let migration = await get('permissions/migration?bot=demo');
-    if (attempt === 'upgrade') {
-      assert.equal(migration.stage, 'legacy');
-      const response = await fetch(base + '/api/permissions/migration/compare', {
-        method: 'POST', headers: { cookie, 'Content-Type': 'application/json', 'X-QQBot-CSRF': '1' },
-        body: JSON.stringify({ bot, source: migration.source, batch: null }),
-      });
-      assert.equal(response.status, 200);
-      migration = await response.json();
-      migrationBatch = migration.batch;
-    }
-    assert.equal(migration.stage, 'shadow');
-    assert.equal(migration.mode, 'legacy');
-    assert.equal(migration.batch, migrationBatch);
-    assert.equal(migration.report.counts.expanded, 0);
-    assert.equal(migration.report.routes.find(r => r.level === 4).profileId, 'reading');
+    assert.equal(conversations.counts.group, 1);
+    const detail = await get('conversations/' + encodeURIComponent(conversations.items[0].peer) + '?bot=demo');
+    assert.equal(detail.row.profileId, 'reading');
+    assert.equal(detail.row.accessReason, 'bot_disabled');
+    const memberGroups = await get('members/groups?bot=demo');
+    assert.ok(Array.isArray(memberGroups.groups));
     assert.equal(plans.botEnabled, false);
     const plan = plans.items.find(item => item.profileId === 'reading');
     assert.deepEqual([plan.enabled, plan.time, plan.nextAt], [true, '21:30', null]);
@@ -144,7 +129,7 @@ async function boot(attempt) {
     clearTimeout(timer);
     assert.ok(code === 0 || signal === 'SIGTERM', '宿主未正常退出');
   }
-  verifyDb(dbFile, 28);
+  verifyDb(dbFile, 29);
   // 列表有绑定行不代表运行时命中。用包里的解析器复核生效档和未绑定群。
   const { createConfigStore } = await import(pathToFileURL(join(plugin, 'lib/core/config/store.js')));
   const db = new DatabaseSync(dbFile, { readOnly: true });
@@ -209,7 +194,7 @@ try {
   copyFileSync(backup, restored);
   legacy.openDb(restored).close();
   verifyDb(restored, 14);
-  console.log('Packed upgrade OK: synthetic v14 -> v28 -> restart -> separate v14 backup');
+  console.log('Packed upgrade OK: synthetic v14 -> v29 -> restart -> separate v14 backup');
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

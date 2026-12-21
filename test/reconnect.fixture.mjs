@@ -80,7 +80,12 @@ export async function reconnect(runtime, model) {
       return () => { listeners--; off(); };
     },
   };
+  const { createConversationsStore } = await import('./node_modules/dsh-qqbot-buddy/lib/core/conversations/store.js');
   const access = { groupMode: 'allowlist', groupAllow: ['fixture'], c2cMode: 'disabled' };
+  createConversationsStore({ db: runtime.db }).saveBotAccess(bot.id, {
+    group: { mode: 'allowlist', allow: ['fixture'] },
+    c2c: { mode: 'disabled', allow: [] },
+  });
   const transport = host.registerTransport(bot.id, createQqTransportFactory({
     ctx, runtime: { ...runtime, cfgBase: { ...runtime.cfgBase, access }, cfg: { ...runtime.cfg, access } },
     sdk: { ...sdk, QQBot: LocalBot }, logger: host.logger,

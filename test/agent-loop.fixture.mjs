@@ -829,9 +829,14 @@ async function gatewayReplay(model, phase) {
   }
   const runtime = getRuntime();
   const { host, config } = runtime;
+  const { createConversationsStore } = await import('./node_modules/dsh-qqbot-buddy/lib/core/conversations/store.js');
   const bot = config.createBot({ name: 'offline', appId: '1234', appSecret: 'fixture', enabled: true });
   const instance = host.ensureRuntime(bot.id);
   const access = { groupMode: 'allowlist', groupAllow: ['fixture'], c2cMode: 'disabled' };
+  createConversationsStore({ db: runtime.db }).saveBotAccess(bot.id, {
+    group: { mode: access.groupMode, allow: access.groupAllow },
+    c2c: { mode: access.c2cMode, allow: [] },
+  });
   const gatewayRuntime = { ...runtime, cfgBase: { ...runtime.cfgBase, access }, cfg: { ...runtime.cfg, access } };
   const factory = createQqTransportFactory({
     ctx: host.ctx, runtime: gatewayRuntime,
@@ -983,7 +988,12 @@ async function replayAfterRestart(model) {
       return { id: 'receipt-' + sent.length };
     }
   }
+  const { createConversationsStore } = await import('./node_modules/dsh-qqbot-buddy/lib/core/conversations/store.js');
+  const convStore = createConversationsStore({ db: runtime.db });
   const access = { groupMode: 'allowlist', groupAllow: ['fixture', 'second'], c2cMode: 'disabled' };
+  for (const b of config.listBots()) {
+    convStore.saveBotAccess(b.id, { group: { mode: 'allowlist', allow: ['fixture', 'second'] }, c2c: { mode: 'disabled', allow: [] } });
+  }
   const factory = createQqTransportFactory({
     ctx: host.ctx, runtime: { ...runtime, cfgBase: { ...runtime.cfgBase, access }, cfg: { ...runtime.cfg, access } },
     sdk: { ...sdk, QQBot: ReplayBot }, logger: host.logger,

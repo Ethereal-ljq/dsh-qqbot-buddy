@@ -11,8 +11,8 @@ const legacy = {
 const app = readFileSync(new URL('../web/src/App.tsx', import.meta.url), 'utf8');
 const nav = NAV_GROUPS.flatMap(group => group.items.map(item => item.path));
 const expected = Object.values(legacy).flat().map(name => '/' + (name === 'reports' ? 'tasks' : name));
-assert.deepEqual(nav.toSorted(), [...expected, '/conversations', '/permissions'].toSorted());
-for (const name of ['/conversations', '/permissions']) assert.equal(routeOf(name)?.scope, 'bot');
+assert.deepEqual(nav.toSorted(), [...expected, '/conversations'].toSorted());
+assert.equal(routeOf('/conversations')?.scope, 'bot');
 for (const [scope, names] of Object.entries(legacy)) {
   for (const name of names) {
     const path = normalizePath('#/' + name + '/?test=1');

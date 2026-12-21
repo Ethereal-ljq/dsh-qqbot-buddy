@@ -36,7 +36,6 @@ try {
   }
   const fixture = join(profile, 'probe.mjs');
   cpSync(join(root, 'test/agent-loop.fixture.mjs'), fixture);
-  cpSync(join(root, 'test/conversation-permissions.fixture.mjs'), join(profile, 'permissions.mjs'));
   cpSync(join(root, 'test/session-care.fixture.mjs'), join(profile, 'care.mjs'));
   cpSync(join(root, 'test/parallel.fixture.mjs'), join(profile, 'parallel.mjs'));
   cpSync(join(root, 'test/crash.fixture.mjs'), join(profile, 'crash.mjs'));

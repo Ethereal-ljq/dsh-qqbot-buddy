@@ -37,11 +37,11 @@ try {
   console.log('P0', process.version, 'DSH', checkHost(modules, rcHosts, { cli: true }));
   run('test/verify-host-matrix.mjs', '--full', modules);
   run('test/verify-dsh-030.mjs', modules);
-  run('test/verify-agent-loop.mjs', modules, '--permissions-only');
   run('test/verify-agent-loop.mjs', modules);
   run('test/verify-agent-loop.mjs', modules, '--avatar-only');
   run('test/verify-agent-loop.mjs', modules, '--imagegen-only');
   run('test/verify-agent-loop.mjs', modules, '--imagegen-only', '--sheet');
+  run('test/verify-rc-routes.mjs');
   run('test/verify-upgrade.mjs');
   const pack = join(root, 'pack');
   run('scripts/verify-standalone-install.mjs', '--pack-only', '--keep', '--root', pack);

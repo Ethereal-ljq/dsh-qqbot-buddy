@@ -111,6 +111,7 @@ export function MemberPicker({
     if (!clean || selectedSet.has(clean) || lockedSet.has(clean)) return;
     onChange([...value, clean]);
     setQuery('');
+    setOpen(false);
   }
 
   function removeOpenid(openid: string) {

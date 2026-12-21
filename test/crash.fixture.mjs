@@ -35,6 +35,8 @@ export async function crashReplay(runtime, model, phase) {
       return { id: 'local-' + sent.length };
     }
   }
+  const { createConversationsStore } = await import('./node_modules/dsh-qqbot-buddy/lib/core/conversations/store.js');
+  const convStore = createConversationsStore({ db });
   const access = { groupMode: 'allowlist', groupAllow: ['fixture'], c2cMode: 'disabled' };
   const factory = createQqTransportFactory({
     ctx: host.ctx, runtime: { ...runtime, cfgBase: { ...runtime.cfgBase, access }, cfg: { ...runtime.cfg, access } },
@@ -45,6 +47,7 @@ export async function crashReplay(runtime, model, phase) {
     const appId = stage === 'before' ? '7001' : '7002';
     const bot = recovering ? config.listBots().find(b => b.appId === appId)
       : config.createBot({ name: stage, appId, appSecret: 'fixture', enabled: true });
+    if (!recovering) convStore.saveBotAccess(bot.id, { group: { mode: 'allowlist', allow: ['fixture'] }, c2c: { mode: 'disabled', allow: [] } });
     const instance = host.ensureRuntime(bot.id);
     const transport = host.registerTransport(bot.id, factory);
     await transport.start();
