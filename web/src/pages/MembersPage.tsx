@@ -113,12 +113,17 @@ export function MembersPage() {
     {
       key: 'member',
       title: '群友',
-      render: (member) => (
-        <button type="button" className="member-open" onClick={() => openRecord(member)}>
-          <MemberMark member={member} />
-          <span>{member.nickname || '未命名群友'}<small>…{member.openid.slice(-6)}</small></span>
-        </button>
-      ),
+      render: (member) => {
+        const groupNick = selectedGroup ? (member.groupNickname || member.groupNicknames?.[selectedGroup] || '') : '';
+        const primary = groupNick || member.nickname || '未命名群友';
+        const qqNickSub = groupNick && member.nickname && groupNick !== member.nickname ? 'QQ: ' + member.nickname + ' · ' : '';
+        return (
+          <button type="button" className="member-open" onClick={() => openRecord(member)}>
+            <MemberMark member={member} />
+            <span>{primary}<small>{qqNickSub}…{member.openid.slice(-6)}</small></span>
+          </button>
+        );
+      },
     },
     {
       key: 'groups',

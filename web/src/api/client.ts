@@ -219,6 +219,24 @@ export const api = {
       query: { bot },
     });
   },
+  syncConversationInfo(
+    bot: string,
+    peer?: string,
+  ): Promise<{
+    ok: boolean;
+    total: number;
+    synced: number;
+    updated: number;
+    failed: number;
+    results: Array<{ peer: string; ok: boolean; nameFilled: boolean; qqGroupName?: string; qqUserName?: string; error?: string }>;
+    detail?: ConversationDetail;
+  }> {
+    return request('/conversations/sync-info', {
+      method: 'POST',
+      query: { bot },
+      body: { botId: bot, ...(peer ? { peer } : {}) },
+    });
+  },
   startQr(target?: { botId: string; appId: string }) {
     return request<{ id: string }>('/qr/start', { method: 'POST', body: target ?? {} });
   },

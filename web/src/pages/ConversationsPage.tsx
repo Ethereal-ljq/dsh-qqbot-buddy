@@ -105,6 +105,7 @@ function ConversationDetailView({ botId, peer, onBack, onChanged }: DetailViewPr
   const [initializedFor, setInitializedFor] = useState('');
 
   const [saving, setSaving] = useState(false);
+  const [syncingInfo, setSyncingInfo] = useState(false);
   const [saveError, setSaveError] = useState<ReturnType<typeof toApiError> | null>(null);
   const [resetting, setResetting] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -186,6 +187,28 @@ function ConversationDetailView({ botId, peer, onBack, onChanged }: DetailViewPr
     }
   }
 
+  async function syncThisInfo() {
+    setSyncingInfo(true);
+    try {
+      const res = await api.syncConversationInfo(botId, peer);
+      if (res.detail) hydrate(res.detail);
+      detailReq.reload();
+      onChanged();
+      const first = res.results?.[0];
+      if (first?.ok) {
+        const label = first.qqGroupName || first.qqUserName || '';
+        notify('ok', label ? '已从 QQ 同步资料：' + label : '已从 QQ 同步最新资料');
+      } else {
+        notify('info', '未能从 QQ 拉取资料：' + (first?.error || '可能暂未开通对应接口权限'));
+      }
+    } catch (err) {
+      const e = toApiError(err);
+      notify('error', '同步失败：' + e.message, e.code);
+    } finally {
+      setSyncingInfo(false);
+    }
+  }
+
   async function resetSession() {
     setResetting(true);
     try {
@@ -251,12 +274,21 @@ function ConversationDetailView({ botId, peer, onBack, onChanged }: DetailViewPr
           <span className="cell-inline">
             <Badge tone="info">{detail.botName}</Badge>
             {accessStatusBadge(detail.row)}
+            {detail.row.meta?.qqGroupName && detail.row.meta.qqGroupName !== detail.row.displayName ? (
+              <Badge tone="idle">QQ 群名：{detail.row.meta.qqGroupName}</Badge>
+            ) : null}
+            {typeof detail.row.meta?.memberNum === 'number' ? (
+              <Badge tone="idle">{detail.row.meta.memberNum} 人</Badge>
+            ) : null}
             <CopyButton text={detail.row.openid} label="复制 OpenID" />
             {dirty ? <Badge tone="warn">有未保存修改</Badge> : null}
           </span>
         )}
         actions={(
           <div className="row-actions">
+            <button type="button" className="btn btn-sm btn-ghost" disabled={syncingInfo} onClick={() => void syncThisInfo()}>
+              {syncingInfo ? '同步中…' : '同步 QQ 资料'}
+            </button>
             <button type="button" className="btn btn-sm" onClick={onBack}>← 返回列表</button>
           </div>
         )}
@@ -619,6 +651,7 @@ export function ConversationsPage() {
   const [addName, setAddName] = useState('');
   const [addProfileId, setAddProfileId] = useState('');
   const [adding, setAdding] = useState(false);
+  const [syncingAll, setSyncingAll] = useState(false);
 
   // 被拦一键放行输入备注名
   const [approveNames, setApproveNames] = useState<Record<string, string>>({});
@@ -725,6 +758,28 @@ export function ConversationsPage() {
     }
   }
 
+  async function handleSyncAllInfo() {
+    if (!activeBotId) return;
+    setSyncingAll(true);
+    try {
+      const res = await api.syncConversationInfo(activeBotId);
+      listReq.reload();
+      if (res.synced > 0) {
+        notify('ok', `已同步 ${res.synced}/${res.total} 个会话资料` + (res.updated > 0 ? `，自动填充 ${res.updated} 个名称` : ''));
+      } else if (res.total === 0) {
+        notify('info', '当前没有可同步的已放行会话');
+      } else {
+        const firstErr = res.results.find((r) => !r.ok)?.error || '可能暂未开通对应平台接口权限';
+        notify('info', '未能从 QQ 获取群名/资料：' + firstErr);
+      }
+    } catch (err) {
+      const e = toApiError(err);
+      notify('error', '同步失败：' + e.message, e.code);
+    } finally {
+      setSyncingAll(false);
+    }
+  }
+
   async function handleManualAdd() {
     const cleanId = addOpenid.trim();
     if (!cleanId) {
@@ -813,6 +868,9 @@ export function ConversationsPage() {
         ) : null}
         actions={(
           <div className="row-actions">
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => void handleSyncAllInfo()} disabled={syncingAll || listReq.loading}>
+              {syncingAll ? '同步中…' : '同步 QQ 群名'}
+            </button>
             <button type="button" className="btn btn-sm" onClick={listReq.reload} disabled={listReq.loading}>刷新</button>
             <button
               type="button"

@@ -578,6 +578,7 @@ export interface MemorySaveResult extends Memory {
 export interface MemberGroupBadge {
   peer: string;
   name: string;
+  groupNickname?: string;
 }
 
 export interface MemberGroupSummary {
@@ -593,6 +594,8 @@ export interface Member {
   botId?: string;
   openid: string;
   nickname?: string | null;
+  groupNickname?: string;
+  groupNicknames?: Record<string, string>;
   note?: string | null;
   profileJson?: unknown;
   updatedAt?: number;
@@ -604,6 +607,8 @@ export interface MemberInput {
   botId: string;
   openid?: string;
   nickname?: string | null;
+  groupNickname?: string;
+  groupNicknames?: Record<string, string>;
   note?: string | null;
   profileJson?: unknown;
 }
@@ -1210,6 +1215,16 @@ export interface ConversationOverrides {
   dataMode?: 'shared' | 'strict';
 }
 
+export interface ConversationMeta {
+  qqGroupName?: string;
+  qqUserName?: string;
+  groupMemo?: string;
+  ownerOpenid?: string;
+  unionGroupOpenid?: string;
+  memberNum?: number;
+  syncedAt?: number;
+}
+
 export interface ConversationRow {
   peer: string;
   kind: 'group' | 'c2c';
@@ -1217,6 +1232,7 @@ export interface ConversationRow {
   shortId: string;
   name: string;
   displayName: string;
+  meta?: ConversationMeta;
   enabled: boolean;
   allowed: boolean;
   accessReason: string;

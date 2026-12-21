@@ -202,7 +202,7 @@ test('v21 → v29 保留现有群友、机器人与会话，首次打开不凭�
   for (let i=0; i<2; i++) {
     const db = openDb(file);
     try {
-      assert.equal(schemaVersion(db), 29);
+      assert.equal(schemaVersion(db), 30);
       assert.equal(db.prepare('SELECT note FROM members').get().note, 'note');
       assert.equal(db.prepare('SELECT session_id FROM sessions').get().session_id, 'session');
       assert.equal(db.prepare('SELECT app_id FROM bots').get().app_id, 'app');

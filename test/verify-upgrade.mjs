@@ -73,7 +73,7 @@ try {
   for (const restart of [false, true]) {
     const db = openDb(target);
     try {
-      assert.equal(schemaVersion(db), 29);
+      assert.equal(schemaVersion(db), 30);
       assert.deepEqual(db.prepare('SELECT scope FROM memories ORDER BY id').all().map(row => row.scope), ['bot', 'peer']);
       const store = createReportStore({ db });
       verify(db, store, restart);

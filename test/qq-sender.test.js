@@ -77,8 +77,16 @@ test('单聊被动回复 4 次用满后直接走主动（不再白撞一次）',
   assert.equal(status.counters.proactive, 1);
 });
 
-test('群聊被动回复 5 次用满后走主动', async () => {
-  const { bot, sender } = setup();
+test('群聊被动回复默认支持 60 分钟 / 50 次上限，且显式限额 5 次用满后走主动', async () => {
+  // 默认 50 次上限（2026-11-17 开发者为群主/管理员场景）
+  const def = setup();
+  const gDef = { scope: 'group', targetId: 'g-admin', msgId: 'msg-g-50' };
+  for (let i = 0; i < 6; i += 1) await def.sender.sendMarkdown(gDef, 'ok-' + i);
+  assert.equal(def.bot.calls.length, 6);
+  for (let i = 0; i < 6; i += 1) assert.equal(def.bot.calls[i].target.msgId, 'msg-g-50');
+
+  // 显式覆写 5 次上限时第 6 条直接走主动
+  const { bot, sender } = setup({ limits: { group: { limit: 5, ttlMs: 60 * 60 * 1000 } } });
   const target = { scope: 'group', targetId: 'g1', msgId: 'msg-g' };
   for (let i = 0; i < 6; i += 1) await sender.sendMarkdown(target, 'x' + i);
   assert.equal(bot.calls.length, 6);

@@ -69,7 +69,7 @@ test('v28 → v29 自动割接：全局混合白名单按 Bot 拆分、清除全
   for (let pass = 0; pass < 2; pass++) {
     const db = openDb(file);
     try {
-      assert.equal(schemaVersion(db), 29);
+      assert.equal(schemaVersion(db), 30);
       assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
       assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 

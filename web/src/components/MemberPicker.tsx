@@ -111,7 +111,9 @@ export function MemberPicker({
       .filter((m) => !selectedSet.has(m.openid) && !lockedSet.has(m.openid))
       .filter((m) => {
         if (!q) return true;
-        return (m.nickname || '').toLowerCase().includes(q)
+        const gNick = (effectivePeer ? (m.groupNickname || m.groupNicknames?.[effectivePeer] || '') : '').toLowerCase();
+        return gNick.includes(q)
+          || (m.nickname || '').toLowerCase().includes(q)
           || (m.note || '').toLowerCase().includes(q)
           || m.openid.toLowerCase().includes(q);
       })
@@ -161,7 +163,8 @@ export function MemberPicker({
 
   function renderChip(openid: string, locked: boolean) {
     const member = memberByOpenid.get(openid);
-    const displayName = member?.nickname?.trim() || shortOpenid(openid);
+    const groupNick = peer ? (member?.groupNickname || member?.groupNicknames?.[peer] || '') : '';
+    const displayName = groupNick || member?.nickname?.trim() || shortOpenid(openid);
     return (
       <span className={'mp-chip' + (locked ? ' mp-chip-locked' : '')} key={(locked ? 'L:' : 'S:') + openid} title={openid}>
         {member ? (
@@ -277,24 +280,30 @@ export function MemberPicker({
                 </button>
               ) : null}
 
-              {candidates.map((member) => (
-                <button
-                  type="button"
-                  key={member.openid}
-                  className="mp-option"
-                  role="option"
-                  onClick={() => addOpenid(member.openid)}
-                >
-                  <MemberMark member={member} />
-                  <span className="mp-option-main">
-                    <span className="mp-option-title">
-                      <strong>{member.nickname || '未命名群友'}</strong>
-                      <span className="mono mp-option-id">{shortOpenid(member.openid)}</span>
+              {candidates.map((member) => {
+                const gNick = peer ? (member.groupNickname || member.groupNicknames?.[peer] || '') : '';
+                const labelName = gNick || member.nickname || '未命名群友';
+                const qqSub = gNick && member.nickname && gNick !== member.nickname ? 'QQ: ' + member.nickname : '';
+                return (
+                  <button
+                    type="button"
+                    key={member.openid}
+                    className="mp-option"
+                    role="option"
+                    onClick={() => addOpenid(member.openid)}
+                  >
+                    <MemberMark member={member} />
+                    <span className="mp-option-main">
+                      <span className="mp-option-title">
+                        <strong>{labelName}</strong>
+                        {qqSub ? <span className="mp-option-sub">{qqSub}</span> : null}
+                        <span className="mono mp-option-id">{shortOpenid(member.openid)}</span>
+                      </span>
+                      {member.note ? <span className="mp-option-note">{member.note}</span> : null}
                     </span>
-                    {member.note ? <span className="mp-option-note">{member.note}</span> : null}
-                  </span>
-                </button>
-              ))}
+                  </button>
+                );
+              })}
 
               {!membersReq.loading && candidates.length === 0 && !canManualAdd ? (
                 <div className="mp-dropdown-note">

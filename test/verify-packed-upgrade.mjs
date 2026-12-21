@@ -129,7 +129,7 @@ async function boot(attempt) {
     clearTimeout(timer);
     assert.ok(code === 0 || signal === 'SIGTERM', '宿主未正常退出');
   }
-  verifyDb(dbFile, 29);
+  verifyDb(dbFile, 30);
   // 列表有绑定行不代表运行时命中。用包里的解析器复核生效档和未绑定群。
   const { createConfigStore } = await import(pathToFileURL(join(plugin, 'lib/core/config/store.js')));
   const db = new DatabaseSync(dbFile, { readOnly: true });
