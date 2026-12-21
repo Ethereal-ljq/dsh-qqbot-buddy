@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { openDb } from '../lib/core/db.js';
 import { createConfigStore } from '../lib/core/config/store.js';
+import { createConversationsStore } from '../lib/core/conversations/store.js';
 import { createReplyRoutes } from '../lib/core/reply-routes.js';
 import { createAccessPolicy } from '../lib/qq/access.js';
 import { createTurnAuthority, combineInputs } from '../lib/qq/turn-authority.js';
@@ -25,11 +26,15 @@ function setup(t) {
   const writer = openDb(file);
   t.after(() => { writer.close(); db.close(); rmSync(dir, { recursive: true, force: true }); });
   const config = createConfigStore({ db: writer, workspaceRoot: dir });
+  const conversations = createConversationsStore({ db: writer });
   const botId = config.createBot({ name: '甲', appId: 'A' }).id;
   const other = config.createBot({ name: '乙', appId: 'B' }).id;
+  for (const id of [botId, other]) {
+    conversations.saveBotAccess(id, { group: { mode: 'allowlist', allow: ['room'] }, c2c: { mode: 'open', allow: [] } });
+  }
   const make = (id = botId, appId = 'A') => createTurnAuthority({ db, botId: id, appId,
     base: { access }, loaded: createAccessPolicy(access), connected: () => true });
-  return { config, botId, other, make, writer, authority: make() };
+  return { config, conversations, botId, other, make, writer, authority: make() };
 }
 
 test('P3 兼容旧工具页清除 workspace 的标记，保持拆分权限并拒绝其他损坏开关', t => {
@@ -88,15 +93,15 @@ test('P3 只接受同 Bot、同会话、同来源和匹配的回复锚点，多�
 });
 
 test('P3 独立写连接撤权再恢复不复活旧请求，清除比对与其他 Bot 无影响', t => {
-  const { authority: a, config, writer, botId, other } = setup(t);
+  const { authority: a, config, conversations, writer, botId, other } = setup(t);
   const old = a.issue(peer, 'user', 'last');
   config.patchSettings(other, { admin: { enabled: true } });
   writer.prepare('UPDATE bot_policy_state SET comparison_revision=comparison_revision+1 WHERE bot_id=?').run(botId);
   assert.ok(old.current());
-  config.patchSettings('', { access: { groupAllow: ['later'] } });
+  conversations.saveBotAccess(botId, { group: { mode: 'allowlist', allow: ['later'] }, c2c: { mode: 'open', allow: [] } });
   assert.equal(a.stamp(peer), null);
-  assert.equal(a.stamp('group:later'), null);
-  config.patchSettings('', { access: { groupAllow: ['room'] } });
+  assert.ok(a.stamp('group:later'), '单轨热生效：切换本 Bot 白名单后新群立即可签发');
+  conversations.saveBotAccess(botId, { group: { mode: 'allowlist', allow: ['room'] }, c2c: { mode: 'open', allow: [] } });
   const next = a.issue(peer, 'user', 'last');
   assert.ok(next.current());
   assert.equal(old.current(), false);
@@ -150,14 +155,15 @@ test('P3 配置损坏、应用冲突或更换 AppID 后拒绝沿用原身份', t
 });
 
 test('P3 按钮只认事件中的成员，ACK 期间撤权不再投喂或重置', async t => {
-  const { authority, config } = setup(t);
+  const { authority, conversations, botId, config } = setup(t);
+  config.patchSettings(botId, { admin: { enabled: true, openids: ['admin'] } });
   const fed = [], resets = [];
   let acks = 0;
   const handle = createInteractionHandler({ access, authority, logger,
     getSettings: () => ({ admin: { enabled: true, openids: ['admin'] } }),
     manager: { reset: (...args) => resets.push(args) },
     getBot: () => ({ acknowledgeInteraction() {
-      if (++acks === 2) config.patchSettings('', { access: { groupMode: 'disabled' } });
+      if (++acks === 2) conversations.saveBotAccess(botId, { group: { mode: 'disabled', allow: [] }, c2c: { mode: 'open', allow: [] } });
     } }), feedAgent: payload => fed.push(payload) });
   const event = { id: 'button', scene: 'group', group_openid: 'room', group_member_openid: 'member',
     type: 11, data: { resolved: { button_data: 'admin' } } };
@@ -177,6 +183,7 @@ test('P3 按钮只认事件中的成员，ACK 期间撤权不再投喂或重置'
 
 test('P3 命令等待中撤权停止发送，重置回执只承认本次 epoch 轮换', async t => {
   const { authority, config, botId, writer } = setup(t);
+  config.patchSettings(botId, { admin: { enabled: true, openids: ['admin'] } });
   const sent = [];
   const command = createCommandMiddleware({ logger,
     settings: { get: () => ({ admin: { enabled: true, openids: ['admin'] } }) },

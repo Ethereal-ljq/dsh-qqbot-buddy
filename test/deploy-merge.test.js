@@ -33,23 +33,22 @@ test('resolveDeploy：DB 叶子覆盖 base，非法值丢弃并回落', () => {
     maxBots: 8,
     debug: false,
     textChunkLimit: 4500,
-    access: { c2cMode: 'allowlist', c2cAllow: [], groupMode: 'allowlist', groupAllow: [] },
+    media: { ttlHours: 168 },
   };
   const raw = {
     workspaceRoot: '/db',
     maxBots: 'not-a-number',
     debug: true,
-    access: { c2cAllow: ['u1', ' u1 ', 'u2'] },
+    media: { ttlHours: 48 },
   };
   const { cfg, applied, skipped } = resolveDeploy({ base, raw });
   assert.equal(cfg.workspaceRoot, '/db');
   assert.equal(cfg.debug, true);
   assert.equal(cfg.maxBots, 8, '非法 maxBots 应回落到 base（而不是代码默认 16）');
   assert.equal(cfg.textChunkLimit, 4500, 'base 未覆盖的键保持不变');
-  assert.equal(cfg.access.c2cMode, 'allowlist', '未提交的 access 子键保持 base');
-  assert.deepEqual(cfg.access.c2cAllow, ['u1', 'u2'], 'stringArray 应 trim + 去重');
+  assert.equal(cfg.media.ttlHours, 48);
   assert.ok(applied.includes('workspaceRoot'));
-  assert.ok(applied.includes('access.c2cAllow'));
+  assert.ok(applied.includes('media.ttlHours'));
   assert.ok(skipped.some((item) => item.key === 'maxBots'));
 });
 

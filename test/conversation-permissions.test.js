@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createConfigStore } from '../lib/core/config/store.js';
-import { resolveDeploy } from '../lib/core/config/deploy.js';
+import { createConversationsStore } from '../lib/core/conversations/store.js';
 import { openDb } from '../lib/core/db.js';
 import { createKbStore } from '../lib/core/kb/store.js';
 import { createMembersStore } from '../lib/core/members/store.js';
@@ -217,28 +217,24 @@ test('P0.2 异常库基线：写接口拒绝跨 Bot，旧读取对损坏 JSON、
   assert.equal(store.resolveProfile(id, B).scope, 'qq:group:*');
 });
 
-test('P0.2 启动名单、数据库覆盖与删除恢复，按 Bot 各自加载，未知类型与空身份拒绝', t => {
-  const { store } = fixture(t);
-  const load = () => createAccessPolicy(resolveDeploy({ base: { access }, raw: store.getGlobalRaw() }).cfg.access);
-  const previous = load();
-  store.patchSettings('', { access: { groupAllow: [] } });
-  const saved = load();
-  assert.equal(allowsAccess(previous, 'group', 'A'), true);
-  assert.equal(allowsAccess(saved, 'group', 'A'), false);
-  assert.equal(allowsAccess(saved, 'c2c', 'visitor'), true);
+test('P0.2 按 Bot 独立准入、热生效与未知类型/空身份拒绝', t => {
+  const { db, id, other } = fixture(t);
+  const conv = createConversationsStore({ db });
+  conv.saveBotAccess(id, { group: { mode: 'allowlist', allow: ['A'] }, c2c: { mode: 'allowlist', allow: ['visitor'] } });
+  assert.equal(conv.checkAccess(id, 'group', 'A').allowed, true);
+  assert.equal(conv.checkAccess(other, 'group', 'A').allowed, false, '不同 Bot 准入名单相互隔离');
+  assert.equal(conv.checkAccess(id, 'c2c', 'visitor').allowed, true);
   for (const kind of ['group', 'c2c']) {
     for (const [mode, allow, expected] of [
-      ['disabled', ['*'], false], ['allowlist', [], false], ['allowlist', ['*'], true],
+      ['disabled', [], false], ['allowlist', [], false],
       ['allowlist', ['visitor'], false], ['allowlist', ['future'], true], ['open', [], true],
     ]) {
-      store.patchSettings('', { access: { [kind + 'Mode']: mode, [kind + 'Allow']: allow } });
-      const policy = load();
-      assert.equal(allowsAccess(policy, kind, 'future'), expected);
-      assert.equal(allowsAccess(policy, kind, ''), false);
-      assert.equal(allowsAccess(policy, 'channel', 'future'), false);
+      const next = conv.getBotAccess(id);
+      next[kind] = { mode, allow };
+      conv.saveBotAccess(id, next);
+      assert.equal(conv.checkAccess(id, kind, 'future').allowed, expected);
+      assert.equal(conv.checkAccess(id, kind, '').allowed, false);
+      assert.equal(conv.checkAccess(id, 'channel', 'future').allowed, false);
     }
   }
-  store.writeGlobalRaw({});
-  assert.deepEqual(load(), previous);
-  assert.equal(allowsAccess(saved, 'group', 'A'), false);
 });

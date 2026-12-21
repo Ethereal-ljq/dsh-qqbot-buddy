@@ -11,9 +11,8 @@ import assert from 'node:assert/strict';
 import { openDb, all, get, run } from '../lib/core/db.js';
 import { createMemoryStore, assertSingleRowChange } from '../lib/core/memory/store.js';
 import { createDataTools } from '../lib/tools/data-tools.js';
-import { authorizeTool, initialActions, principal, resolvePolicy, toolActions } from '../lib/core/permissions.js';
+import { createConversationsStore } from '../lib/core/conversations/store.js';
 import { createTurnAuthority, combineInputs } from '../lib/qq/turn-authority.js';
-import { createAccessPolicy } from '../lib/qq/access.js';
 
 function seedFixture(t, { botAMode = 'shared', botBMode = 'shared' } = {}) {
   const db = openDb(':memory:');
@@ -267,69 +266,56 @@ test('单条写保护：changes > 1 必须抛错 MEMORY_BULK_WRITE_GUARD 并完�
   }
 });
 
-test('P0/P1 鉴权：memory.update 与 memory.write 独立控制，knowledge_save 高权限仅认真实 QQ 发起人', (t) => {
-  assert.deepEqual(toolActions('memory_save'), ['memory.write']);
-  assert.deepEqual(toolActions('memory_update'), ['memory.update']);
-
+test('P0/P1 鉴权：两级身份（Bot/群管理员 vs 普通成员）、memory 写入限制与 knowledge_save 高权限仅认真实 QQ 发起人', (t) => {
   const db = openDb(':memory:');
   t.after(() => db.close());
   run(db, "INSERT INTO bots(id, name, app_id, enabled, created_at, updated_at) VALUES ('b1','鱼鱼','app1',1,1,1)");
   run(db, "INSERT INTO profiles(id, bot_id, name, data, is_default, created_at, updated_at) VALUES ('p1','b1','默认','{}',1,1,1)");
   run(db, "INSERT INTO settings(bot_id, key, value) VALUES ('b1','bot',?)", JSON.stringify({ admin: { enabled: true, openids: ['adminU1'] } }));
+  const convStore = createConversationsStore({ db });
+  convStore.saveBotAccess('b1', { group: { mode: 'allowlist', allow: ['G1'] }, c2c: { mode: 'open', allow: [] } });
+  convStore.saveConversation('b1', 'group:G1', {
+    enabled: true,
+    admins: ['groupAdminU3'],
+    blocked: ['mutedU4'],
+    overrides: { memoryWrite: 'admin' },
+  });
 
-  const access = { groupMode: 'open', c2cMode: 'open' };
-  const issuer = createTurnAuthority({ db, base: { access }, loaded: createAccessPolicy(access), botId: 'b1', appId: 'app1', connected: () => true });
+  const issuer = createTurnAuthority({ db, botId: 'b1', appId: 'app1', connected: () => true });
 
-  // 1) legacy 模式下，只有真实名单管理员 verifiedAdmin=true，普通群员与多人合并批次均为 false
+  // 1) 只有真实 Bot 管理员或本群管理员 verifiedAdmin=true；普通成员、被禁成员与多人合并批次均为 false
   const adminTurn = issuer.issue('group:G1', 'adminU1', 'm1');
-  const memberTurn = issuer.issue('group:G1', 'normalU2', 'm2');
+  const groupAdminTurn = issuer.issue('group:G1', 'groupAdminU3', 'm2');
+  const memberTurn = issuer.issue('group:G1', 'normalU2', 'm3');
+  const mutedTurn = issuer.issue('group:G1', 'mutedU4', 'm4');
   assert.equal(adminTurn.verifiedAdmin, true);
+  assert.equal(groupAdminTurn.verifiedAdmin, true);
   assert.equal(memberTurn.verifiedAdmin, false);
-  const target = { scope: 'group', targetId: 'G1', msgId: 'm2' };
+  assert.equal(mutedTurn, null, '本群黑名单成员不得签发回合权限');
+  const target = { scope: 'group', targetId: 'G1', msgId: 'm3' };
   const mixedTurn = combineInputs([adminTurn, memberTurn], 'group:G1', target);
   assert.equal(mixedTurn.mixed, true);
   assert.equal(mixedTurn.verifiedAdmin, false, '多人合并回合不得继承管理员身份');
 
-  // 2) active 模式下：即使模板把 knowledge.write/publish 设为 all，普通成员也不能写 authority=admin / kind=rule / pinned=true
-  const actions = initialActions('compatible');
-  actions['memory.write'] = 'all';
-  actions['memory.update'] = ['editor'];
-  const doc = {
-    version: 1, botId: 'b1', generation: 'g1', batch: 'batch1',
-    admission: { group: 'inherit', c2c: 'inherit' },
-    defaultId: 't1',
-    admin: { enabled: true, openids: ['adminU1'] },
-    bindings: [],
-    conversations: [],
-    assignments: [
-      { scope: 'group:G1', sender: 'editorU3', roles: ['editor'], deny: [], blocked: false, expires: 0 },
-    ],
-    deny: [],
-    templates: [{ id: 't1', name: '兼容', kind: 'both', compatible: true, values: {}, actions, locked: [] }],
-  };
-  const scope = resolvePolicy(doc, 'group:G1');
-  scope.dataMode = 'shared';
-  const normalSubj = principal(scope, 'normalU2');
-  const adminSubj = principal(scope, 'adminU1');
-  const editorSubj = principal(scope, 'editorU3');
+  // 2) memoryWrite='admin' 时，普通成员不可调用 memory_save / memory_update，管理员可调用
+  assert.equal(memberTurn.permissions.tool('memory_save'), false);
+  assert.equal(memberTurn.permissions.tool('memory_update'), false);
+  assert.equal(adminTurn.permissions.tool('memory_save'), true);
+  assert.equal(groupAdminTurn.permissions.tool('memory_update'), true);
 
-  // memory_save vs memory_update 独立权限
-  assert.equal(authorizeTool(scope, 'memory_save', normalSubj).allowed, true);
-  assert.equal(authorizeTool(scope, 'memory_update', normalSubj).allowed, false);
-  assert.equal(authorizeTool(scope, 'memory_update', editorSubj).allowed, true);
+  // 3) knowledge_save 高权限字段（rule / authority=admin / pinned）仅允许真实管理员
+  assert.equal(memberTurn.permissions.tool('knowledge_save', { kind: 'meme', authority: 'member' }), true);
+  assert.equal(memberTurn.permissions.tool('knowledge_save', { kind: 'rule', authority: 'member' }), false);
+  assert.equal(memberTurn.permissions.tool('knowledge_save', { kind: 'fact', authority: 'admin' }), false);
+  assert.equal(memberTurn.permissions.tool('knowledge_save', { kind: 'meme', pinned: true }), false);
+  assert.equal(memberTurn.permissions.privilegedKnowledge(), false);
+  assert.equal(adminTurn.permissions.tool('knowledge_save', { kind: 'rule', authority: 'admin', pinned: true }), true);
+  assert.equal(groupAdminTurn.permissions.tool('knowledge_save', { kind: 'rule', authority: 'admin', pinned: true }), true);
 
-  // knowledge_save 高权限字段仅允许管理员/资料维护员
-  assert.equal(authorizeTool(scope, 'knowledge_save', normalSubj, { kind: 'meme', authority: 'member' }).allowed, true);
-  assert.equal(authorizeTool(scope, 'knowledge_save', normalSubj, { kind: 'rule', authority: 'member' }).code, 'knowledge_privilege');
-  assert.equal(authorizeTool(scope, 'knowledge_save', normalSubj, { kind: 'fact', authority: 'admin' }).code, 'knowledge_privilege');
-  assert.equal(authorizeTool(scope, 'knowledge_save', normalSubj, { kind: 'meme', pinned: true }).code, 'knowledge_privilege');
-  assert.equal(authorizeTool(scope, 'knowledge_save', adminSubj, { kind: 'rule', authority: 'admin', pinned: true }).allowed, true);
-  assert.equal(authorizeTool(scope, 'knowledge_save', editorSubj, { kind: 'rule', authority: 'admin', pinned: true }).allowed, true);
-
-  // admin.enabled=false（关闭管理员门控）时，普通群员也不得凭此获得高权限知识写入资格
-  doc.admin.enabled = false;
-  const openAdminScope = resolvePolicy(doc, 'group:G1');
-  openAdminScope.dataMode = 'shared';
-  const openNormal = principal(openAdminScope, 'normalU2');
-  assert.equal(authorizeTool(openAdminScope, 'knowledge_save', openNormal, { kind: 'rule', authority: 'admin' }).code, 'knowledge_privilege');
+  // 4) admin.enabled=false（关闭命令门控）时，普通群员也不得凭此获得高权限知识写入资格
+  run(db, "UPDATE settings SET value = ? WHERE bot_id = 'b1' AND key = 'bot'", JSON.stringify({ admin: { enabled: false, openids: ['adminU1'] } }));
+  const openNormal = issuer.issue('group:G1', 'normalU2', 'm5');
+  assert.equal(openNormal.verifiedAdmin, false);
+  assert.equal(openNormal.permissions.privilegedKnowledge(), false);
+  assert.equal(openNormal.permissions.tool('knowledge_save', { kind: 'rule', authority: 'admin' }), false);
 });

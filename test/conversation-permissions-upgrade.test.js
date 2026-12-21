@@ -76,7 +76,7 @@ function snapshot(db, version) {
 }
 
 function verify(db, version, before, dir) {
-  integrity(db, 28);
+  integrity(db, 29);
   assert.deepEqual(snapshot(db, version), before);
   const store = createConfigStore({ db, workspaceRoot: dir });
   const cfg = store.getEffectiveSettings('b', 'group:B');
@@ -112,15 +112,15 @@ test('P0.4 新库创建并重开，默认管理员门控与未显式播种的默
     const { id } = createConfigStore({ db, workspaceRoot: dir }).createBot({ name: '新建', enabled: false });
     db.close();
     db = openDb(file);
-    integrity(db, 28);
+    integrity(db, 29);
     const store = createConfigStore({ db, workspaceRoot: dir });
     assert.deepEqual(store.listProfiles(id).map(p => p.data), [{}]);
     assert.deepEqual(store.getSettings(id).admin, { enabled: true, openids: [] });
   } finally { db.close(); }
 });
 
-for (const version of [8, 13, 14, 18, 21, 22, 23, 24, 25, 26, 27]) {
-  test('P0.4 v' + version + ' → v28、重开、独立还原，核对权限、身份与原始关联', t => {
+for (const version of [8, 13, 14, 18, 21, 22, 23, 24, 25, 26, 27, 28]) {
+  test('P0.4 v' + version + ' → v29、重开、独立还原，核对权限、身份与原始关联', t => {
     const { dir, backup, file, restored } = files(t);
     const old = new DatabaseSync(backup);
     let before;
@@ -196,8 +196,8 @@ test('P4 v26 中断回滚后重试保留文档、分块、FTS、头像和删除�
   assert.throws(()=>migrate(db),/v27/);
   integrity(db,26);
   db.exec('DROP TABLE knowledge_shares');
-  assert.equal(migrate(db),28);
-  integrity(db,28);
+  assert.equal(migrate(db), 29);
+  integrity(db, 29);
   assert.equal(db.prepare("SELECT count(*) n FROM sqlite_sequence WHERE seq=999").get().n,3);
   assert.equal(db.prepare("SELECT member_id FROM member_avatars").get().member_id,31);
   assert.equal(db.prepare("SELECT rowid FROM kb_chunks_fts WHERE kb_chunks_fts MATCH '旧文档'").get().rowid,56);

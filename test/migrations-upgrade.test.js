@@ -185,7 +185,7 @@ test('副本回填期间原有会话被改写，即使行数不变也拒绝通�
   assert.throws(() => verifyUpgradeCopy(file, legacy), { message: 'BUDDY_COPY_FAIL upgrade data-changed' });
 });
 
-test('v21 → v28 保留现有群友、机器人与会话，首次打开不凭空创建头像或参考图', t => {
+test('v21 → v29 保留现有群友、机器人与会话，首次打开不凭空创建头像或参考图', t => {
   const dir = mkdtempSync(join(tmpdir(), 'buddy-ref-migration-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, 'buddy.db');
@@ -202,7 +202,7 @@ test('v21 → v28 保留现有群友、机器人与会话，首次打开不凭�
   for (let i=0; i<2; i++) {
     const db = openDb(file);
     try {
-      assert.equal(schemaVersion(db), 28);
+      assert.equal(schemaVersion(db), 29);
       assert.equal(db.prepare('SELECT note FROM members').get().note, 'note');
       assert.equal(db.prepare('SELECT session_id FROM sessions').get().session_id, 'session');
       assert.equal(db.prepare('SELECT app_id FROM bots').get().app_id, 'app');

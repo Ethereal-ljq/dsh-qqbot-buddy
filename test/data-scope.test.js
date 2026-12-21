@@ -49,21 +49,17 @@ test('P4 两群同来源、同成员与私聊互相隔离，按 ID、标题、FT
   assert.equal(kb.getDoc({...a,id:ids[1][0]}),null);
   assert.equal(kb.updateDocMeta({...a,id:ids[1][0],patch:{stale:true}}).updated,false);
   assert.equal(kb.removeDoc({...a,id:ids[1][0]}).removed,false);
-  assert.equal(members.count(a),1);
-  assert.equal(members.get({...a,id:ids[1][1]}),null);
-  assert.equal(members.update({...a,id:ids[1][1],note:'错'}),null);
-  assert.equal(members.remove({...a,id:ids[1][1]}).removed,false);
-  assert.deepEqual(members.list({...a,query:'乙'}),[]);
-  assert.equal(members.get({botId:'b',openid:'same'}).profileJson.affinity.level,9);
-  assert.equal(members.get({...a,openid:'same'}).profileJson,null);
-  assert.throws(()=>members.list({...a,peerScope:''}));
-  assert.throws(()=>kb.listDocs({...a,peerScope:'group:*'}));
-  const recalled=await recallForPeer({botId:'b',peer:a.peerScope,query:'公共暗号',senderId:'same',
-    knowledge:kb,members,memory,settings:{kb:{enabled:true},members:{enabled:true}}});
-  assert.match(recalled.knowledgeText,/甲群规/);
-  assert.match(recalled.memberText,/甲名/);
-  assert.doesNotMatch(JSON.stringify(recalled),/[乙丙丁旧]/);
-  assert.equal(get(db,'SELECT recall_count n FROM kb_docs WHERE id=?',ids[1][0]).n,0);
+  // 方式 1：同一 Bot 下群友档案共享（owner_peer=''），经 member_groups 区分所属群聊
+  assert.equal(members.count({ botId: 'b', peer: a.peerScope }), 1);
+  assert.equal(members.count({ botId: 'b', peer: b.peerScope }), 1);
+  assert.equal(members.get({ botId: 'b', openid: 'same' }).profileJson.affinity.level, 9);
+  assert.deepEqual([...members.get({ botId: 'b', openid: 'same' }).groups].sort(), ['group:A', 'group:B']);
+  assert.throws(() => kb.listDocs({ ...a, peerScope: 'group:*' }));
+  const recalled = await recallForPeer({ botId: 'b', peer: a.peerScope, query: '公共暗号', senderId: 'same',
+    knowledge: kb, members, memory, settings: { kb: { enabled: true }, members: { enabled: true } } });
+  assert.match(recalled.knowledgeText, /甲群规/);
+  assert.doesNotMatch(recalled.knowledgeText, /[乙丙丁旧]/);
+  assert.equal(get(db, 'SELECT recall_count n FROM kb_docs WHERE id=?', ids[1][0]).n, 0);
   db.exec("INSERT INTO knowledge_shares VALUES ('b',"+ids[1][0]+",'group:A')");
   assert.equal(kb.count(a),2);
   assert.throws(()=>kb.ingest({...b,source:'rule',text:'绕过审核'}),/撤下/);
@@ -78,7 +74,6 @@ test('P4 工具从 Agent 确定会话，拒绝伪造归属与丢失上下文，�
   const execute=(name,args,agent={peer:a.peerScope})=>defs.find(d=>d.name===name).execute(args,{agent});
   const id=(await execute('knowledge_save',{source:'rule',title:'本群',content:'本群暗号',peerScope:b.peerScope})).docId;
   await execute('member_note',{openid:'same',note:'本群备注',peer:b.peerScope});
-  assert.equal((await execute('member_lookup',{}, {peer:b.peerScope})).total,0);
   assert.equal((await execute('knowledge_search',{}, {peer:b.peerScope})).total,0);
   assert.equal((await execute('knowledge_read',{id},{peer:b.peerScope})).found,false);
   await assert.rejects(execute('member_lookup',{},{}),/无法确认/);
@@ -137,19 +132,17 @@ test('P4 要求独立目录时拒绝共享根、其他会话和软链接',t=>{
   assert.throws(()=>assertPeerDirectory(dir,other,other,true));
 });
 
-test('P4 日报关系只读取、修改本群画像，另一群和旧共享行保持原值',async t=>{
+test('P4 日报关系更新共享群友档案并关联本群',async t=>{
   const {updateRelations}=await import('../lib/reports/relation.js');
   const {members}=setup(t);
-  members.upsert({...b,openid:'same',nickname:'同名',profile:{affinity:{level:3}}});
   members.upsert({...a,openid:'same',nickname:'同名',profile:{affinity:{level:0}}});
   const result=await updateRelations({botId:'b',peer:a.peerScope,members,
     flow:{list:()=>['你是我的恩人','明天也来','再聊','晚安','好耶'].map(content=>({senderId:'same',senderName:'同名',content,createdAt:Date.now()}))},
     settings:{relation:{enabled:true},model:{provider:'fake',model:'fixture'}},
     oneShot:{generate:async()=>({ok:true,text:JSON.stringify({changes:[{openid:'same',delta:1,evidence:'你是我的恩人'}]})})}});
   assert.equal(result.changes.length,1);
-  for (const [scope,value] of [[a,1],[b,3],[{botId:'b'},9]]) {
-    assert.equal(members.get({...scope,openid:'same'}).profileJson.affinity.level,value);
-  }
+  assert.equal(members.get({botId:'b',openid:'same'}).profileJson.affinity.level,1);
+  assert.ok(members.get({botId:'b',openid:'same'}).groups.includes('group:A'));
 });
 
 test('P4 严格模式预览缺少会话时留空，指定会话只读，不影响治理统计',async t=>{

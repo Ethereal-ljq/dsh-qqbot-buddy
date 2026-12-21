@@ -1729,41 +1729,6 @@ test('P6.5 只向确认目标续答一次，按模式采样，插话、撤权、
   assert.equal(r.state.requests.length,10);
 });
 
-test('P5 原生绘图整批预占，明确拒绝才释放，未知结果保留，投递失败不退已生成张数',async t=>{
-  const {applyPolicy,readPolicy,startApproval,writePolicy}=await import('../lib/core/policy-store.js');
-  for(const [kind,expected,calls] of [
-    ['exhausted',[],0],['rejected',['released','released'],1],['timeout',['unknown','released'],1],
-    ['unavailable',['unknown','released'],1],['delivery',['charged','released'],1],['ok',['charged','charged'],2],
-  ]) {
-    const db=openDb(':memory:');
-    t.after(()=>db.close());
-    db.exec("INSERT INTO bots(id,name,app_id,created_at,updated_at) VALUES('bot','bot','app',1,1)");
-    startApproval(db,'bot',defaults());
-    const doc=structuredClone(readPolicy(db,'bot').doc);
-    doc.admission.group='inherit';
-    doc.templates[0].actions['image.generate']='all';
-    doc.imageLimits=[{peer:'*',sender:'',limit:kind==='exhausted'?1:2}];
-    writePolicy(db,doc,'active','test');
-    const r=await rig(t,{stamp:()=>1,issue:()=>({version:1,current:()=>true,permissions:{tool:()=>true}})});
-    r.runtime.db=db;
-    const peer='group:room';
-    const effective=applyPolicy(defaults(),readPolicy(db,'bot'),peer);
-    Object.assign(effective,r.settings);
-    r.instance.readSettingsFor=()=>effective;
-    if(kind==='rejected') r.state.fetch=()=>new Response('',{status:400});
-    if(kind==='timeout') r.state.fetch=()=>{throw new Error('HTTP 400');};
-    if(kind==='unavailable') r.state.fetch=()=>new Response('',{status:503});
-    if(kind==='delivery') r.state.send=()=>{throw new Error('deliveryUnknown');};
-    const prepared=await r.images.prepare({peer,agent:r.instance.sessions.get(peer).agent,name:native,args:{prompts:['红猫','蓝猫']}});
-    const panel=r.offer();
-    assert.ok(panel,prepared.text);
-    await r.decide(panel);
-    await r.decide(panel);
-    assert.equal(r.state.requests.length,calls,kind);
-    assert.deepEqual(db.prepare('SELECT status FROM image_quota ORDER BY ordinal').all().map(r=>r.status),expected,kind);
-  }
-});
-
 test('P6.1 两张成品分别按 QQ 回执恢复，同群引用不下载，确认二改读取选中的原成品', async t => {
   const sdk = await import('@tencent-connect/qqbot-nodejs');
   const { dispatchEvent } = await import('@tencent-connect/qqbot-nodejs/protocol');

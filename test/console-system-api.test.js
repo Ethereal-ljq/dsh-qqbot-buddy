@@ -40,26 +40,25 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
     assert.equal(info.paths.workspaceRoot, tmp);
     assert.ok(info.version);
     assert.ok(info.db.tables && typeof info.db.tables.settings === 'number');
-    assert.equal(info.access.c2cMode, 'allowlist');
+    assert.equal(info.access.scope, 'per-bot');
 
-    // 2) 设置项 + 来源 + 生效方式
+    // 2) 设置项 + 来源 + 生效方式（全局访问控制已迁移到按 Bot 独立的「群聊与私聊」）
     const settings = await (await fetch(base + '/api/system/settings', { headers })).json();
-    assert.equal(settings.items.length, 24);
+    assert.equal(settings.items.length, 20);
     assert.equal(settings.sources.workspaceRoot, 'startup');
-    assert.equal(settings.items.find((item) => item.key === 'access.c2cMode').apply, 'bot-restart');
+    assert.equal(settings.items.find((item) => item.key === 'textChunkLimit').apply, 'bot-restart');
     assert.equal(settings.items.find((item) => item.key === 'debug').apply, 'hot');
 
-    // 3) 改工作区 + 消息上限 + 白名单（自动 trim/去重）
+    // 3) 改工作区 + 消息上限
     const ws2 = path.join(tmp, 'ws2');
     const save = await fetch(base + '/api/system/settings', {
       method: 'PUT',
       headers,
-      body: JSON.stringify({ values: { workspaceRoot: ws2, textChunkLimit: 3000, 'access.c2cAllow': ['u1', ' u1 ', 'u2'] } }),
+      body: JSON.stringify({ values: { workspaceRoot: ws2, textChunkLimit: 3000 } }),
     });
     assert.equal(save.status, 200);
     const saved = await save.json();
     assert.ok(saved.applied.includes('workspaceRoot'));
-    assert.deepEqual(saved.values['access.c2cAllow'], ['u1', 'u2']);
     assert.equal(saved.sources.workspaceRoot, 'console');
     assert.equal(saved.workspaceChanged, true);
     assert.equal(rt.paths.workspaceRoot, ws2, 'runtime 工作区应热更');
@@ -81,31 +80,23 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
     const bot = await botResp.json();
     assert.ok(String(bot.cwd).startsWith(ws2), '新 bot cwd 应在 ws2 下: ' + bot.cwd);
 
-    // 5) open 模式必须二次确认
-    const noConfirm = await fetch(base + '/api/system/settings', {
+    // 5) 按 Bot 访问控制：open 模式必须二次确认（位于 /api/conversations/access）
+    const noConfirm = await fetch(base + '/api/conversations/access', {
       method: 'PUT', headers,
-      body: JSON.stringify({ values: { 'access.groupMode': 'open' } }),
+      body: JSON.stringify({ bot: bot.id, access: { group: { mode: 'open', allow: [] }, c2c: { mode: 'allowlist', allow: [] } } }),
     });
     assert.equal(noConfirm.status, 400);
     assert.equal((await noConfirm.json()).error.code, 'confirm_required');
-    for (const [url, method, body] of [
-      ['/api/system/settings', 'PUT', { values: { 'access.groupAllow': [' * '] } }],
-      ['/api/system/import', 'POST', { snapshot: { settings: { global: { access: { groupAllow: ['*'] } } } } }],
-      ['/api/system/import', 'POST', { snapshot: { settings: { global: { access: { c2cMode: 'open' } } } } }],
-    ]) {
-      const rejected = await fetch(base + url, { method, headers, body: JSON.stringify(body) });
-      assert.equal(rejected.status, 400, url);
-      assert.equal((await rejected.json()).error.code, 'confirm_required');
-    }
-    const unchanged = await (await fetch(base + '/api/system/settings', { headers })).json();
-    assert.deepEqual(unchanged.values['access.groupAllow'], ['startup-group']);
-    assert.equal(unchanged.values['access.c2cMode'], 'allowlist');
-    const withConfirm = await fetch(base + '/api/system/settings', {
+    const withConfirm = await fetch(base + '/api/conversations/access', {
       method: 'PUT', headers,
-      body: JSON.stringify({ values: { 'access.groupMode': 'open' }, confirm: 'OPEN' }),
+      body: JSON.stringify({ bot: bot.id, access: { group: { mode: 'open', allow: [] }, c2c: { mode: 'allowlist', allow: ['u1', 'u2'] } }, confirm: 'OPEN' }),
     });
     assert.equal(withConfirm.status, 200);
-    assert.equal((await withConfirm.json()).values['access.groupMode'], 'open');
+    assert.equal((await withConfirm.json()).access.group.mode, 'open');
+    await fetch(base + '/api/conversations/access', {
+      method: 'PUT', headers,
+      body: JSON.stringify({ bot: bot.id, access: { group: { mode: 'allowlist', allow: [] }, c2c: { mode: 'allowlist', allow: ['u1', 'u2'] } } }),
+    });
 
     // 6) 非法工作区（文件系统根）拒绝且不落库
     const badWs = await fetch(base + '/api/system/settings', {
@@ -160,16 +151,16 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
     assert.equal(second.status, 409);
     assert.equal((await second.json()).error.code, 'max_bots');
 
-    // 8.5) 通用 /api/settings 不允许夹带系统项（必须走系统设置，带校验与二次确认）
+    // 8.5) 通用 /api/settings 不允许夹带系统项（必须走系统设置，带校验）
     const viaGeneric = await fetch(base + '/api/settings', {
       method: 'PUT', headers,
-      body: JSON.stringify({ access: { groupAllow: ['g1'] } }),
+      body: JSON.stringify({ textChunkLimit: 3000 }),
     });
     assert.equal(viaGeneric.status, 400);
     assert.equal((await viaGeneric.json()).error.code, 'use_system_settings');
 
-    // 8.6) 被拦 openid：列表 → 一键加白
-    rt.accessLog.push({ botId: bot.id, kind: 'group', openid: 'group-openid-1', reason: 'not in allowlist' });
+    // 8.6) 被拦 openid：列表 → 按 Bot 一键加白（0 秒热生效，无需重启 Bot）
+    rt.accessLog.push({ botId: bot.id, kind: 'group', openid: 'group-openid-1', reason: 'not_in_allowlist' });
     const info2 = await (await fetch(base + '/api/system', { headers })).json();
     assert.equal(info2.accessDenied[0].openid, 'group-openid-1');
     const allowed = await (await fetch(base + '/api/actions/access-allow', {
@@ -177,39 +168,18 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
       body: JSON.stringify({ botId: bot.id, kind: 'group', openid: 'group-openid-1' }),
     })).json();
     assert.equal(allowed.ok, true);
-    assert.equal(allowed.count, 2);
-    assert.deepEqual(rt.config.getSettings('').access.groupAllow, ['startup-group', 'group-openid-1']);
+    assert.equal(allowed.hotReloaded, true);
+    assert.equal(allowed.restarted, false);
+    assert.equal(allowed.count, 1);
     const info3 = await (await fetch(base + '/api/system', { headers })).json();
     assert.equal(info3.accessDenied.length, 0, '加白后应从最近拦截列表移除');
     assert.equal(info3.deploy.autoStart, false, '加白不应改变启动配置里的自动启动开关');
     assert.equal(info3.workspace.root, ws2);
-    assert.deepEqual(info3.access.c2cAllow, ['u1', 'u2']);
+    assert.equal(info3.access.c2cCount, 2);
+    assert.equal(info3.access.groupCount, 1);
     assert.equal(Object.hasOwn(rt.config.getGlobalRaw(), 'autoStart'), false);
     assert.equal(Object.hasOwn(rt.config.getGlobalRaw(), 'console'), false);
     assert.equal(Object.hasOwn(rt.config.getGlobalRaw(), 'textChunkLimit'), false);
-
-    // P0.2 一键加白只尝试重启目标 Bot。启动失败时名单已全局保存。
-    const originalHost = rt.host;
-    const attempts = [];
-    rt.host = { runtimeOf(id) {
-      attempts.push(id);
-      return { status: 'ready', async dispose() { attempts.push('dispose'); },
-        async start() { attempts.push('start'); throw new Error('offline restart failure'); } };
-    } };
-    try {
-      const entry = { botId: bot.id, kind: 'group', openid: 'restart-failed' };
-      rt.accessLog.push(entry);
-      const res = await fetch(base + '/api/actions/access-allow', {
-        method: 'POST', headers, body: JSON.stringify(entry),
-      });
-      const result = await res.json();
-      assert.equal(res.status, 200);
-      assert.equal(result.ok, true);
-      assert.equal(result.restarted, false);
-      assert.deepEqual(attempts, [bot.id, 'dispose', 'start']);
-      assert.deepEqual(rt.config.getGlobalRaw().access.groupAllow, ['startup-group', 'group-openid-1', entry.openid]);
-      assert.deepEqual(rt.accessLog.list(), []);
-    } finally { rt.host = originalHost; }
 
     // 8.65) 日志级别：保存后热更 logger
     const logSave = await fetch(base + '/api/system/settings', {
@@ -271,32 +241,21 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
     const tokenInfo = await (await fetch(base + '/api/system/token', { headers })).json();
     assert.equal(tokenInfo.token, 'system-test-token');
 
-    // 多机器人加白只能处理当前机器人的已拦记录，不能借此放宽系统名单。
+    // 多机器人互不串线：每台 Bot 独立加白，删除账号后旧标签页不能继续放行
     assert.equal((await fetch(base + '/api/system/settings', {
-      method:'PUT', headers, body:JSON.stringify({values:{maxBots:2,'access.groupMode':'allowlist'}}),
-    })).status,200);
-    const other = rt.config.createBot({name:'另一台',appId:'other-app',enabled:false});
+      method: 'PUT', headers, body: JSON.stringify({ values: { maxBots: 2 } }),
+    })).status, 200);
+    const other = rt.config.createBot({ name: '另一台', appId: 'other-app', enabled: false });
     const allow = entry => fetch(base + '/api/actions/access-allow', {
-      method:'POST', headers, body:JSON.stringify(entry),
+      method: 'POST', headers, body: JSON.stringify(entry),
     });
-    const target = {botId:other.id, kind:'group', openid:'startup-group'};
-    const previousAccess = rt.config.getGlobalRaw().access;
+    const target = { botId: other.id, kind: 'group', openid: 'other-only-group' };
     rt.accessLog.push(target);
-    assert.equal((await allow(target)).status,400);
-    const url = base + '/api/system/bot-access';
-    const {revision} = await (await fetch(url,{headers})).json();
-    const rules = {group:{mode:'allowlist',allow:[]},c2c:{mode:'disabled',allow:[]}};
-    assert.equal((await fetch(url,{method:'PUT',headers,body:JSON.stringify({botId:other.id,revision,rules})})).status,200);
-    assert.equal((await allow({...target,botId:bot.id})).status,400);
-    const pending = {...target,openid:'new-group'};
-    rt.accessLog.push(pending);
-    assert.equal((await allow(pending)).status,400);
-    assert.equal((await allow(target)).status,200);
-    const {entries} = await (await fetch(url,{headers})).json();
-    assert.deepEqual(entries.find(e=>e.botId===other.id).group.rule.allow,['startup-group']);
-    assert.equal(entries.find(e=>e.botId===bot.id).group.rule.mode,'inherit');
-    assert.deepEqual(rt.config.getGlobalRaw().access,previousAccess);
-    rt.accessLog.drop(pending);
+    assert.equal((await allow(target)).status, 200);
+    const otherConv = await (await fetch(base + '/api/conversations?bot=' + other.id, { headers })).json();
+    assert.deepEqual(otherConv.access.group.allow, ['other-only-group']);
+    const bot1Conv = await (await fetch(base + '/api/conversations?bot=' + bot.id, { headers })).json();
+    assert.ok(!bot1Conv.access.group.allow.includes('other-only-group'), '放行乙号群聊不应污染甲号白名单');
 
     // 删除账号后，其他 Bot 的拦截记录不受影响。旧浏览器标签页也不能继续放行。
     const denied = { botId: bot.id, kind: 'group', openid: 'deleted-bot-group' };
@@ -309,7 +268,6 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
       method: 'POST', headers, body: JSON.stringify(denied),
     });
     assert.equal((await obsolete.json()).error.code, 'bot_not_found');
-    assert.ok(!rt.config.getSettings('').access.groupAllow.includes(denied.openid));
 
     // 10) 重置 token：返回新 token，旧会话立即 401
     const rotate = await (await fetch(base + '/api/actions/console-rotate-token', {
