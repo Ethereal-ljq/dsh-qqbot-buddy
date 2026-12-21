@@ -14,6 +14,10 @@ import { createMembersStore } from '../lib/core/members/store.js';
 import { createConversationsStore } from '../lib/core/conversations/store.js';
 import { recallForPeer, memberPromptLine, resolveMentionedMembers } from '../lib/host/recall.js';
 import { fetchGroupInfo, fetchUserInfo, syncPeerInfo, syncBotConversationsInfo } from '../lib/qq/platform-info.js';
+import { createMemoryStore } from '../lib/core/memory/store.js';
+import { createDataTools } from '../lib/tools/data-tools.js';
+import { assembleAgentBody } from '../lib/qq/inbound.js';
+import { createOutboundHandler } from '../lib/qq/outbound.js';
 import { createHarness } from './console-helpers.js';
 
 test('v30 群友库支持按群独立存储 group_nickname，召回优先展示本群名片且可按群名片检索', async () => {
@@ -187,4 +191,174 @@ test('控制台 POST /api/conversations/sync-info 接口可按单群或整机同
   assert.equal(res.data.updated, 1);
   assert.equal(res.data.detail.row.displayName, '同步测试群');
   assert.equal(res.data.detail.row.meta.memberNum, 18);
+});
+
+test('跨群群友隔离与防撞机器人名：A 群的鱼尾绝不串进 B 群，喊机器人名鱼鱼不误召回群友', async () => {
+  const db = openDb(':memory:');
+  try {
+    const config = createConfigStore({ db });
+    const bot = config.createBot({ name: '鱼鱼', appId: 'app-1' });
+    const members = createMembersStore({ db });
+
+    // A 群的鱼尾带着「鱼鱼」「宝宝」等别名；B 群只有馄饨
+    members.upsert({
+      botId: bot.id, peerScope: 'group:GA', openid: 'U_YUWEI', nickname: '鱼尾',
+      profileJson: { nicknames: ['宝宝', '鱼尾', '鱼鱼'] },
+    });
+    members.upsert({
+      botId: bot.id, peerScope: 'group:GB', openid: 'U_HUNTUN', nickname: '馄饨的馅儿是甜的',
+    });
+
+    // 在 B 群提到「鱼鱼」「宝宝」「鱼尾」均绝不能召回 A 群的鱼尾
+    const recalledB = await recallForPeer({
+      members,
+      settings: { members: { enabled: true } },
+      botId: bot.id,
+      botName: '鱼鱼',
+      query: '鱼鱼 宝宝 鱼尾在不在',
+      senderId: 'U_HUNTUN',
+      peer: 'group:GB',
+    });
+    assert.match(recalledB.memberText, /馄饨的馅儿是甜的/);
+    assert.doesNotMatch(recalledB.memberText, /鱼尾/);
+
+    // 在 A 群只喊机器人名「鱼鱼」不应误召回鱼尾；明确喊「鱼尾」才召回
+    const recalledABotName = await recallForPeer({
+      members,
+      settings: { members: { enabled: true } },
+      botId: bot.id,
+      botName: '鱼鱼',
+      query: '鱼鱼今天天气怎么样',
+      peer: 'group:GA',
+    });
+    assert.doesNotMatch(recalledABotName.memberText, /鱼尾/);
+
+    const recalledAExplicit = await recallForPeer({
+      members,
+      settings: { members: { enabled: true } },
+      botId: bot.id,
+      botName: '鱼鱼',
+      query: '鱼尾刚才买了啥手柄',
+      peer: 'group:GA',
+    });
+    assert.match(recalledAExplicit.memberText, /鱼尾/);
+  } finally {
+    db.close();
+  }
+});
+
+test('新放行群聊默认 strict 严格隔离：单群 strict 绝不读取全机公共记忆，shared 群可读', () => {
+  const db = openDb(':memory:');
+  try {
+    const config = createConfigStore({ db });
+    const bot = config.createBot({ name: '鱼鱼', appId: 'app-1' });
+    const convStore = createConversationsStore({ db });
+    const memory = createMemoryStore({ db });
+
+    // 新放行群 G_STRICT 默认 dataMode='strict'；G_SHARED 显式设为 shared
+    const strictConv = convStore.allowPeer(bot.id, 'group:G_STRICT', { name: '严谨新群' });
+    assert.equal(strictConv.overrides.dataMode, 'strict');
+    convStore.allowPeer(bot.id, 'group:G_SHARED', { name: '共享主力群', dataMode: 'shared' });
+
+    // 写入一条全机公共记忆（peer=NULL）与一条 G_STRICT 专属记忆
+    memory.save({ botId: bot.id, peer: null, scope: 'bot', text: '全局公共梗戴佳伟' });
+    memory.save({ botId: bot.id, peer: 'group:G_STRICT', scope: 'peer', text: '严谨新群专属暗号芝麻开门' });
+
+    const strictList = memory.list({ botId: bot.id, peerScope: 'group:G_STRICT', limit: 20 });
+    assert.equal(strictList.length, 1);
+    assert.match(strictList[0].text, /芝麻开门/);
+
+    const strictSearch = memory.search({ botId: bot.id, peerScope: 'group:G_STRICT', query: '戴佳伟', limit: 10 });
+    assert.equal(strictSearch.length, 0, 'strict 群绝不可检索到全局公共记忆');
+
+    const sharedSearch = memory.search({ botId: bot.id, peerScope: 'group:G_SHARED', query: '戴佳伟', limit: 10 });
+    assert.equal(sharedSearch.length, 1, 'shared 群可读取全局公共记忆');
+  } finally {
+    db.close();
+  }
+});
+
+test('group_info 与升级版 member_lookup 严格限定当前群且带本群名片', async () => {
+  const db = openDb(':memory:');
+  try {
+    const config = createConfigStore({ db });
+    const bot = config.createBot({ name: '鱼鱼', appId: 'app-1' });
+    const convStore = createConversationsStore({ db });
+    const members = createMembersStore({ db });
+
+    convStore.allowPeer(bot.id, 'group:GA', { name: '摸鱼主力群' });
+    convStore.saveConversationMeta(bot.id, 'group:GA', {
+      qqGroupName: '真实主力群名',
+      groupMemo: '开心摸鱼',
+      memberNum: 26,
+      ownerOpenid: 'U_OWNER',
+    });
+    members.upsert({ botId: bot.id, peerScope: 'group:GA', openid: 'U_OWNER', nickname: '七七', groupNickname: '群主大大' });
+    members.upsert({ botId: bot.id, peerScope: 'group:GB', openid: 'U_OTHER', nickname: '别群的人' });
+
+    const agent = { id: 'ag-1' };
+    const manager = { findByAgent: (a) => (a === agent ? { peer: 'group:GA' } : null) };
+    const tools = createDataTools({ db, members, botId: bot.id, manager });
+    const groupInfoTool = tools.find((t) => t.name === 'group_info');
+    const lookupTool = tools.find((t) => t.name === 'member_lookup');
+    assert.ok(groupInfoTool);
+    assert.ok(lookupTool);
+
+    const gOut = await groupInfoTool.execute({}, { agent });
+    assert.equal(gOut.name, '摸鱼主力群');
+    assert.equal(gOut.qqGroupName, '真实主力群名');
+    assert.equal(gOut.memberNum, 26);
+    assert.equal(gOut.ownerName, '群主大大');
+    assert.equal(gOut.recordedMembers, 1);
+
+    const mOut = await lookupTool.execute({}, { agent });
+    assert.equal(mOut.total, 1);
+    assert.equal(mOut.results.length, 1);
+    assert.equal(mOut.results[0].openid, 'U_OWNER');
+    assert.equal(mOut.results[0].groupNickname, '群主大大');
+    assert.equal(mOut.results.some((r) => r.openid === 'U_OTHER'), false, '绝不返回其他群的群友');
+  } finally {
+    db.close();
+  }
+});
+
+test('随机/自适应插话提示区分与 [NO_REPLY] 静默不发送', async () => {
+  const adaptiveBody = assembleAgentBody({
+    scope: 'group',
+    message: { senderId: 'U1', senderName: '阿岚', content: '哈哈哈哈' },
+    state: { triggerReason: 'adaptive', forced: false, history: [{ senderId: 'U2', senderName: '小王', content: '昨晚通宵打游戏' }] },
+  });
+  assert.match(adaptiveBody, /\[群聊旁听 · 可选插话\]/);
+  assert.match(adaptiveBody, /\[NO_REPLY\]/);
+
+  const directBody = assembleAgentBody({
+    scope: 'group',
+    message: { senderId: 'U1', senderName: '阿岚', content: '在吗' },
+    state: { triggerReason: 'mention', forced: true, mention: { wasMentioned: true } },
+  });
+  assert.match(directBody, /\[直接对话\]/);
+  assert.doesNotMatch(directBody, /\[NO_REPLY\]/);
+
+  // 验证 outbound 遇到 [NO_REPLY] 时静默跳过发送
+  const sent = [];
+  const record = { sessionId: 'sess-1', peer: 'group:GA', replyTarget: { scope: 'group', targetId: 'GA', msgId: 'm1' } };
+  const stats = { replies: 0 };
+  const outbound = createOutboundHandler({
+    manager: { findBySessionId: () => record },
+    getSender: () => ({ sendMarkdown: async (...args) => { sent.push(args); return { ok: true }; } }),
+    getSettings: () => ({}),
+    stats,
+    logger: { info() {}, warn() {}, debug() {} },
+  });
+  outbound('sess-1', {
+    type: 'assistant/message',
+    data: { message: { content: [{ type: 'text', text: '[NO_REPLY]' }] } },
+  });
+  outbound('sess-1', {
+    type: 'turn/end',
+    data: { reason: { kind: 'completed' } },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sent.length, 0, '[NO_REPLY] 不应向 QQ 发送消息');
+  assert.equal(stats.replies, 0);
 });

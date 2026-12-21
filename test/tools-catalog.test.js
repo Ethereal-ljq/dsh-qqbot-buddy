@@ -163,7 +163,7 @@ test('toolPolicyDecision / isPluginToolEnabled：三层短路（deny > 业务开
     [
       'qqbot_send_file', 'qqbot_send_image',
       'qqbot_describe_image', 'qqbot_view_avatar', 'qqbot_quote_reply', 'qqbot_enable',
-      'knowledge_read', 'knowledge_save', 'knowledge_search', 'member_lookup', 'member_note',
+      'knowledge_read', 'knowledge_save', 'knowledge_search', 'member_lookup', 'member_note', 'group_info',
       'chat_history_search', 'chat_history_recent',
     ].sort(),
   );

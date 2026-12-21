@@ -3,6 +3,8 @@ import { request } from '../api/client';
 import { fmtDateTime } from '../lib/format';
 import { useApi } from '../state/useApi';
 import { ErrorNote } from './ErrorNote';
+import { NiceSelect } from './NiceSelect';
+import { ContextTreemap, buildStepTreemapData } from './ContextTreemap';
 
 const metrics = {
   inputTokens: '输入', outputTokens: '输出', totalTokens: '合计',
@@ -118,7 +120,9 @@ type Turn = {
 };
 type Diagnostics = {
   sideUsage?: { since: number | null; limit: number; groups: UsageGroup[] };
-  context: null | { usageGroups?: UsageGroup[]; since: number | null; turns: Turn[]; steps: Step[]; limit: number } };
+  sessionPeers?: Record<string, { peer: string; label: string }>;
+  context: null | { usageGroups?: UsageGroup[]; since: number | null; turns: Turn[]; steps: Step[]; limit: number };
+};
 const outcomes: Record<string, string> = {
   completed: '已完成', error: '出错', cancelled: '已取消', aborted: '已中断', blocked: '已拦截', 'max-tokens': '达到输出上限',
 };
@@ -154,22 +158,53 @@ function deliveryText(d: Turn['delivery']) {
     d.failed > 0 && '失败 ' + d.failed, d.unknown > 0 && '送达未知 ' + d.unknown].filter(Boolean).join(' · ');
 }
 
-export function BotContext({ botId, turnRef }: { botId: string; turnRef?: string }) {
+export function BotContext({ botId, turnRef, filterPeer }: { botId: string; turnRef?: string; filterPeer?: string }) {
   const { data, error, loading, reload } = useApi(signal =>
-    request<Diagnostics>('/bots/' + encodeURIComponent(botId) + '/diagnostics', { signal }), [botId]);
+    request<Diagnostics>(
+      '/bots/' + encodeURIComponent(botId) + '/diagnostics'
+        + (filterPeer ? '?peer=' + encodeURIComponent(filterPeer) : '?withPeers=1'),
+      { signal },
+    ), [botId, filterPeer]);
+  const [peerFilter, setPeerFilter] = useState('');
   const [selection, select] = useState('');
   const snapshot = data?.context;
+  const sessionPeers = data?.sessionPeers ?? {};
+  const peerOptions = (() => {
+    const seen = new Map<string, string>();
+    for (const info of Object.values(sessionPeers)) {
+      if (info?.peer && !seen.has(info.peer)) seen.set(info.peer, info.label || info.peer);
+    }
+    return [...seen.entries()].map(([peer, label]) => ({ value: peer, label }));
+  })();
   const key = (item: Pick<Turn, 'session' | 'turn'>) => [snapshot?.since, item.session, item.turn].join('/');
-  const turns = [...(snapshot?.turns ?? [])].reverse();
+  const allTurns = [...(snapshot?.turns ?? [])].reverse();
+  const turns = !filterPeer && peerFilter
+    ? allTurns.filter(t => sessionPeers[String(t.session)]?.peer === peerFilter)
+    : allTurns;
   const active = turnRef !== undefined ? turns.find(t => t.ref === turnRef) : selection ? turns.find(t => key(t) === selection) : turns[0];
   const steps = active ? snapshot?.steps.filter(s => key(s) === key(active)) ?? [] : [];
+  const latestStep = steps.length > 0 ? steps[steps.length - 1] : null;
+  const latestTreemap = latestStep ? buildStepTreemapData(latestStep) : null;
   return <section className="ctx-inspector" aria-label="回合上下文">
     <div className="ctx-heading">
       <div>
         <h3 className="subsection-title">回合上下文</h3>
         <p className="field-help">{snapshot?.since ? '自 ' + fmtDateTime(snapshot.since) + ' 启动，回合和步骤各保留最近 ' + snapshot.limit + ' 条' : '仅显示本次启动的记录'}</p>
       </div>
-      <button type="button" className="btn btn-sm" disabled={loading} onClick={reload}>{loading ? '读取中…' : '刷新'}</button>
+      <div className="row-actions">
+        {!filterPeer && turnRef === undefined && peerOptions.length > 1 ? (
+          <NiceSelect
+            variant="compact"
+            ariaLabel="按群聊或私聊筛选上下文"
+            menuAlign="right"
+            menuMinWidth={200}
+            value={peerFilter}
+            options={[{ value: '', label: '全部群聊与私聊' }, ...peerOptions]}
+            onChange={(next) => { setPeerFilter(next); select(''); }}
+          />
+        ) : null}
+        <button type="button" className="btn btn-sm" disabled={loading} onClick={reload}>{loading ? '读取中…' : '刷新'}</button>
+      </div>
     </div>
     {!loading && !error && turnRef === undefined && <>
       <UsagePanel groups={snapshot?.usageGroups} since={snapshot?.since} limit={snapshot?.limit} />
@@ -180,10 +215,46 @@ export function BotContext({ botId, turnRef }: { botId: string; turnRef?: string
       <p className="ctx-empty">{snapshot?.since ? '暂无已结束的回合' : '暂无运行快照'}</p> : <>
       {turnRef !== undefined && active ?
         <strong>会话 {active.session} · 回合 {active.turn} · {fmtDateTime(active.at)}</strong> :
-      <select className="input" aria-label="选择会话和回合" value={active ? key(active) : ''} onChange={e => select(e.target.value)}>
-        {!active && <option value="" disabled>原回合已过期，请重新选择</option>}
-        {turns.map(t => <option key={key(t)} value={key(t)}>会话 {t.session} · 回合 {t.turn} · {fmtDateTime(t.at)} · {outcomes[t.outcome] ?? '未知'}</option>)}
-      </select>}
+      <NiceSelect
+        ariaLabel="选择会话和回合"
+        value={active ? key(active) : ''}
+        options={[
+          ...(!active ? [{ value: '', label: '原回合已过期，请重新选择', disabled: true }] : []),
+          ...turns.map(t => {
+            const peerLabel = sessionPeers[String(t.session)]?.label;
+            return {
+              value: key(t),
+              label: (peerLabel ? peerLabel + ' · ' : '会话 ' + t.session + ' · ') + '回合 ' + t.turn + ' · ' + fmtDateTime(t.at),
+              badge: outcomes[t.outcome] ?? '未知',
+            };
+          }),
+        ]}
+        onChange={(next) => select(next)}
+      />}
+      {latestStep && latestTreemap && (latestTreemap.items.length > 0 || latestTreemap.effectiveInput > 0) ? (
+        <ContextTreemap
+          title={'上下文占比（步骤 ' + latestStep.step + '）'}
+          modelLabel={modelLabel(latestStep.modelRoute)}
+          statusText={outcomes[active?.outcome ?? ''] ?? '已记录'}
+          statusTone={active?.outcome === 'completed' ? 'ok' : 'warn'}
+          used={latestTreemap.totalChars > 0 ? latestTreemap.totalChars : latestTreemap.effectiveInput}
+          unit={latestTreemap.totalChars > 0 ? '字符' : 'token'}
+          subtitle={
+            latestTreemap.effectiveInput > 0
+              ? `实测输入 ${latestTreemap.effectiveInput.toLocaleString('zh-CN')} token（其中缓存读取 ${latestTreemap.cacheRead.toLocaleString('zh-CN')}）`
+              : '按本步生效的系统段与运行时快照字符统计'
+          }
+          rightTitle="提示词缓存"
+          rightPercent={latestTreemap.cachePct}
+          rightBadge="命中"
+          rightSub={
+            latestTreemap.cachePct !== null
+              ? `${latestTreemap.cacheRead.toLocaleString('zh-CN')} 来自缓存 · ${Math.max(0, latestTreemap.effectiveInput - latestTreemap.cacheRead).toLocaleString('zh-CN')} 新增`
+              : undefined
+          }
+          items={latestTreemap.items}
+        />
+      ) : null}
       {active && <>
         <dl className="ctx-flow">
           <div><dt>输入归属</dt><dd>{routes[active.route] ?? '未知'}{active.scope === 'group' ? ' · 群聊' : active.scope === 'c2c' ? ' · 私聊' : ''}</dd></div>

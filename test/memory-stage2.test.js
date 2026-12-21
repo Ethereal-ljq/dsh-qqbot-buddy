@@ -148,8 +148,8 @@ test('Stage 2.2 parseCollectOutput：区分合法空结果与乱码，兼容旧�
 
 test('Stage 2.3 三路召回：L1 近期背景 + 主体定向召回（不泄私聊）+ 仅对实际送达条目 touchRecalled', async (t) => {
   const { memory, members } = setup(t);
-  members.upsert({ botId: 'bot-1', openid: 'OPENID_YUAN', nickname: '院长', profile: { nicknames: ['大院长'] } });
-  members.upsert({ botId: 'bot-1', openid: 'OPENID_U2', nickname: '小赵' });
+  members.upsert({ botId: 'bot-1', peerScope: 'group:G1', openid: 'OPENID_YUAN', nickname: '院长', profile: { nicknames: ['大院长'] } });
+  members.upsert({ botId: 'bot-1', peerScope: 'group:G1', openid: 'OPENID_U2', nickname: '小赵' });
 
   memory.saveEpisode({
     botId: 'bot-1',

@@ -17,6 +17,7 @@ import { useApp } from '../state/AppContext';
 import { useApi } from '../state/useApi';
 import { EmptyState } from './EmptyState';
 import { ErrorNote } from './ErrorNote';
+import { ContextTreemap, buildPromptTreemapData } from './ContextTreemap';
 import { Badge } from './Status';
 
 export function PromptPreview({ botId, profileId, profileName, hasUnsavedChanges, unsavedCount, refreshKey }: {
@@ -70,8 +71,10 @@ export function PromptPreview({ botId, profileId, profileName, hasUnsavedChanges
     notify(ok ? 'ok' : 'error', ok ? label : '复制失败，请手动选择文本后复制');
   };
 
+  const [selectedTileId, setSelectedTileId] = useState('');
   const data = preview.data;
   const isLive = data?.source === 'live';
+  const treemap = data ? buildPromptTreemapData(data) : null;
   const fullChars = data ? (typeof data.chars === 'number' ? data.chars : Array.from(data.text).length) : 0;
   const toolChars = isLive && typeof data?.toolChars === 'number' ? data.toolChars : 0;
   const totalChars = isLive && typeof data?.totalChars === 'number' ? data.totalChars : fullChars + toolChars;
@@ -162,6 +165,32 @@ export function PromptPreview({ botId, profileId, profileName, hasUnsavedChanges
         <ErrorNote error={preview.error} onRetry={preview.reload} />
       ) : data ? (
         <>
+          {treemap && treemap.items.length > 0 ? (
+            <ContextTreemap
+              title="提示词构成占比"
+              modelLabel={profileName + (appliedPeer ? ' · ' + appliedPeer : '')}
+              statusText={isLive ? '实时 assembly' : '模拟拼合'}
+              statusTone={isLive ? 'ok' : 'info'}
+              used={treemap.total}
+              unit="字符"
+              subtitle={`静态系统段 ${treemap.staticChars.toLocaleString('zh-CN')} 字符 · 动态上下文 ${treemap.dynamicChars.toLocaleString('zh-CN')} 字符`}
+              rightTitle="静态可缓存前缀"
+              rightPercent={treemap.staticPct}
+              rightBadge="前缀复用"
+              rightSub="静态前缀稳定命中 Prompt 缓存，尾部动态内容每轮增量发送"
+              items={treemap.items}
+              selectedId={selectedTileId}
+              onSelect={(item) => {
+                setSelectedTileId(item.id);
+                const el = document.getElementById('preview-' + item.id);
+                if (el) {
+                  if (el.tagName === 'DETAILS') (el as HTMLDetailsElement).open = true;
+                  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+              }}
+            />
+          ) : null}
+
           <div className="preview-meta">
             <Badge tone={isLive ? 'ok' : 'info'} mono>{isLive ? '实时 assembly' : '模拟拼合'}</Badge>
             <span className="mono">{data.sections.length} 段 · 提示词 {fullChars} 字符</span>
@@ -222,7 +251,7 @@ export function PromptPreview({ botId, profileId, profileName, hasUnsavedChanges
           ) : (
             <div className="prompt-sections">
               {data.sections.map((section: PromptSection, index: number) => (
-                <details className="prompt-section" key={section.name + '-' + index} open={index === 0}>
+                <details id={'preview-sec:' + section.name} className="prompt-section" key={section.name + '-' + index} open={index === 0 || selectedTileId === 'sec:' + section.name}>
                   <summary className={'prompt-section-head' + (section.empty ? ' is-empty' : '')}>
                     <span className="prompt-section-name mono">{section.name}</span>
                     <span className="prompt-section-label">{section.label}</span>

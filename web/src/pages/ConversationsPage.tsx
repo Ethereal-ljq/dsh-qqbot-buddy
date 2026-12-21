@@ -26,6 +26,8 @@ import { Field } from '../components/Field';
 import { MemberPicker } from '../components/MemberPicker';
 import { NiceSelect } from '../components/NiceSelect';
 import { FloatingSaveBar } from '../components/FloatingSaveBar';
+import { ContextTreemap, buildPromptTreemapData, buildStepTreemapData } from '../components/ContextTreemap';
+import { request } from '../api/client';
 import { PageHeader } from '../components/PageHeader';
 import { Badge } from '../components/Status';
 import { Tabs } from '../components/Tabs';
@@ -95,6 +97,21 @@ function ConversationDetailView({ botId, peer, onBack, onChanged }: DetailViewPr
     [botId, peer],
   );
   const detail = detailReq.data;
+  const peerKind: 'group' | 'c2c' = peer.startsWith('c2c:') ? 'c2c' : 'group';
+  const effectiveProfileId = detail?.row.profileId || '';
+  const peerPreviewReq = useApi(
+    (signal) => (effectiveProfileId
+      ? api.previewPrompt({ botId, profileId: effectiveProfileId, scope: peerKind, peer: 'qq:' + peer }, signal)
+      : Promise.resolve(null)),
+    [botId, effectiveProfileId, peerKind, peer],
+  );
+  const peerDiagReq = useApi(
+    (signal) => request<{
+      context?: { steps?: Array<{ step: number; modelRoute?: { provider: string; model: string } | null; usage?: Record<string, number> | null; promptChars?: Record<string, number> | null; tools?: { names?: string[]; schemaChars?: number } | null }> } | null;
+    }>('/bots/' + encodeURIComponent(botId) + '/diagnostics?peer=' + encodeURIComponent(peer), { signal }),
+    [botId, peer],
+  );
+  const [ctxTab, setCtxTab] = useState<'auto' | 'live' | 'preview'>('auto');
 
   const [name, setName] = useState('');
   const [enabled, setEnabled] = useState(true);
@@ -572,7 +589,86 @@ function ConversationDetailView({ botId, peer, onBack, onChanged }: DetailViewPr
           </section>
         ) : null}
 
-        {/* 4. 会话统计与快捷维护 */}
+        {/* 4. 本群上下文与提示词占比 Treemap */}
+        {(() => {
+          const liveSteps = peerDiagReq.data?.context?.steps ?? [];
+          const lastStep = liveSteps.length > 0 ? liveSteps[liveSteps.length - 1] : null;
+          const stepMap = lastStep ? buildStepTreemapData(lastStep) : null;
+          const hasLiveStep = Boolean(lastStep && stepMap && (stepMap.items.length > 0 || stepMap.effectiveInput > 0));
+          const previewData = peerPreviewReq.data;
+          const previewMap = previewData ? buildPromptTreemapData(previewData) : null;
+          const showLive = ctxTab === 'live' || (ctxTab === 'auto' && hasLiveStep);
+          return (
+            <section className="panel">
+              <header className="panel-head">
+                <div>
+                  <h2 className="panel-title">{isGroup ? '本群上下文与提示词占比' : '本会话上下文与提示词占比'}</h2>
+                  <p className="panel-desc">直观查看当前会话提示词各模块占比、静态缓存前缀及最近实测缓存命中率。</p>
+                </div>
+                <div className="row-actions">
+                  {hasLiveStep && previewMap ? (
+                    <div className="segmented" role="group" aria-label="上下文占比数据源">
+                      <button type="button" className={'seg-btn' + (showLive ? ' active' : '')} onClick={() => setCtxTab('live')}>最近实测</button>
+                      <button type="button" className={'seg-btn' + (!showLive ? ' active' : '')} onClick={() => setCtxTab('preview')}>提示词预览</button>
+                    </div>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => { peerDiagReq.reload(); peerPreviewReq.reload(); }}
+                  >
+                    刷新
+                  </button>
+                </div>
+              </header>
+              <div className="panel-pad">
+                {showLive && lastStep && stepMap ? (
+                  <ContextTreemap
+                    title={detail.row.displayName + ' · 最近上下文窗口'}
+                    modelLabel={lastStep.modelRoute ? lastStep.modelRoute.provider + ' / ' + lastStep.modelRoute.model : detail.row.profileName}
+                    statusText="实时统计"
+                    statusTone="ok"
+                    used={stepMap.totalChars > 0 ? stepMap.totalChars : stepMap.effectiveInput}
+                    unit={stepMap.totalChars > 0 ? '字符' : 'token'}
+                    subtitle={
+                      stepMap.effectiveInput > 0
+                        ? `实测输入 ${stepMap.effectiveInput.toLocaleString('zh-CN')} token · 缓存读取 ${stepMap.cacheRead.toLocaleString('zh-CN')}`
+                        : '按最近一步生效的系统段与运行时快照统计'
+                    }
+                    rightTitle="提示词缓存"
+                    rightPercent={stepMap.cachePct}
+                    rightBadge="命中"
+                    rightSub={
+                      stepMap.cachePct !== null
+                        ? `${stepMap.cacheRead.toLocaleString('zh-CN')} 来自缓存 · ${Math.max(0, stepMap.effectiveInput - stepMap.cacheRead).toLocaleString('zh-CN')} 新增`
+                        : undefined
+                    }
+                    items={stepMap.items}
+                  />
+                ) : previewMap && previewMap.items.length > 0 ? (
+                  <ContextTreemap
+                    title={detail.row.displayName + ' · 提示词构成'}
+                    modelLabel={detail.row.profileName}
+                    statusText={previewData?.source === 'live' ? '实时 assembly' : '配置档预览'}
+                    statusTone={previewData?.source === 'live' ? 'ok' : 'info'}
+                    used={previewMap.total}
+                    unit="字符"
+                    subtitle={`静态系统段 ${previewMap.staticChars.toLocaleString('zh-CN')} 字符 · 动态上下文 ${previewMap.dynamicChars.toLocaleString('zh-CN')} 字符`}
+                    rightTitle="静态可缓存前缀"
+                    rightPercent={previewMap.staticPct}
+                    rightBadge="前缀复用"
+                    rightSub="本次启动尚无实测回合，先展示当前绑定配置档的静态提示词占比"
+                    items={previewMap.items}
+                  />
+                ) : (
+                  <p className="muted" style={{ margin: 0 }}>正在读取本会话的提示词与上下文占比…</p>
+                )}
+              </div>
+            </section>
+          );
+        })()}
+
+        {/* 5. 会话统计与快捷维护 */}
         <section className="panel">
           <header className="panel-head">
             <div>
