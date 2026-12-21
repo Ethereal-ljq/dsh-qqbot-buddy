@@ -107,8 +107,15 @@ function ConversationDetailView({ botId, peer, onBack, onChanged }: DetailViewPr
   );
   const peerDiagReq = useApi(
     (signal) => request<{
-      context?: { steps?: Array<{ step: number; modelRoute?: { provider: string; model: string } | null; usage?: Record<string, number> | null; promptChars?: Record<string, number> | null; tools?: { names?: string[]; schemaChars?: number } | null }> } | null;
-    }>('/bots/' + encodeURIComponent(botId) + '/diagnostics?peer=' + encodeURIComponent(peer), { signal }),
+      context?: { steps?: Array<{
+        step: number;
+        modelRoute?: { provider: string; model: string } | null;
+        usage?: Record<string, number> | null;
+        promptChars?: Record<string, number> | null;
+        promptTexts?: Record<string, string> | null;
+        tools?: { names?: string[]; schemaChars?: number; activation?: Record<string, string>; levels?: Record<string, string>; levelChars?: Record<string, number> } | null;
+      }> } | null;
+    }>('/bots/' + encodeURIComponent(botId) + '/diagnostics?peer=' + encodeURIComponent(peer) + '&withTexts=1', { signal }),
     [botId, peer],
   );
   const [ctxTab, setCtxTab] = useState<'auto' | 'live' | 'preview'>('auto');

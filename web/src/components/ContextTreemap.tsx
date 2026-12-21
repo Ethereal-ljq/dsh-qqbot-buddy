@@ -7,6 +7,7 @@
  *  3. 配置档 → 提示词预览（静态可缓存前缀占比 + 各段构成，点击色块直达原文）
  */
 import { useMemo, useState } from 'react';
+import { copyToClipboard } from '../lib/clipboard';
 import './context-treemap.css';
 
 export type TreemapTone = 'purple' | 'cyan' | 'indigo' | 'amber' | 'emerald' | 'orange' | 'blue' | 'free';
@@ -18,15 +19,19 @@ export interface ContextTreemapItem {
   value: number;
   tone: TreemapTone;
   detail?: string;
+  /** 点击该块时直接展开查看的实际提示词或工具清单内容。 */
+  content?: string;
+  /** 无正文时的友好说明。 */
+  emptyHint?: string;
 }
 
 /** 根据 PromptPreview 响应构造 Treemap 分项与静态缓存前缀占比。 */
 export function buildPromptTreemapData(data: {
   source?: string;
-  sections?: Array<{ name: string; label?: string; chars: number; empty?: boolean }>;
-  contextSections?: Array<{ name: string; label?: string; chars: number; empty?: boolean }>;
+  sections?: Array<{ name: string; label?: string; text?: string; chars: number; empty?: boolean }>;
+  contextSections?: Array<{ name: string; label?: string; text?: string; chars: number; empty?: boolean }>;
   toolChars?: number;
-  tools?: Array<{ name: string; schemaChars?: number }>;
+  tools?: Array<{ name: string; schemaChars?: number; tier?: string; description?: string }>;
 }) {
   const items: ContextTreemapItem[] = [];
   let staticChars = 0;
@@ -54,13 +59,23 @@ export function buildPromptTreemapData(data: {
       value: sec.chars,
       tone,
       detail: '静态系统段（每轮复用缓存前缀）',
+      content: typeof sec.text === 'string' ? sec.text : undefined,
+      emptyHint: '当前分段暂无可展示文本。',
     });
   }
 
   const toolChars = typeof data.toolChars === 'number' && data.toolChars > 0 ? data.toolChars : 0;
   if (toolChars > 0) {
     staticChars += toolChars;
-    const count = data.tools?.length ?? 0;
+    const tools = Array.isArray(data.tools) ? data.tools : [];
+    const count = tools.length;
+    const sorted = [...tools].sort((a, b) => (b.schemaChars || 0) - (a.schemaChars || 0) || a.name.localeCompare(b.name));
+    const lines = sorted.map((t) => {
+      const chars = typeof t.schemaChars === 'number' ? t.schemaChars : 0;
+      const share = toolChars > 0 ? ((chars / toolChars) * 100).toFixed(1) + '%' : '';
+      const tier = t.tier ? ' [' + t.tier + ']' : '';
+      return `${t.name}${tier} — ${chars.toLocaleString('zh-CN')} 字符${share ? ' (' + share + ')' : ''}`;
+    });
     items.push({
       id: 'tools:schema',
       label: count > 0 ? `工具定义 ×${count}` : '工具定义',
@@ -68,6 +83,8 @@ export function buildPromptTreemapData(data: {
       value: toolChars,
       tone: 'cyan',
       detail: '本轮声明的工具 JSON Schema 字符数',
+      content: lines.length > 0 ? lines.join('\n') : undefined,
+      emptyHint: '本轮声明的工具 Schema 字符数共 ' + toolChars.toLocaleString('zh-CN') + ' 字符。',
     });
   }
 
@@ -96,6 +113,8 @@ export function buildPromptTreemapData(data: {
       value: ctx.chars,
       tone,
       detail: '尾部动态上下文（不打穿前缀缓存）',
+      content: typeof ctx.text === 'string' ? ctx.text : undefined,
+      emptyHint: '当前动态上下文分段暂无内容。',
     });
   }
 
@@ -104,36 +123,82 @@ export function buildPromptTreemapData(data: {
   return { items, total, staticChars, dynamicChars, staticPct };
 }
 
+const ACTIVATION_LABELS: Record<string, string> = {
+  entry: '激活入口',
+  active: '常驻',
+  named: '点名激活',
+  group: '分组激活',
+  unknown: '未知',
+};
+
 /** 根据实时 Diagnostics Step 构造 Treemap 分项与真实缓存命中率。 */
 export function buildStepTreemapData(step: {
   usage?: { inputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; outputTokens?: number } | null;
   promptChars?: Partial<Record<'persona' | 'guide' | 'suffix' | 'memory' | 'knowledge' | 'members' | 'env', number>> | null;
-  tools?: { names?: string[]; schemaChars?: number } | null;
+  promptTexts?: Partial<Record<'persona' | 'guide' | 'suffix' | 'memory' | 'knowledge' | 'members' | 'env', string>> | null;
+  tools?: {
+    names?: string[];
+    schemaChars?: number;
+    activation?: Record<string, string>;
+    levels?: Record<string, string>;
+    levelChars?: Record<string, number>;
+  } | null;
 }) {
   const items: ContextTreemapItem[] = [];
   const p = step.promptChars ?? {};
-  const entries: Array<[keyof typeof p, string, string, TreemapTone]> = [
-    ['persona', '系统人设', '系统提示词', 'purple'],
-    ['guide', '工具指引', '工具', 'cyan'],
-    ['suffix', '环境后缀', '系统提示词', 'indigo'],
-    ['memory', '长期记忆', '记忆', 'amber'],
-    ['knowledge', '知识库', '知识', 'orange'],
-    ['members', '群友画像', '群友', 'emerald'],
-    ['env', '会话环境', '运行环境', 'blue'],
+  const texts = step.promptTexts ?? {};
+  const entries: Array<[keyof typeof p, string, string, TreemapTone, string]> = [
+    ['persona', '系统人设', '系统提示词', 'purple', '静态系统人设段（缓存前缀）'],
+    ['guide', '工具指引', '工具', 'cyan', '当前步骤可见工具的使用指引'],
+    ['suffix', '环境后缀', '系统提示词', 'indigo', 'QQ 场景对话规则与格式约定'],
+    ['memory', '长期记忆', '记忆', 'amber', '本轮按发言召回的长期记忆与近期背景'],
+    ['knowledge', '知识库', '知识', 'orange', '本轮常驻知识与命中知识片段'],
+    ['members', '群友画像', '群友', 'emerald', '本轮当前发言人与本群提及群友画像'],
+    ['env', '会话环境', '运行环境', 'blue', '本群信息、OpenID、群主与当前时间'],
   ];
-  for (const [k, label, category, tone] of entries) {
+  for (const [k, label, category, tone, detail] of entries) {
     const val = Number(p[k]) || 0;
-    if (val > 0) items.push({ id: 'p:' + k, label, category, value: val, tone });
+    const rawText = typeof texts[k] === 'string' ? texts[k] : undefined;
+    if (val > 0) {
+      items.push({
+        id: 'p:' + k,
+        label,
+        category,
+        value: val,
+        tone,
+        detail,
+        content: rawText,
+        emptyHint: '该步骤记录时未采集正文；新对话产生后点击即可查看该段实际提示词。',
+      });
+    }
   }
   const schemaChars = Number(step.tools?.schemaChars) || 0;
   if (schemaChars > 0) {
-    const cnt = step.tools?.names?.length ?? 0;
+    const names = step.tools?.names ?? [];
+    const cnt = names.length;
+    const lines: string[] = [];
+    if (step.tools?.levelChars) {
+      const lc = step.tools.levelChars;
+      lines.push(
+        `层级字符统计：L0=${(lc.L0 ?? 0).toLocaleString('zh-CN')} · L1=${(lc.L1 ?? 0).toLocaleString('zh-CN')} · L2=${(lc.L2 ?? 0).toLocaleString('zh-CN')} · L3=${(lc.L3 ?? 0).toLocaleString('zh-CN')}`,
+        '',
+      );
+    }
+    for (const name of names) {
+      const lv = step.tools?.levels?.[name] ? `[${step.tools.levels[name]}] ` : '';
+      const act = step.tools?.activation?.[name];
+      const actLabel = act ? ' · ' + (ACTIVATION_LABELS[act] ?? act) : '';
+      lines.push(`${lv}${name}${actLabel}`);
+    }
     items.push({
       id: 'p:tools',
       label: cnt > 0 ? `工具定义 ×${cnt}` : '工具定义',
       category: '工具',
       value: schemaChars,
       tone: 'cyan',
+      detail: '本步请求头实际声明的工具列表与 Schema 总字符数',
+      content: lines.length > 0 ? lines.join('\n') : undefined,
+      emptyHint: '本步共声明 ' + cnt + ' 项工具，总计 ' + schemaChars.toLocaleString('zh-CN') + ' 字符。',
     });
   }
   const totalChars = items.reduce((s, i) => s + i.value, 0);
@@ -176,6 +241,8 @@ export interface ContextTreemapProps {
   items: ContextTreemapItem[];
   selectedId?: string;
   onSelect?: (item: ContextTreemapItem) => void;
+  /** 可选：展开详情里提供“定位全文”跳转按钮（如提示词预览页）。 */
+  onJump?: (item: ContextTreemapItem) => void;
 }
 
 interface LayoutRect {
@@ -203,7 +270,6 @@ function layoutTreemap(items: ContextTreemapItem[], x = 0, y = 0, w = 100, h = 1
   const total = valid.reduce((sum, item) => sum + item.value, 0);
   if (total <= 0) return [];
 
-  // 尽量均衡一分为二，使每个块接近黄金比例（避免出现细长条）
   let acc = 0;
   let split = 1;
   let bestDiff = Infinity;
@@ -250,9 +316,12 @@ export function ContextTreemap({
   items,
   selectedId,
   onSelect,
+  onJump,
 }: ContextTreemapProps) {
   const [viewMode, setViewMode] = useState<'treemap' | 'bars'>('treemap');
   const [hovered, setHovered] = useState<ContextTreemapItem | null>(null);
+  const [internalSelectedId, setInternalSelectedId] = useState('');
+  const [copiedId, setCopiedId] = useState('');
 
   const normalized = useMemo(() => {
     const positive = items.filter((item) => item.value > 0);
@@ -278,6 +347,31 @@ export function ContextTreemap({
     }
     return [...map.values()];
   }, [normalized]);
+
+  const effectiveSelectedId = selectedId !== undefined ? selectedId : internalSelectedId;
+  const activeItem = useMemo(
+    () => normalized.find((item) => item.id === effectiveSelectedId) ?? null,
+    [normalized, effectiveSelectedId],
+  );
+
+  const canInspectItem = (item: ContextTreemapItem) => item.tone !== 'free'
+    && (Boolean(onSelect) || item.content !== undefined || Boolean(item.emptyHint));
+
+  const handleTileClick = (item: ContextTreemapItem) => {
+    if (!canInspectItem(item)) return;
+    const nextId = effectiveSelectedId === item.id ? '' : item.id;
+    if (selectedId === undefined) setInternalSelectedId(nextId);
+    if (onSelect) onSelect(item);
+  };
+
+  const handleCopyContent = async (item: ContextTreemapItem) => {
+    if (!item.content) return;
+    const ok = await copyToClipboard(item.content);
+    if (ok) {
+      setCopiedId(item.id);
+      window.setTimeout(() => setCopiedId((cur) => (cur === item.id ? '' : cur)), 1600);
+    }
+  };
 
   const pct = typeof rightPercent === 'number' && Number.isFinite(rightPercent)
     ? Math.max(0, Math.min(100, rightPercent))
@@ -360,16 +454,17 @@ export function ContextTreemap({
             const share = totalValue > 0 ? Math.round((item.value / totalValue) * 1000) / 10 : 0;
             const showLabel = w >= 11 && h >= 18;
             const showSub = w >= 14 && h >= 28;
-            const clickable = Boolean(onSelect && item.tone !== 'free');
+            const clickable = canInspectItem(item);
             return (
               <button
                 key={item.id}
                 type="button"
                 role="listitem"
                 disabled={!clickable}
+                aria-expanded={effectiveSelectedId === item.id}
                 className={
                   'ct-tile ct-tone-' + item.tone
-                  + (selectedId === item.id ? ' is-selected' : '')
+                  + (effectiveSelectedId === item.id ? ' is-selected' : '')
                   + (clickable ? ' is-clickable' : '')
                 }
                 style={{
@@ -378,10 +473,10 @@ export function ContextTreemap({
                   width: `calc(${w}% - 6px)`,
                   height: `calc(${h}% - 6px)`,
                 }}
-                title={`${item.label} · ${item.category} · ${item.value.toLocaleString('zh-CN')} ${unit} (${share}%)${item.detail ? '\n' + item.detail : ''}`}
+                title={`${item.label} · ${item.category} · ${item.value.toLocaleString('zh-CN')} ${unit} (${share}%)${clickable ? '\n点击查看实际提示词内容' : ''}`}
                 onMouseEnter={() => setHovered(item)}
                 onMouseLeave={() => setHovered((cur) => (cur?.id === item.id ? null : cur))}
-                onClick={() => { if (clickable && onSelect) onSelect(item); }}
+                onClick={() => handleTileClick(item)}
               >
                 {showLabel ? <span className="ct-tile-title">{item.label}</span> : null}
                 {showSub ? (
@@ -397,15 +492,16 @@ export function ContextTreemap({
         <div className="ct-bars" role="list">
           {normalized.map((item) => {
             const share = totalValue > 0 ? Math.round((item.value / totalValue) * 1000) / 10 : 0;
-            const clickable = Boolean(onSelect && item.tone !== 'free');
+            const clickable = canInspectItem(item);
             return (
               <button
                 key={item.id}
                 type="button"
                 role="listitem"
                 disabled={!clickable}
-                className={'ct-bar-row' + (selectedId === item.id ? ' is-selected' : '') + (clickable ? ' is-clickable' : '')}
-                onClick={() => { if (clickable && onSelect) onSelect(item); }}
+                aria-expanded={effectiveSelectedId === item.id}
+                className={'ct-bar-row' + (effectiveSelectedId === item.id ? ' is-selected' : '') + (clickable ? ' is-clickable' : '')}
+                onClick={() => handleTileClick(item)}
               >
                 <div className="ct-bar-head">
                   <span className="ct-bar-name">
@@ -426,6 +522,60 @@ export function ContextTreemap({
         </div>
       )}
 
+      {activeItem ? (
+        <div className="ct-inspector" aria-label={activeItem.label + ' 实际内容'}>
+          <div className="ct-inspector-head">
+            <div className="ct-inspector-title">
+              <span className={'ct-dot ct-dot-' + activeItem.tone} aria-hidden="true" />
+              <strong>{activeItem.label}</strong>
+              <span className="ct-pill ct-pill-info">{activeItem.category}</span>
+              <span className="ct-inspector-meta mono">
+                {activeItem.value.toLocaleString('zh-CN')} {unit}
+                {totalValue > 0 ? ' · ' + ((activeItem.value / totalValue) * 100).toFixed(1) + '%' : ''}
+              </span>
+            </div>
+            <div className="ct-inspector-actions">
+              {activeItem.content ? (
+                <button
+                  type="button"
+                  className="ct-inspector-btn"
+                  onClick={() => void handleCopyContent(activeItem)}
+                >
+                  {copiedId === activeItem.id ? '已复制' : '复制'}
+                </button>
+              ) : null}
+              {onJump ? (
+                <button
+                  type="button"
+                  className="ct-inspector-btn"
+                  onClick={() => onJump(activeItem)}
+                >
+                  定位全文
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="ct-inspector-btn"
+                onClick={() => {
+                  if (selectedId === undefined) setInternalSelectedId('');
+                  else if (onSelect) onSelect(activeItem);
+                }}
+              >
+                收起
+              </button>
+            </div>
+          </div>
+          {activeItem.detail ? <div className="ct-inspector-sub">{activeItem.detail}</div> : null}
+          {activeItem.content && activeItem.content.trim() !== '' ? (
+            <pre className="ct-inspector-pre">{activeItem.content}</pre>
+          ) : (
+            <div className="ct-inspector-empty">
+              {activeItem.emptyHint || '暂无该分段的实际文本快照。'}
+            </div>
+          )}
+        </div>
+      ) : null}
+
       <div className="ct-footer">
         <div className="ct-legend">
           {legendItems.map((entry) => (
@@ -440,6 +590,8 @@ export function ContextTreemap({
           <div className="ct-hover-tip mono">
             {hovered.label}：{hovered.value.toLocaleString('zh-CN')} {unit}（{totalValue > 0 ? ((hovered.value / totalValue) * 100).toFixed(1) : '0'}%）
           </div>
+        ) : !activeItem && normalized.some(canInspectItem) ? (
+          <div className="ct-hover-tip">点击任意色块查看该段实际提示词</div>
         ) : null}
       </div>
     </div>

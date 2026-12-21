@@ -575,10 +575,13 @@ export interface MemorySaveResult extends Memory {
   deduped?: boolean;
 }
 
+export type GroupMemberRole = 'owner' | 'admin' | 'member';
+
 export interface MemberGroupBadge {
   peer: string;
   name: string;
   groupNickname?: string;
+  groupRole?: GroupMemberRole;
 }
 
 export interface MemberGroupSummary {
@@ -596,6 +599,8 @@ export interface Member {
   nickname?: string | null;
   groupNickname?: string;
   groupNicknames?: Record<string, string>;
+  groupRole?: GroupMemberRole;
+  groupRoles?: Record<string, GroupMemberRole>;
   note?: string | null;
   profileJson?: unknown;
   updatedAt?: number;

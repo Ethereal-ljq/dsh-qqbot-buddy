@@ -115,12 +115,17 @@ export function MembersPage() {
       title: '群友',
       render: (member) => {
         const groupNick = selectedGroup ? (member.groupNickname || member.groupNicknames?.[selectedGroup] || '') : '';
+        const groupRole = selectedGroup ? (member.groupRole || member.groupRoles?.[selectedGroup] || '') : '';
         const primary = groupNick || member.nickname || '未命名群友';
         const qqNickSub = groupNick && member.nickname && groupNick !== member.nickname ? 'QQ: ' + member.nickname + ' · ' : '';
         return (
           <button type="button" className="member-open" onClick={() => openRecord(member)}>
             <MemberMark member={member} />
-            <span>{primary}<small>{qqNickSub}…{member.openid.slice(-6)}</small></span>
+            <span>
+              {primary}
+              {groupRole === 'owner' ? <Badge tone="warn">群主</Badge> : groupRole === 'admin' ? <Badge tone="info">群管</Badge> : null}
+              <small>{qqNickSub}…{member.openid.slice(-6)}</small>
+            </span>
           </button>
         );
       },
@@ -143,6 +148,7 @@ export function MembersPage() {
                 onClick={() => setSelectedGroup(selectedGroup === g.peer ? '' : g.peer)}
               >
                 {g.name || '群 ' + shortPeerId(g.peer)}
+                {g.groupRole === 'owner' ? ' · 群主' : g.groupRole === 'admin' ? ' · 群管' : ''}
               </button>
             ))}
             {entries.length > 3 ? <Badge tone="idle">+{entries.length - 3}</Badge> : null}

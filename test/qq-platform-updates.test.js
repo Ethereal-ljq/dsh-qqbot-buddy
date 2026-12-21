@@ -18,12 +18,14 @@ import { createMemoryStore } from '../lib/core/memory/store.js';
 import { createDataTools } from '../lib/tools/data-tools.js';
 import { assembleAgentBody } from '../lib/qq/inbound.js';
 import { createOutboundHandler } from '../lib/qq/outbound.js';
+import { createQqDiagnostics } from '../lib/qq/diagnostics.js';
+import { PROMPT_CONTEXTS, PROMPT_SECTIONS } from '../lib/host/prompt.js';
 import { createHarness } from './console-helpers.js';
 
-test('v30 群友库支持按群独立存储 group_nickname，召回优先展示本群名片且可按群名片检索', async () => {
+test('v31 群友库支持按群独立存储 group_nickname 与 group_role，召回优先展示本群名片且可按群名片检索', async () => {
   const db = openDb(':memory:');
   try {
-    assert.equal(schemaVersion(db), 30);
+    assert.equal(schemaVersion(db), 31);
     const config = createConfigStore({ db });
     const bot = config.createBot({ name: '鱼鱼', appId: 'app-1' });
     const members = createMembersStore({ db });
@@ -361,4 +363,115 @@ test('随机/自适应插话提示区分与 [NO_REPLY] 静默不发送', async (
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(sent.length, 0, '[NO_REPLY] 不应向 QQ 发送消息');
   assert.equal(stats.replies, 0);
+});
+
+test('v31 群内身份（群主/群管/普通群员）按群独立存储并在实际群聊消息与召回中展示', async () => {
+  const db = openDb(':memory:');
+  try {
+    const config = createConfigStore({ db });
+    const bot = config.createBot({ name: '鱼鱼', appId: 'app-1' });
+    const members = createMembersStore({ db });
+
+    // 同一个人在 A 群是群主，在 B 群是普通群员；U2 在 A 群是群管
+    members.upsert({ botId: bot.id, peerScope: 'group:GA', openid: 'U1', nickname: '朝咱', groupRole: 'owner' });
+    members.upsert({ botId: bot.id, peerScope: 'group:GB', openid: 'U1', nickname: '朝咱', groupRole: 'member' });
+    members.upsert({ botId: bot.id, peerScope: 'group:GA', openid: 'U2', nickname: '浮沉', groupRole: 'admin' });
+    members.upsert({ botId: bot.id, peerScope: 'group:GA', openid: 'U3', nickname: '小王', groupRole: 'member' });
+
+    const listA = members.list({ botId: bot.id, peer: 'group:GA' });
+    const u1A = listA.find((m) => m.openid === 'U1');
+    const u2A = listA.find((m) => m.openid === 'U2');
+    const u3A = listA.find((m) => m.openid === 'U3');
+    assert.equal(u1A.groupRole, 'owner');
+    assert.equal(u2A.groupRole, 'admin');
+    assert.equal(u3A.groupRole, 'member');
+
+    const listB = members.list({ botId: bot.id, peer: 'group:GB' });
+    const u1B = listB.find((m) => m.openid === 'U1');
+    assert.equal(u1B.groupRole, 'member', '跨群身份严格独立，A 群群主不污染 B 群');
+
+    assert.match(memberPromptLine(u1A, { peer: 'group:GA' }), /群身份 群主/);
+    assert.match(memberPromptLine(u2A, { peer: 'group:GA' }), /群身份 群管/);
+    assert.doesNotMatch(memberPromptLine(u3A, { peer: 'group:GA' }), /群身份/);
+
+    // 实际群聊消息与群历史标签：群主/群管带身份标注，普通群员保持简洁
+    const body = assembleAgentBody({
+      scope: 'group',
+      message: { senderId: 'U1', senderName: '朝咱', senderGroupRole: 'owner', content: '大家好' },
+      state: {
+        triggerReason: 'mention',
+        forced: true,
+        mention: { wasMentioned: true },
+        history: [
+          { senderId: 'U2', senderName: '浮沉', content: '今晚开黑吗' },
+          { senderId: 'U3', senderName: '小王', content: '来啊' },
+        ],
+      },
+      resolveMemberRole: (uid) => (uid === 'U2' ? 'admin' : uid === 'U3' ? 'member' : ''),
+    });
+    assert.match(body, /\[朝咱 · 群主 \(U1\)\] 大家好/);
+    assert.match(body, /\[浮沉 · 群管 \(U2\)\] 今晚开黑吗/);
+    assert.match(body, /\[小王 \(U3\)\] 来啊/);
+  } finally {
+    db.close();
+  }
+});
+
+test('diagnostics 默认快照不泄露提示词正文，显式 withTexts=1 按需返回每步实际提示词', () => {
+  const diag = createQqDiagnostics({});
+  diag.reset(true);
+  const record = { peer: 'group:G_DIAG' };
+  diag.observe(record, {
+    type: 'system/message',
+    data: {
+      message: {
+        source: {
+          kind: 'system-prompt',
+          reset: true,
+          sections: [
+            { name: PROMPT_SECTIONS.persona, contentIndex: 0 },
+            { name: PROMPT_SECTIONS.suffix, contentIndex: 1 },
+          ],
+        },
+        content: [
+          { text: '你是活泼可爱的小助手鱼鱼' },
+          { text: '你在 QQ 里和用户对话' },
+        ],
+      },
+    },
+  });
+  diag.observe(record, {
+    type: 'user/message',
+    data: {
+      source: {
+        kind: 'runtime-context',
+        form: 'snapshot',
+        sections: [
+          { name: PROMPT_CONTEXTS.env, text: '当前会话：QQ 群聊「测试群」（群主：朝咱）。' },
+          { name: PROMPT_CONTEXTS.members, text: '【群友】\n- 群友 朝咱：群身份 群主' },
+        ],
+      },
+    },
+  });
+  diag.observe(record, {
+    type: 'assistant/message',
+    data: { turn: 1, step: 0, usage: { inputTokens: 100, cacheReadTokens: 80 } },
+  });
+  diag.observe(record, {
+    type: 'turn/end',
+    data: { turn: 1, reason: { kind: 'completed' } },
+  });
+
+  // 默认快照绝不包含 promptTexts
+  const plain = diag.snapshot();
+  assert.equal(plain.context.steps.length, 1);
+  assert.equal(plain.context.steps[0].promptTexts, undefined);
+  assert.equal(plain.context.steps[0].promptChars.persona, '你是活泼可爱的小助手鱼鱼'.length);
+
+  // 显式 withTexts=true 返回实际提示词正文
+  const withTexts = diag.peerContext('group:G_DIAG', { withTexts: true });
+  assert.equal(withTexts.steps.length, 1);
+  assert.equal(withTexts.steps[0].promptTexts.persona, '你是活泼可爱的小助手鱼鱼');
+  assert.equal(withTexts.steps[0].promptTexts.env, '当前会话：QQ 群聊「测试群」（群主：朝咱）。');
+  assert.equal(withTexts.steps[0].promptTexts.members, '【群友】\n- 群友 朝咱：群身份 群主');
 });

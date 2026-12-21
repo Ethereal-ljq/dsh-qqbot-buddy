@@ -674,6 +674,31 @@ export function normMemoryEpisode(raw: unknown): MemoryEpisode {
   };
 }
 
+function normGroupRole(value: unknown): 'owner' | 'admin' | 'member' | undefined {
+  const s = str(value).trim().toLowerCase();
+  return s === 'owner' || s === 'admin' || s === 'member' ? s : undefined;
+}
+
+function normStringMap(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    const s = str(v).trim();
+    if (k && s) out[k] = s;
+  }
+  return out;
+}
+
+function normRoleMap(value: unknown): Record<string, 'owner' | 'admin' | 'member'> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, 'owner' | 'admin' | 'member'> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    const role = normGroupRole(v);
+    if (k && role) out[k] = role;
+  }
+  return out;
+}
+
 export function normMember(raw: unknown): Member {
   const r = rec(raw);
   const groupEntriesRaw = val(r, 'groupEntries');
@@ -682,16 +707,30 @@ export function normMember(raw: unknown): Member {
       .map((entry) => {
         const g = rec(entry);
         const peer = str(val(g, 'peer'));
-        return peer ? { peer, name: str(val(g, 'name')) } : null;
+        if (!peer) return null;
+        const groupNickname = str(val(g, 'groupNickname')).trim() || undefined;
+        const groupRole = normGroupRole(val(g, 'groupRole'));
+        return {
+          peer,
+          name: str(val(g, 'name')),
+          ...(groupNickname ? { groupNickname } : {}),
+          ...(groupRole ? { groupRole } : {}),
+        };
       })
-      .filter((item): item is { peer: string; name: string } => item !== null)
+      .filter((item): item is NonNullable<typeof item> => item !== null)
     : undefined;
+  const groupNickname = str(val(r, 'groupNickname')).trim() || undefined;
+  const groupRole = normGroupRole(val(r, 'groupRole'));
   return {
     id: num(val(r, 'id')),
     avatarToken: str(val(r, 'avatarToken')) || undefined,
     botId: val(r, 'botId') === undefined ? undefined : str(val(r, 'botId')),
     openid: str(val(r, 'openid')),
     nickname: val(r, 'nickname') === undefined || val(r, 'nickname') === null ? null : str(val(r, 'nickname')),
+    ...(groupNickname ? { groupNickname } : {}),
+    groupNicknames: normStringMap(val(r, 'groupNicknames')),
+    ...(groupRole ? { groupRole } : {}),
+    groupRoles: normRoleMap(val(r, 'groupRoles')),
     note: val(r, 'note') === undefined || val(r, 'note') === null ? null : str(val(r, 'note')),
     profileJson: val(r, 'profileJson', 'profile_json'),
     updatedAt: val(r, 'updatedAt') === undefined ? undefined : num(val(r, 'updatedAt')),

@@ -181,7 +181,9 @@ export function PromptPreview({ botId, profileId, profileName, hasUnsavedChanges
               items={treemap.items}
               selectedId={selectedTileId}
               onSelect={(item) => {
-                setSelectedTileId(item.id);
+                setSelectedTileId((cur) => (cur === item.id ? '' : item.id));
+              }}
+              onJump={(item) => {
                 const el = document.getElementById('preview-' + item.id);
                 if (el) {
                   if (el.tagName === 'DETAILS') (el as HTMLDetailsElement).open = true;

@@ -24,6 +24,7 @@ type Step = {
   session: number; turn: number; at: number; step: number; qqTarget: boolean;
   usage: Counts | null;
   promptChars?: Partial<Record<keyof typeof promptParts | 'toolIndex', number>> | null;
+  promptTexts?: Partial<Record<keyof typeof promptParts, string>> | null;
   tools?: { names: string[]; schemaChars: number; activation?: Record<string, string>; levels?: Record<string, string>; levelChars?: Record<string, number> } | null;
   calls?: { name: string | null; status: string; successAt?: number }[];
   callsTruncated?: boolean;
@@ -162,7 +163,7 @@ export function BotContext({ botId, turnRef, filterPeer }: { botId: string; turn
   const { data, error, loading, reload } = useApi(signal =>
     request<Diagnostics>(
       '/bots/' + encodeURIComponent(botId) + '/diagnostics'
-        + (filterPeer ? '?peer=' + encodeURIComponent(filterPeer) : '?withPeers=1'),
+        + (filterPeer ? '?peer=' + encodeURIComponent(filterPeer) + '&withTexts=1' : '?withPeers=1&withTexts=1'),
       { signal },
     ), [botId, filterPeer]);
   const [peerFilter, setPeerFilter] = useState('');
