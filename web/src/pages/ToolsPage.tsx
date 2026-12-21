@@ -178,8 +178,6 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
   profileId: string; tab: TabId; setTab: (id: TabId) => void; pick: (id: string) => void;
 }) {
   const { bot, botId, bots, profiles, reloadState, notify } = useApp();
-  const permission=useApi(signal=>botId?api.policyView(botId,undefined,signal):Promise.resolve(null),[botId]);
-  const managed=permission.data?.botId===botId && permission.data?.mode!=='legacy';
   const [filter, setFilter] = useState('');
   const [toolFilter, setToolFilter] = useState<ToolFilter>('all');
   const [toolView, setToolView] = useState<ToolView>('cards');
@@ -1441,11 +1439,10 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
     <div className="page preferences tool-settings">
       <PageHeader
         title="工具与技能"
-        description={managed ? '此页保留原档的装配与发现信息。授权请到权限模板编辑，具体可用项按会话和成员核对。' : tab === 'sessions' ? '查看这台机器人的会话和实际可用工具。' :
+        description={tab === 'sessions' ? '查看这台机器人的会话和实际可用工具。' :
           tab === 'skills' ? '选择当前配置档可以使用的技能。' : '按配置档管理工具。会话实际可用的工具请在「会话诊断」查看。'}
         meta={<span className="cell-inline"><Badge tone="info">{bot?.name || botId}</Badge>
           {profileId && <a className="btn btn-sm" href={'#/conversations?' + new URLSearchParams({ bot: botId, profile: profileId })}>查看命中会话</a>}
-          {managed&&<a className="btn btn-primary" href={'#/permissions?bot='+botId}>管理权限模板</a>}
           {toolsDirty && <Badge tone="warn">工具未保存</Badge>}
           {skillsDirty && <Badge tone="warn">技能未保存</Badge>}</span>}
         actions={tab !== 'sessions' && (

@@ -192,8 +192,19 @@ export interface SystemInfo {
     mediaTtlHours: number; auditRetainDays: number;
   };
   access: {
-    c2cMode: string; groupMode: string; c2cAllow: string[]; groupAllow: string[];
-    c2cCount: number; groupCount: number; open: boolean; emptyAllowlist: boolean;
+    scope?: string;
+    c2cCount: number;
+    groupCount: number;
+    open: boolean;
+    emptyAllowlist: boolean;
+    perBot?: Array<{
+      botId: string;
+      botName: string;
+      groupMode: string;
+      groupCount: number;
+      c2cMode: string;
+      c2cCount: number;
+    }>;
   };
   /** 最近被访问控制拦截的 openid（内存缓冲，重启清空）。 */
   accessDenied: Array<{ openid: string; botId: string; kind: 'c2c' | 'group'; reason: string; at: number; count: number }>;
@@ -564,6 +575,18 @@ export interface MemorySaveResult extends Memory {
   deduped?: boolean;
 }
 
+export interface MemberGroupBadge {
+  peer: string;
+  name: string;
+}
+
+export interface MemberGroupSummary {
+  peer: string;
+  name: string;
+  memberCount: number;
+  lastSeenAt: number;
+}
+
 export interface Member {
   avatarToken?: string;
   id: number;
@@ -573,6 +596,8 @@ export interface Member {
   note?: string | null;
   profileJson?: unknown;
   updatedAt?: number;
+  groups?: string[];
+  groupEntries?: MemberGroupBadge[];
 }
 
 export interface MemberInput {
@@ -1160,137 +1185,116 @@ export interface MemberRelationPromptInfo {
 
 
 export type ConversationKind = 'group' | 'c2c' | 'blocked';
+export type BotAccessMode = 'allowlist' | 'open' | 'disabled';
+
+export interface BotAccessChannel {
+  mode: BotAccessMode;
+  allow: string[];
+}
+
+export interface BotAccessConfig {
+  group: BotAccessChannel;
+  c2c: BotAccessChannel;
+}
+
+export interface ConversationOverrides {
+  replyEnabled?: boolean;
+  replyMode?: 'always' | 'mention' | 'probability' | 'interval' | 'adaptive';
+  imagegenEnabled?: boolean;
+  avatarScope?: 'self' | 'group';
+  recentScope?: 'self' | 'peer';
+  dailyEnabled?: boolean;
+  memoryWrite?: 'all' | 'admin';
+  kbWrite?: 'all' | 'admin';
+  shellEnabled?: boolean;
+  dataMode?: 'shared' | 'strict';
+}
+
 export interface ConversationRow {
-  permission?: { id:string; name:string; scope:string; admission:string; note:string };
-  id: string; kind: 'group' | 'c2c'; label: string; enabled: boolean; issue: string | null;
-  sources: string[]; lastAt: number | null; blockedAt?: number;
-  profile: { id: string; name: string; level: number } | null;
+  peer: string;
+  kind: 'group' | 'c2c';
+  openid: string;
+  shortId: string;
+  name: string;
+  displayName: string;
+  enabled: boolean;
+  allowed: boolean;
+  accessReason: string;
+  inAllowlist: boolean;
+  profileId: string;
+  profileName: string;
+  exactProfileId: string;
   reply: string;
-  access: {
-    allowed: boolean | null; mode: string | null; modeSource: string; listSource: string;
-    gateway: string; loaded: boolean | null; loadedMode: string | null; startedAt: number | null;
-  };
+  overrides: ConversationOverrides;
+  admins: string[];
+  blockedMembers: string[];
+  memberCount: number;
+  lastAt: number;
+  sources: string[];
 }
+
+export interface BlockedPeerEntry {
+  peer: string;
+  kind: 'group' | 'c2c';
+  openid: string;
+  shortId: string;
+  reason: string;
+  count: number;
+  at: number;
+}
+
 export interface ConversationList {
-  botId: string; revision: string; counts: Record<ConversationKind, number>; items: ConversationRow[]; total: number;
+  botId: string;
+  botName: string;
+  botEnabled: boolean;
+  emergency: { groupDisabled: boolean; c2cDisabled: boolean };
+  access: BotAccessConfig;
+  botAdmin: { enabled: boolean; openids: string[] };
+  profiles: Array<{ id: string; name: string; isDefault: boolean }>;
+  counts: { group: number; c2c: number; blocked: number };
+  items: ConversationRow[];
+  blocked: BlockedPeerEntry[];
 }
-export interface PermissionDecision {
-  status: 'allowed' | 'denied' | 'unavailable' | 'pending' | 'unknown'; code: string;
+
+export interface ConversationMemberItem {
+  id: number;
+  openid: string;
+  nickname: string;
+  note: string;
+  avatarToken: string;
+  isBotAdmin: boolean;
+  isGroupAdmin: boolean;
+  isBlocked: boolean;
 }
-export interface PermissionRule extends PermissionDecision {
-  name: string; source: string; reason: string; tier?: ToolTier;
-  saved: PermissionDecision; loaded: PermissionDecision;
-}
+
 export interface ConversationDetail {
-  botId: string; revision: string; row: ConversationRow; simulated: boolean;
-  people: { id: string; label: string }[]; rules: PermissionRule[];
-  info: null | {
-    admin: 'open' | 'list' | 'empty'; toolMode: 'allow' | 'deny'; explicit: boolean;
-    dataMode?: 'strict'|'shared'; recording: boolean; flow: boolean; workspace: string; perPeer: boolean | null;
-    recentMinutes: number; recentScope: string; avatarScope: string | null;
-    daily: { enabled: boolean; applies: boolean; delivery: string; time: string; relation: boolean } | null;
+  botId: string;
+  botName: string;
+  row: ConversationRow;
+  profiles: Array<{ id: string; name: string; isDefault: boolean }>;
+  botAdmin: { enabled: boolean; openids: string[] };
+  effective: {
+    replyEnabled: boolean;
+    replyMode: string;
+    imagegenEnabled: boolean;
+    avatarScope: 'self' | 'group';
+    recentScope: 'self' | 'peer';
+    dailyEnabled: boolean;
+    dailyTime: string;
+    shellEnabled: boolean;
+    dataMode: 'shared' | 'strict';
   };
-}
-export type PreviewInput = { bot: string; id?: string; peer?: string; member?: string; senderId?: string; tool?: string };
-
-type PolicyDifference = 'expanded' | 'unknown' | 'narrowed';
-interface MigrationRoute {
-  kind: 'group' | 'c2c'; future: boolean; profileId: string; policyId: string; level: number; count: number;
-}
-export interface PermissionMigration {
-  workers?: PolicyWorker[];
-  botId: string; source: string; batch: string | null; createdAt?: number; backupAt: number | null;
-  revision: number; schema: number; ruleVersion: number; mode: 'legacy'|'active'|'suspended';
-  stage: 'legacy' | 'shadow' | 'stale' | 'invalid' | 'ready' | 'active' | 'suspended'; valid?: boolean; rollback?: boolean;
-  issues: string[]; invalidProfiles: string[]; enabled: boolean; admin: 'list' | 'open' | 'empty' | 'unknown'; adminCount: number;
-  peers: number; seedFields: string[];
-  system: Record<'group' | 'c2c', { scoped?:boolean; mode: string; count: number; modeOverride: boolean; listOverride: boolean; gateway: string }>;
-  data: { mode?:'shared'|'strict'; members: number; documents: number; sessions: number; publicMemories: number };
-  profiles: Array<{
-    profileId: string; policyId?: string; fallback: boolean; mode: string; allow: number; deny: number;
-    external: number; paths: number; workspace: string; targets: number; minutes: number;
-    daily: boolean; explicit: string[]; bindings: number;
-  }>;
-  report: null | {
-    counts: Record<PolicyDifference | 'same', number>;
-    examples: Record<PolicyDifference, Array<{ profileId?: string; policyId?: string; action: string; person: string; before: string; after: string }>>;
-    routes: MigrationRoute[];
-    runtime: { pending: number; unknown: number; unavailable: number };
-    coverage: { group: number; c2c: number; future: number; templates: number };
-    admissions: { allowed: number; denied: number };
-  };
+  members: ConversationMemberItem[];
+  stats: { messages: number; flowMessages: number; memories: number; members: number };
+  session: { sessionId: string; epoch: number; updatedAt: number } | null;
 }
 
-export type AllowRule = 'none'|'all'|string[];
-export type PolicyChange = Record<string,unknown> & {type:string};
-export type PolicyWorker = {id:string;local:boolean;status:string;build:string;at:number};
-export interface PolicyTemplate {
-  id:string; name:string; kind:'c2c'|'group'|'both'; compatible:boolean; actions:Record<string,AllowRule>;
-  locked:string[]; values:Record<string, string|number|string[]|Record<string,boolean>>;
-  counts:{group:number;c2c:number}; references:number;
-}
-export type CustomRole = {id:string;name:string;allow:string[];deny:string[]};
-export type ImageLimit = {scope:'bot'|'group'|'member';limit:number;used:number;member?:string;label?:string};
-export type ImageReview = {conversationRef:string;memberRef:string;submittedAt:number|null;operation:string;ordinal:number;day:string;status:'reserved'|'submitted'|'unknown';updatedAt:number};
-export interface PolicyView {
-  customRoles:CustomRole[];
-  targets:Array<{id:string;label:string;note:string;kind:string}>;
-  quota:{day:string;limits:ImageLimit[];pending:ImageReview[]};
-  behaviorBindings:Array<{scope:string;profileId:string}>;policyFields:string[];
-  workers?: PolicyWorker[];
-  botId:string; revision:number; mode:'legacy'|'active'|'suspended';
-  admission:Record<string,string>; defaultId:string; deny:string[]; templates:PolicyTemplate[];
-  bindings:Array<{scope:string;policyId:string}>; admin:{enabled:boolean;count:number};
-  actions:Record<string,string>; roleLabels:Record<string,string>; roles:Record<string,string[]>;
-  sharedActions:string[]; groupOnly:string[]; presets:Record<string,string>;
-  conversation?:{id:string;kind:'group'|'c2c';name?:string;status?:string;pauseDaily?:boolean;policyId:string;
-    actions?:Record<string,AllowRule>;behavior?:Record<string,string|boolean|number>; exact:boolean;
-    assignments:Array<{member:string;label:string;scope:string;expires:number;roles:string[];blocked:boolean;deny:string[]}>};
-}
-interface PolicyEffects {
-  profileId:string;template:string;admission:string;reply:string;recording:boolean;flow:boolean;
-  daily:boolean;time:string;delivery:string;relation:boolean;images:string;memory:boolean;kb:boolean;members:boolean;
-}
-export interface ChangePreview {
-  summary?: {type:'role';before:CustomRole|null;after:CustomRole|null;holders:number}
-    | {type:'batch';ids:string[];status?:string;pauseDaily?:boolean;policyId?:string|null}
-    | {type:'quota';scope:ImageLimit['scope'];target:string;before:number|null;after:number|null}
-    | (ImageReview & {type:'settle';result:'charged'|'released'});
-  rules:Array<{action:string;before:AllowRule;after:AllowRule;locked:boolean}>;
-  botId:string;revision:number;preview:string;confirmations:string[];
-  diff:{group:number;c2c:number;future:string[];direct:number;inherited:number;overridden:number};
-  differences:Array<{person:string;action:string;before:{allowed:boolean};after:{allowed:boolean}}>;
-  examples:Array<{id:string|null;future:boolean;kind:string;system:boolean;before:PolicyEffects;after:PolicyEffects}>;
-}
-
-export type DataKind = 'knowledge'|'memory';
-export type DataMode = 'private'|'pending'|'selected'|'public';
-export interface DataChoice {
-  kind:DataKind; id:number; version:string; mode:DataMode; targets:string[];
-}
-export interface DataResource extends DataChoice {
-  title:string; owner:string|null; archived:boolean;
-}
-export interface DataScope {
-  botId:string; revision:number; mode:'shared'|'strict'; requirePeerCwd:boolean; perPeer:boolean;
-  sessions:number; unverified:number; messages:number; episodes:number; reports:number; unknown:number;
-  legacyMembers:number; members:number; pendingKnowledge:number; pendingMemory:number;
-  targets:Array<{id:string;label:string;kind:string}>; items:DataResource[];more:boolean;
-  conversation:null|{id:string;epoch:number|null;messages:number;flow:number;episodes:number;reports:number;
-    recording:boolean;extraction:number;retainDays:number;flowDays:number;scope:string;archiveDays:number;
-    directory:'unknown'|'peer'|'shared'|'other';knowledge?:number;members?:number};
-}
-export interface DataReview {
-  botId:string;revision:number;preview:string;confirmations:string[];
-  operations:Array<{old:DataResource;mode:DataMode;targets:string[]}>;
-}
-
-export type BotChannel = 'group' | 'c2c';
-export type BotAccessRule = { mode: 'inherit' | 'disabled' | 'allowlist'; allow: string[] };
-export type BotAccessRules = Record<BotChannel, BotAccessRule>;
-export type BotAccessEntry = { botId:string; blocked:boolean; invalid:boolean } & Record<BotChannel, {
-  rule:BotAccessRule; suggested:string[]; effective:string; count:number; ceiling:string; pending:number; restart:boolean;
-}>;
-export interface BotAccessView {
-  revision:string; entries:BotAccessEntry[]; canSplit:boolean; unresolved:Record<BotChannel,string[]>;
+export interface ConversationPatchInput {
+  name?: string;
+  enabled?: boolean;
+  profileId?: string;
+  overrides?: Record<string, unknown>;
+  admins?: string[];
+  blocked?: string[];
+  allowInAccess?: boolean;
 }

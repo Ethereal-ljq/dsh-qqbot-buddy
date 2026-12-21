@@ -7,7 +7,6 @@
  *  - 列表可能被包在 {items}/{data} 里（防御性，不影响正常路径）。
  */
 import type {
-  ConversationRow, ConversationList, ConversationDetail, PermissionMigration,
   AuditEntry, Binding, Bot, BotRuntime, ConsoleInfo, Health, IngestResult, KbDoc, KbHit,
   Member, Memory, MemoryEpisode, Persona, Profile, SchemaGroup, SchemaItem, SchemaPayload, SchemaSection, SettingsPayload,
   SkillItem, SkillPolicy, SkillsPayload, StateSnapshot, Sticker, StickerQuota, ToolGroup, ToolItem, ToolPolicy,
@@ -677,6 +676,16 @@ export function normMemoryEpisode(raw: unknown): MemoryEpisode {
 
 export function normMember(raw: unknown): Member {
   const r = rec(raw);
+  const groupEntriesRaw = val(r, 'groupEntries');
+  const groupEntries = Array.isArray(groupEntriesRaw)
+    ? groupEntriesRaw
+      .map((entry) => {
+        const g = rec(entry);
+        const peer = str(val(g, 'peer'));
+        return peer ? { peer, name: str(val(g, 'name')) } : null;
+      })
+      .filter((item): item is { peer: string; name: string } => item !== null)
+    : undefined;
   return {
     id: num(val(r, 'id')),
     avatarToken: str(val(r, 'avatarToken')) || undefined,
@@ -686,6 +695,8 @@ export function normMember(raw: unknown): Member {
     note: val(r, 'note') === undefined || val(r, 'note') === null ? null : str(val(r, 'note')),
     profileJson: val(r, 'profileJson', 'profile_json'),
     updatedAt: val(r, 'updatedAt') === undefined ? undefined : num(val(r, 'updatedAt')),
+    groups: val(r, 'groups') === undefined ? undefined : strings(val(r, 'groups')),
+    groupEntries,
   };
 }
 
@@ -1059,38 +1070,4 @@ export function normReportTemplateInstall(raw: unknown): ReportTemplateInstallRe
   };
 }
 
-// 权限页不把缺失的字段补成允许，跨 Bot 或不完整的响应交给页面提示重新读取。
-export function normPermissionMigration(raw: PermissionMigration, bot: string) {
-  if (raw?.botId !== bot || !['legacy','active','suspended'].includes(raw.mode) || !raw.source || !raw.system?.group || !raw.system.c2c ||
-      !['legacy', 'shadow', 'stale', 'invalid', 'ready','active','suspended'].includes(raw.stage) || !Array.isArray(raw.profiles) ||
-      !Array.isArray(raw.issues) || !Array.isArray(raw.invalidProfiles) || !Array.isArray(raw.seedFields) || !raw.data ||
-      (raw.mode === 'legacy' && ((raw.stage === 'legacy') !== (raw.batch === null) || (raw.stage === 'shadow') !== Boolean(raw.report))))
-    throw new Error('无法确认比对批次和机器人');
-  const r = raw.report;
-  if (r && (!Array.isArray(r.routes) || !r.coverage || !r.runtime || !r.admissions ||
-      !(['expanded','unknown','narrowed','same'] as const).every(key => Number.isSafeInteger(r.counts?.[key])
-        && r.counts[key] >= 0 && (key === 'same' || Array.isArray(r.examples?.[key])))))
-    throw new Error('差异报告不完整，请重新核对');
-  return raw;
-}
 
-function checkConversation(row: ConversationRow) {
-  if (!row?.id || !['group','c2c'].includes(row.kind) || !row.access || !Array.isArray(row.sources)
-    || ![true, false, null].includes(row.access.allowed) || ![true, false, null].includes(row.access.loaded)
-    || typeof row.enabled !== 'boolean') throw new Error('会话状态不完整');
-}
-
-export function normConversations(raw: ConversationList, bot: string) {
-  if (raw?.botId !== bot || !raw.revision || !raw.counts || !Array.isArray(raw.items)) throw new Error('无法确认会话列表来源');
-  raw.items.forEach(checkConversation);
-  return raw;
-}
-
-export function normConversationDetail(raw: ConversationDetail, bot: string, id?: string) {
-  const states = ['allowed','denied','pending','unavailable','unknown'];
-  if (raw?.botId !== bot || !raw.revision || (id && id !== raw.row?.id) || !Array.isArray(raw.people)
-    || !Array.isArray(raw.rules) || raw.rules.some(rule =>
-      ![rule, rule.saved, rule.loaded].every(v => v?.code && states.includes(v.status)))) throw new Error('无法确认权限来源');
-  checkConversation(raw.row);
-  return raw;
-}

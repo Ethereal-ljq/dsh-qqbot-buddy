@@ -26,7 +26,6 @@ import { Field } from '../components/Field';
 import { PageHeader } from '../components/PageHeader';
 import { SchemaForm } from '../components/SchemaForm';
 import { Badge } from '../components/Status';
-import { BotAccessPanel } from './BotAccessPanel';
 import { Tabs } from '../components/Tabs';
 import { ThemeSwitch } from '../components/ThemeSwitch';
 import { setDensity, setThemeMode, useDensity, useThemeMode } from '../state/theme';
@@ -43,10 +42,6 @@ const helpText: Record<string, string> = {
   'web.grouping': '调整 DSH Web 侧栏的分组，不改变文件目录。已有会话需要单独同步。',
   'workspace.perPeer': '每个群聊和私聊使用自己的子目录。关闭后保留旧目录。',
   autoStart: '关闭后，需要从机器人主页手动启动。',
-  'access.c2cMode': '选择谁能通过私聊调用助手。使用白名单时，未登记的账号无法访问。',
-  'access.groupMode': '选择哪些群聊可以调用助手。使用白名单时，未登记的群无法访问。',
-  'access.groupAllow': '填写群 OpenID，可在访问拦截记录中查找。群号不能直接使用。',
-  'access.c2cAllow': '填写用户 OpenID，可在访问拦截记录中查找。',
 };
 
 function accessLabel(mode?: string, count = 0) {
@@ -97,7 +92,6 @@ interface MigratePlan {
 const SECTION_TITLE: Record<string, { title: string; desc: string }> = {
   'system.runtime': { title: '运行与工作区', desc: '对话落在哪个工作区、启动行为与机器人数上限' },
   'system.conversation': { title: '对话链路', desc: '单条消息长度、历史上下文与并发上限；改后需重启机器人生效' },
-  'system.access': { title: '访问控制', desc: '谁可以驱动这台机器上的 agent；默认拒绝' },
   'system.data': { title: '数据与维护', desc: '媒体缓存与审计日志的保留策略' },
 };
 
@@ -167,13 +161,10 @@ export function SystemPage() {
   const backups = useApi((signal) => api.listBackups(signal), []);
 
   const [tab, setTab] = useState<SystemTab>(initialSystemTab);
-  const [accessRefresh, setAccessRefresh] = useState(0);
-  const [accessExpanded, setAccessExpanded] = useState(false);
   const [query, setQuery] = useState('');
   const [dirty, setDirty] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
   const [restartBots, setRestartBots] = useState(true);
-  const [openText, setOpenText] = useState('');
   const [busy, setBusy] = useState('');
   const [actionError, setActionError] = useState('');
   const [tokenReveal, setTokenReveal] = useState<{ token: string; tokenFile: string } | null>(null);
@@ -215,12 +206,6 @@ export function SystemPage() {
   const nestedValues = pathsToPatch(flatValues);
 
   const restartNeeded = (payload?.items ?? []).some((item) => dirty[item.key] !== undefined && item.apply === 'bot-restart');
-  const wildcard=(v:unknown)=>Array.isArray(v)&&v.some(item=>String(item).trim()==='*');
-  const openDirty = ['access.c2c','access.group'].some(k=>dirty[k+'Mode']==='open'||wildcard(dirty[k+'Allow'])||
-    (dirty[k+'Mode']==='allowlist'&&wildcard(flatValues[k+'Allow'])));
-  const openNow = ['access.c2c','access.group'].some(k=>flatValues[k+'Mode']==='open'||
-    (flatValues[k+'Mode']==='allowlist'&&wildcard(flatValues[k+'Allow'])));
-  const saveBlocked = openDirty && openText.trim() !== 'OPEN';
 
   const onChange = (key: string, value: unknown) => {
     setDirty((prev) => ({ ...prev, [key]: value }));
@@ -280,7 +265,6 @@ export function SystemPage() {
 
 
   const reloadAll = () => {
-    setAccessRefresh(value=>value+1);
     settings.reload();
     info.reload();
   };
@@ -305,20 +289,13 @@ export function SystemPage() {
 
   const save = async () => {
     if (dirtyCount === 0 || saving) return;
-    if (saveBlocked) {
-      notify('error', '把访问策略改成 open 需要在「安全与访问」里输入 OPEN 确认');
-      setTab('security');
-      return;
-    }
     setSaving(true);
     setActionError('');
     try {
       const result = await api.saveSystemSettings(dirty, {
-        confirm: openDirty ? 'OPEN' : undefined,
         restartBots: restartNeeded ? restartBots : false,
       });
       setDirty({});
-      setOpenText('');
       reloadAll();
       const restartedCount = result.restarted
         ? result.restarted.results.filter((item) => item.ok).length
@@ -488,17 +465,11 @@ export function SystemPage() {
         notify('error', '不是有效的配置快照', '缺少 settings 字段');
         return;
       }
-      const access=(data.settings as {global?:{access?:Record<string,unknown>}}).global?.access;
-      const impact=access ? ['group','c2c'].map(k=>{
-        const ids=access[k+'Allow'];
-        return (k==='group'?'群聊':'私聊')+' · '+String(access[k+'Mode']??'保留当前模式')+
-          (Array.isArray(ids)?' · '+ids.length+' 项'+(wildcard(ids)?'（含全部）':''):'');
-      }).join('，')+'。涉及 '+bots.length+' 台机器人。':'';
       setConfirm({
         title: '导入配置快照？',
-        message: impact+'会覆盖快照里包含的全局设置与默认配置模板（不含机器人/配置档）。工作区若被改变会立即生效。',
+        message: '会覆盖快照里包含的全局设置与默认配置模板（不含机器人/配置档及各机器人独立白名单）。工作区若被改变会立即生效。',
         tone: 'primary',
-        run: ()=>doImport(data),
+        run: () => doImport(data),
       });
     } catch (err) {
       notify('error', '读取失败', toApiError(err).message);
@@ -656,7 +627,6 @@ export function SystemPage() {
     ...entry, count: searchable.filter(item => sectionTabs[item.section!] === entry.id && item.key in dirty).length || undefined,
   }));
   function reveal(item: SchemaItem) {
-    if (item.section === 'system.access') setAccessExpanded(true);
     setTab(sectionTabs[item.section!]);
     setQuery('');
     requestAnimationFrame(() => {
@@ -868,70 +838,46 @@ export function SystemPage() {
             </Panel>
           ) : null}
 
-          <div hidden={tab !== 'security' || !bots.length}>
-            <BotAccessPanel active={tab === 'security'} globalDirty={saving || Object.keys(dirty).some(k=>k.startsWith('access.'))} refresh={accessRefresh} saved={reloadAll} />
-          </div>
           {tab === 'security' ? (
             <div className="sys-stack">
-              <details className="ba-global" open={accessExpanded} onToggle={e=>setAccessExpanded(e.currentTarget.open)}>
-                <summary>系统准入上限 · 影响所有机器人{openNow ? ' · 含全部放行' : ''}</summary>
-              {openNow ? (
-                <div className="note note-error">
-                  <span className="note-title">已选择全部放行，请核对访问范围</span>
-                  <span className="note-text">全部放行的渠道允许任何用户调用本机助手。建议使用白名单限制范围。</span>
-                </div>
-              ) : null}
-              {systemInfo?.access.emptyAllowlist ? (
-                <div className="note note-warn">
-                  <span className="note-title">部分渠道的白名单为空</span>
-                  <span className="note-text">使用白名单的渠道只允许名单中的用户或群聊发起对话。空名单会拒绝该渠道的所有消息。</span>
-                </div>
-              ) : null}
-
               <Panel
-                title="系统准入上限"
-                desc="这里保留所有应用共用的上限。移除条目会影响使用该条目的机器人。全局放宽后，未设置独立名单的机器人也可能获准。"
+                title="群聊与私聊访问控制（已按机器人独立管理）"
+                desc="QQ 机器人 API 的群聊 / 用户 OpenID 按 AppID 独立加密，因此准入名单已彻底迁移到各机器人的「群聊与私聊」工作台，且支持 0 秒热生效。"
                 tools={(
                   <div className="row-actions">
-                    <Badge tone={systemInfo?.access.c2cMode === 'open' ? 'danger' : 'idle'}>
-                      私聊 {accessLabel(systemInfo?.access.c2cMode, systemInfo?.access.c2cCount)}
-                    </Badge>
-                    <Badge tone={systemInfo?.access.groupMode === 'open' ? 'danger' : 'idle'}>
-                      群聊 {accessLabel(systemInfo?.access.groupMode, systemInfo?.access.groupCount)}
-                    </Badge>
                     <button type="button" className="btn btn-sm" onClick={() => navigate('/logs?tab=diag')}>
                       访问拦截记录{systemInfo && systemInfo.accessDenied.length > 0 ? ' (' + systemInfo.accessDenied.length + ')' : ''} →
+                    </button>
+                    <button type="button" className="btn btn-sm btn-primary" onClick={() => navigate('/conversations')}>
+                      前往「群聊与私聊」管理 →
                     </button>
                   </div>
                 )}
               >
-                <SchemaForm
-                  payload={{ sections: payload.sections, items: itemsBySection.get('system.access') ?? [] }}
-                  values={nestedValues}
-                  dirty={dirty}
-                  onChange={onChange}
-                  scopes={['global']}
-                  showScope={false}
-                  sectionId="system.access"
-                  onRestore={restoreSetting}
-                  disabled={saving}
-                />
+                {systemInfo?.access.perBot && systemInfo.access.perBot.length > 0 ? (
+                  <dl className="kv">
+                    {systemInfo.access.perBot.map((entry) => (
+                      <Kv key={entry.botId} label={entry.botName}>
+                        <div className="row-actions" style={{ justifyContent: 'space-between', width: '100%' }}>
+                          <span className="cell-inline">
+                            <Badge tone={entry.groupMode === 'open' ? 'danger' : 'idle'}>
+                              群聊 {accessLabel(entry.groupMode, entry.groupCount)}
+                            </Badge>
+                            <Badge tone={entry.c2cMode === 'open' ? 'danger' : 'idle'}>
+                              私聊 {accessLabel(entry.c2cMode, entry.c2cCount)}
+                            </Badge>
+                          </span>
+                          <a className="btn btn-sm btn-ghost" href={'#/conversations?bot=' + encodeURIComponent(entry.botId)}>
+                            管理白名单 →
+                          </a>
+                        </div>
+                      </Kv>
+                    ))}
+                  </dl>
+                ) : (
+                  <p className="field-help">暂无已创建的机器人。</p>
+                )}
               </Panel>
-
-              </details>
-              {openDirty ? (
-                <Panel title="二次确认" desc="请确认允许所有能通过该渠道联系机器人的用户调用本机助手。">
-                  <Field label="输入 OPEN 以确认" htmlFor="sys-open-confirm" help="确认后会写审计 access.mode，并在保存后重启受影响机器人。">
-                    <input
-                      id="sys-open-confirm"
-                      className="input"
-                      value={openText}
-                      placeholder="OPEN"
-                      onChange={(event) => setOpenText(event.target.value)}
-                    />
-                  </Field>
-                </Panel>
-              ) : null}
 
               {consoleMovedTo ? (
                 <div className="note note-ok">
@@ -1137,10 +1083,6 @@ export function SystemPage() {
             <div className="sys-savebar">
               <div className="sys-savebar-main">
                 <span>已修改 <strong>{dirtyCount}</strong> 项</span>
-                {saveBlocked && <button type="button" className="link-btn" onClick={() => {
-                  setTab('security');
-                  requestAnimationFrame(() => document.getElementById('sys-open-confirm')?.focus());
-                }}>前往确认全部放行 →</button>}
                 {restartNeeded ? (
                   <label className="checkline">
                     <input type="checkbox" checked={restartBots} onChange={(event) => setRestartBots(event.target.checked)} />
@@ -1149,8 +1091,8 @@ export function SystemPage() {
                 ) : <span className="muted">这些项即时生效或下次启动生效，不需要重启机器人</span>}
               </div>
               <div className="row-actions">
-                <button type="button" className="btn btn-ghost" onClick={() => { setDirty({}); setOpenText(''); }} disabled={saving}>放弃修改</button>
-                <button type="button" className="btn btn-primary" onClick={() => void save()} disabled={saving || saveBlocked}>保存</button>
+                <button type="button" className="btn btn-ghost" onClick={() => setDirty({})} disabled={saving}>放弃修改</button>
+                <button type="button" className="btn btn-primary" onClick={() => void save()} disabled={saving}>保存</button>
               </div>
             </div>
           ) : null}

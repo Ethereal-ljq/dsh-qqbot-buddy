@@ -64,7 +64,7 @@ function renderRoute(path: string) {
     case '/overview': return <OverviewPage />;
     case '/bots': return <BotsPage />;
     case '/conversations': return <ConversationsPage />;
-    case '/permissions': return <ConversationsPage permissions />;
+    case '/permissions': return <Redirect to="/conversations" />;
     case '/profiles': return <ProfilesPage />;
     case '/models': return <ModelsPage />;
     // 旧「设置」页已拆掉：全局项进模型页语音 tab，机器人项进机器人详情，其余归配置档页。

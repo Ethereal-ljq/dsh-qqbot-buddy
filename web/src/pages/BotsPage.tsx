@@ -26,8 +26,8 @@ import { Drawer } from '../components/Drawer';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorNote } from '../components/ErrorNote';
 import { Field } from '../components/Field';
+import { MemberPicker } from '../components/MemberPicker';
 import { PageHeader } from '../components/PageHeader';
-import { SchemaForm } from '../components/SchemaForm';
 import { Badge, StatusDot, qqTone, runtimeTone } from '../components/Status';
 import { actionFeedback, summarizeActionResult } from '../lib/actions';
 import { fmtTimeSmart, truncate } from '../lib/format';
@@ -64,11 +64,10 @@ function isRunning(status?: string): boolean {
 }
 
 function BotAdminSettings({ botId }: { botId: string }) {
-  const mode=useApi(signal=>api.policyView(botId,undefined,signal),[botId]);
   const { notify } = useApp();
   const { data, loading, error, reload } = useApi(async (signal) => {
-    const [schema, settings] = await Promise.all([api.schema(signal), api.settings(botId, signal)]);
-    return { schema, values: settings.values };
+    const settings = await api.settings(botId, signal);
+    return { values: settings.values };
   }, [botId]);
   const saveAction = useAction();
   const [savedValues, setSavedValues] = useState<Record<string, unknown> | null>(null);
@@ -81,34 +80,49 @@ function BotAdminSettings({ botId }: { botId: string }) {
     if (!result) return;
     setSavedValues(result.values);
     setDirty({});
-    notify('ok', '已保存管理员命令门控');
+    notify('ok', '已保存管理员设置');
   }
 
   const values = savedValues ?? data?.values ?? {};
-  const gateDisabled = (dirty['admin.enabled'] ?? getPath(values, 'admin.enabled')) === false;
-  if(mode.data && mode.data.mode!=='legacy') return <p className="field-help">原管理员设置为历史值。请在 <a href={'#/permissions?bot='+botId}>权限与角色</a> 中管理命令范围与成员。</p>;
+  const enabledRaw = dirty['admin.enabled'] !== undefined ? dirty['admin.enabled'] : getPath(values, 'admin.enabled');
+  const gateEnabled = enabledRaw !== false;
+  const openidsRaw = dirty['admin.openids'] !== undefined ? dirty['admin.openids'] : getPath(values, 'admin.openids');
+  const adminOpenids = Array.isArray(openidsRaw) ? openidsRaw.map((id) => String(id)) : [];
+
   return (
     <section className="detail-section">
-      <h3 className="subsection-title">管理员命令门控</h3>
+      <h3 className="subsection-title">机器人管理员（全机生效）</h3>
+      <p className="field-help">管理员在所有群聊与私聊中拥有管理命令与高权限知识/记忆写入权限；也可在单个群聊里额外指定本群管理员。</p>
       {loading ? <p className="field-help" role="status">正在读取管理员设置…</p> : null}
       {error ? <ErrorNote error={error} onRetry={reload} /> : null}
       {data && !error && !loading ? (
         <>
-          <SchemaForm
-            payload={data.schema}
-            values={values}
-            dirty={dirty}
-            onChange={(key, value) => setDirty((current) => ({ ...current, [key]: value }))}
-            scopes={['bot']}
-            sectionId="admin"
-            showScope={false}
-            disabled={saveAction.busy}
-          />
-          {gateDisabled ? (
+          <Field label="启用管理员门控" help="建议始终开启。关闭后普通成员也可使用 /new /stop /daily 等管理命令（高权限知识规则仍仅限管理员名单）。">
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={gateEnabled}
+                disabled={saveAction.busy}
+                onChange={(event) => setDirty((current) => ({ ...current, 'admin.enabled': event.target.checked }))}
+              />
+              <span>{gateEnabled ? '已开启（仅管理员可执行管理命令）' : '已关闭（对所有已放行成员开放管理命令）'}</span>
+            </label>
+          </Field>
+          {!gateEnabled ? (
             <div className="note note-warn" role="alert">
               <span className="note-text">关闭门控后，任何通过访问控制的用户都能执行管理员命令，包括清空会话、停止回复和重新挂载工具。</span>
             </div>
           ) : null}
+          <Field label="全机管理员名单" help="可直接从群友库按昵称与头像选取，也可输入 OpenID 手动添加。">
+            <MemberPicker
+              botId={botId}
+              value={adminOpenids}
+              disabled={saveAction.busy}
+              emptyText="尚未指定机器人管理员（当前将拦截所有管理员命令）"
+              label="机器人管理员选择器"
+              onChange={(next) => setDirty((current) => ({ ...current, 'admin.openids': next }))}
+            />
+          </Field>
           {saveAction.error ? <ErrorNote error={saveAction.error} /> : null}
           <div className="row-actions detail-actions">
             <button type="button" className="btn btn-sm btn-primary" disabled={saveAction.busy || Object.keys(dirty).length === 0} onClick={() => void save()}>
@@ -696,7 +710,7 @@ function BotWorkspace({ homeId, filter, setFilter, openDetail }: {
               botName={detail.name} preferredProfile={bindingProfile} onChanged={reloadState} />
           </div>}
           <div className="bot-home-grid single" hidden={detailTab !== 'admin'}>
-            <a className="btn" href={'#/permissions?bot=' + encodeURIComponent(detail.id)}>预览成员权限</a>
+            <a className="btn" href={'#/conversations?bot=' + encodeURIComponent(detail.id)}>管理群聊与私聊权限</a>
             <BotAdminSettings botId={detail.id} />
             <section className="detail-section">
               <h3 className="subsection-title">重置会话</h3>

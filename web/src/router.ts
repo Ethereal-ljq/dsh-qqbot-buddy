@@ -25,7 +25,6 @@ export const ROUTES: RouteDef[] = [
   { path: '/bots', label: '机器人', group: '运行', scope: 'filter' },
   { path: '/conversations', label: '群聊与私聊', group: '运行', scope: 'bot' },
   { path: '/profiles', label: '配置档', group: '配置', scope: 'bot' },
-  { path: '/permissions', label: '权限与角色', group: '配置', scope: 'bot' },
   { path: '/models', label: '模型', group: '配置', scope: 'bot' },
   { path: '/tools', label: '工具与技能', group: '配置', scope: 'bot' },
   { path: '/tasks', label: '定时任务', group: '自动化', scope: 'bot' },

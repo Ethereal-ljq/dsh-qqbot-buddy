@@ -1,0 +1,204 @@
+/* components/member-picker.css —— 基于群友库的成员选择器 */
+
+.mp-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 10px);
+  background: var(--surface-subtle, var(--bg-soft, rgba(127, 127, 127, 0.04)));
+  align-items: center;
+}
+
+.mp-empty {
+  font-size: var(--text-support, 12px);
+  color: var(--muted);
+}
+
+.mp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px 4px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface, var(--bg));
+  font-size: 13px;
+  max-width: 100%;
+}
+
+.mp-chip-locked {
+  border-style: dashed;
+  opacity: 0.88;
+}
+
+.mp-chip .member-mark {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.mp-fallback-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft, rgba(99, 102, 241, 0.14));
+  color: var(--accent, #6366f1);
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.mp-chip-text {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mp-chip-name {
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 140px;
+}
+
+.mp-chip-id {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.mp-chip-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft, rgba(99, 102, 241, 0.12));
+  color: var(--accent, #6366f1);
+}
+
+.mp-chip-remove {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 3px;
+  font-size: 15px;
+  line-height: 1;
+  border-radius: 4px;
+}
+
+.mp-chip-remove:hover {
+  color: var(--danger, #dc2626);
+  background: rgba(220, 38, 38, 0.08);
+}
+
+.mp-input-wrap {
+  position: relative;
+}
+
+.mp-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.mp-search {
+  flex: 1;
+  min-width: 180px;
+}
+
+.mp-scope-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mp-dropdown {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 40;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 10px);
+  background: var(--surface, var(--bg));
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.16);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mp-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 7px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: inherit;
+}
+
+.mp-option:hover {
+  background: var(--surface-hover, rgba(127, 127, 127, 0.1));
+}
+
+.mp-option .member-mark {
+  width: 28px;
+  height: 28px;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.mp-option-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.mp-option-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mp-option-id,
+.mp-option-sub {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.mp-option-note {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mp-dropdown-note {
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}

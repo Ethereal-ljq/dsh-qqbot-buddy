@@ -159,9 +159,15 @@ function Review({ bot }: { bot: Bot }) {
   const running = ['online', 'running', 'ready', 'connected', 'starting'].includes(run?.status || '');
   const online = sse === 'live' && run?.connection?.state === 'connected';
   const policy = check.data?.access;
-  const blocked = policy && !policy.open && !(
-    (policy.c2cMode === 'allowlist' && policy.c2cCount > 0) ||
-    (policy.groupMode === 'allowlist' && policy.groupCount > 0)
+  const botPolicy = policy?.perBot?.find((item) => item.botId === bot.id);
+  const c2cMode = botPolicy?.c2cMode ?? 'allowlist';
+  const c2cCount = botPolicy?.c2cCount ?? 0;
+  const groupMode = botPolicy?.groupMode ?? 'allowlist';
+  const groupCount = botPolicy?.groupCount ?? 0;
+  const botOpen = c2cMode === 'open' || groupMode === 'open';
+  const blocked = Boolean(policy) && !botOpen && !(
+    (c2cMode === 'allowlist' && c2cCount > 0) ||
+    (groupMode === 'allowlist' && groupCount > 0)
   );
   const value = (key: string) => getPath(check.data?.values, key);
   const card = value('persona.activeCardId');
@@ -202,13 +208,13 @@ function Review({ bot }: { bot: Bot }) {
       check.loading || !policy ? <p role="status">正在核对访问策略与默认配置…</p> :
       <div className="setup-sheet">
         <section>
-          <div className="setup-line"><h2>谁能发起对话</h2><a href="#/system?tab=security">调整访问控制</a></div>
-          <p>所有机器人共用这套策略。修改可能重启其他机器人，指定配置档不会放行群聊。</p>
+          <div className="setup-line"><h2>谁能发起对话</h2><a href={'#/conversations?bot=' + encodeURIComponent(bot.id)}>调整访问控制</a></div>
+          <p>按本机器人独立配置，修改后 0 秒热生效，不影响其他机器人。</p>
           <dl>
-            <div><dt>私聊</dt><dd>{describe(policy.c2cMode, policy.c2cCount)}</dd></div>
-            <div><dt>群聊</dt><dd>{describe(policy.groupMode, policy.groupCount)}</dd></div>
+            <div><dt>私聊</dt><dd>{describe(c2cMode, c2cCount)}</dd></div>
+            <div><dt>群聊</dt><dd>{describe(groupMode, groupCount)}</dd></div>
           </dl>
-          {blocked && <p>目前没有放行任何对话。启动后可以连接 QQ，试聊前请先调整访问控制。</p>}
+          {blocked && <p>目前没有放行任何对话。启动后可以连接 QQ，试聊前请先到「群聊与私聊」放行。</p>}
         </section>
         <section>
           <div className="setup-line"><h2>默认回复设置</h2><a href={'#/profiles?profile=' + encodeURIComponent(botId === bot.id ? activeProfile?.id || '' : '')}>编辑配置档</a></div>

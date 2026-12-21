@@ -57,12 +57,6 @@ const OUTCOME_META: Record<string, { label: string; tone: Tone }> = {
   error: { label: '处理异常', tone: 'danger' },
 };
 
-function accessMode(mode: string, count: number) {
-  if (mode === 'allowlist') return '白名单 ' + count + ' 项';
-  if (mode === 'disabled') return '已停用';
-  return mode === 'open' ? '全部放行' : '未知';
-}
-
 function eventBotId(data: unknown): string {
   if (!data || typeof data !== 'object') return '';
   const record = data as Record<string, unknown>;
@@ -354,7 +348,7 @@ export function LogsPage() {
       'dataDir=' + systemInfo.paths.dataDir,
       'db=' + fmtBytes(systemInfo.db.totalBytes) + ' tables=' + Object.entries(systemInfo.db.tables).map(([k, v]) => k + ':' + (v ?? '-')).join(','),
       'console=' + (systemInfo.console.url || (systemInfo.console.host + ':' + systemInfo.console.port)) + ' loopback=' + String(!systemInfo.console.nonLoopback),
-      'access: c2c=' + systemInfo.access.c2cMode + ' (' + systemInfo.access.c2cCount + ') group=' + systemInfo.access.groupMode + ' (' + systemInfo.access.groupCount + ')',
+      'access: scope=per-bot groupAllow=' + systemInfo.access.groupCount + ' c2cAllow=' + systemInfo.access.c2cCount + (systemInfo.access.open ? ' (open)' : ''),
       'log.level=' + currentLevel + ' bots=' + systemInfo.bots.length + ' uptime=' + fmtDuration(systemInfo.uptimeMs),
     ];
     await copyText(lines.join('\n'), '诊断信息（已脱敏）');
@@ -589,11 +583,11 @@ export function LogsPage() {
               <div className="panel-tools">
                 {systemInfo ? (
                   <span className="muted">
-                    系统上限 · 私聊 {accessMode(systemInfo.access.c2cMode, systemInfo.access.c2cCount)} · 群聊 {accessMode(systemInfo.access.groupMode, systemInfo.access.groupCount)}
+                    按机器人独立准入 · 已放行群聊 {systemInfo.access.groupCount} · 私聊 {systemInfo.access.c2cCount}
                   </span>
                 ) : null}
-                <button type="button" className="btn btn-sm" onClick={() => navigate('/system?tab=security&bot=' + encodeURIComponent(botId || ''))}>
-                  安全与访问设置 →
+                <button type="button" className="btn btn-sm" onClick={() => navigate('/conversations' + (botId ? '?bot=' + encodeURIComponent(botId) : ''))}>
+                  管理群聊与私聊 →
                 </button>
               </div>
             </header>

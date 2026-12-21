@@ -27,9 +27,20 @@ function recordTarget(botId: string) {
   return query.get('bot') === botId ? query.get('member') : null;
 }
 
+function shortPeerId(peer: string): string {
+  const id = peer.startsWith('group:') ? peer.slice(6) : peer;
+  if (id.length <= 10) return id;
+  return id.slice(0, 6) + '…' + id.slice(-4);
+}
+
 export function MembersPage() {
   const { botId, bots, bot, notify } = useApp();
-  const members = useApi((signal) => (botId ? api.listMembers(botId, {}, signal) : Promise.resolve([])), [botId]);
+  const [selectedGroup, setSelectedGroup] = useState<string>(() => currentQuery().get('peer') || '');
+  const groupsReq = useApi((signal) => (botId ? api.listMemberGroups(botId, signal) : Promise.resolve([])), [botId]);
+  const members = useApi(
+    (signal) => (botId ? api.listMembers(botId, { peer: selectedGroup || undefined }, signal) : Promise.resolve([])),
+    [botId, selectedGroup],
+  );
   const relationPrompt = useApi((signal) => (botId ? api.memberRelationPrompt(botId, signal) : Promise.resolve(null)), [botId]);
   const relationRoute = relationPrompt.data?.effectiveRoute ?? relationPrompt.data?.chatRoute;
   const [relationPromptOpen, setRelationPromptOpen] = useState(false);
@@ -37,9 +48,16 @@ export function MembersPage() {
   const [target, setTarget] = useState(() => recordTarget(botId));
   const position = useRef<{ top: number; opener: HTMLElement | null } | null>(null);
   useEffect(() => {
-    const sync = () => setTarget(recordTarget(botId));
+    const sync = () => {
+      setTarget(recordTarget(botId));
+      const p = currentQuery().get('peer');
+      if (p !== null) setSelectedGroup(p);
+    };
     window.addEventListener('hashchange', sync);
     return () => window.removeEventListener('hashchange', sync);
+  }, [botId]);
+  useEffect(() => {
+    setSelectedGroup(currentQuery().get('peer') || '');
   }, [botId]);
   useLayoutEffect(() => {
     if (target) window.scrollTo(0, 0);
@@ -100,6 +118,31 @@ export function MembersPage() {
           <span>{member.nickname || '未命名群友'}<small>…{member.openid.slice(-6)}</small></span>
         </button>
       ),
+    },
+    {
+      key: 'groups',
+      title: '所属群聊',
+      render: (member) => {
+        const entries = member.groupEntries ?? [];
+        if (entries.length === 0) return <span className="cell-sub">—</span>;
+        return (
+          <div className="row-actions" style={{ gap: 4, flexWrap: 'wrap' }}>
+            {entries.slice(0, 3).map((g) => (
+              <button
+                key={g.peer}
+                type="button"
+                className="btn btn-sm btn-ghost"
+                style={{ padding: '1px 7px', fontSize: 11, height: 'auto', minHeight: 22 }}
+                title={'按群聊筛选：' + (g.name || g.peer)}
+                onClick={() => setSelectedGroup(selectedGroup === g.peer ? '' : g.peer)}
+              >
+                {g.name || '群 ' + shortPeerId(g.peer)}
+              </button>
+            ))}
+            {entries.length > 3 ? <Badge tone="idle">+{entries.length - 3}</Badge> : null}
+          </div>
+        );
+      },
     },
     {
       key: 'note',
@@ -179,8 +222,8 @@ export function MembersPage() {
       <div className="page member-list" hidden={Boolean(target)}>
         <PageHeader
           title="群友库"
-          description={'当前机器人：' + (bot?.name || botId) + '。此页管理原共享档案，严格隔离后不会注入会话。'}
-          actions={<><a className="btn" href={'#/conversations?bot=' + encodeURIComponent(botId)}>按群查看权限</a>
+          description={'当前机器人：' + (bot?.name || botId) + '。同一机器人下共享群友档案与头像，支持按群聊筛选。'}
+          actions={<><a className="btn" href={'#/conversations?bot=' + encodeURIComponent(botId)}>管理群聊与权限</a>
             <button type="button" className="btn btn-primary" onClick={() => openRecord()}>登记群友</button></>}
         />
 
@@ -188,7 +231,7 @@ export function MembersPage() {
         <div className="hint-strip">
           <span className="hint-label">注入与关系</span>
           <span className="hint-text">
-            这里管理机器人原有的共享档案。启用严格隔离后，旧档案仅供后台管理，群内资料与关系单独记录。
+            群友在任意群聊中发言后会自动关联所属群聊，可在下方按群聊筛选；给群聊起中文名后此处同步显示。
             {relationPrompt.data ? (
               <>
                 每日关系增量评估：<Badge tone={relationPrompt.data.enabled ? 'ok' : 'idle'}>{relationPrompt.data.enabled ? '已启用' : '未启用'}</Badge>
@@ -231,10 +274,27 @@ export function MembersPage() {
         <section className="panel">
           <header className="panel-head">
             <div>
-              <h2 className="panel-title">全部群友</h2>
+              <h2 className="panel-title">
+                {selectedGroup
+                  ? ('群内成员：' + ((groupsReq.data ?? []).find(g => g.peer === selectedGroup)?.name || shortPeerId(selectedGroup)))
+                  : '全部群友'}
+              </h2>
               <p className="panel-desc">共 {members.data?.length ?? 0} 人；按当前机器人独立管理。</p>
             </div>
             <div className="panel-tools">
+              <select
+                className="input select-compact"
+                aria-label="按群聊筛选群友"
+                value={selectedGroup}
+                onChange={(event) => setSelectedGroup(event.target.value)}
+              >
+                <option value="">全部群聊</option>
+                {(groupsReq.data ?? []).map((g) => (
+                  <option key={g.peer} value={g.peer}>
+                    {(g.name || '群 ' + shortPeerId(g.peer)) + ' (' + g.memberCount + '人)'}
+                  </option>
+                ))}
+              </select>
               <label className="toolbar-search">
                 <span className="search-icon" aria-hidden="true">⌕</span>
                 <input

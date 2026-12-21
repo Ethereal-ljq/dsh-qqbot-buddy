@@ -8,7 +8,7 @@
  *  - 响应统一交给 api/normalize 收敛字段。
  */
 import type {
-  BotAccessView, BotAccessRules, DataResource, DataScope, DataKind, DataReview, ConversationKind, ConversationList, ConversationDetail, PreviewInput, PermissionMigration, PolicyView, ChangePreview, PolicyChange,
+  BotAccessConfig, ConversationDetail, ConversationList, ConversationPatchInput, ConversationRow, MemberGroupSummary,
   KbDocDetail,
   AuditEntry, JobRunEntry, Binding, Bot, BotInput, Health, IngestResult, KbDoc, KbHit, LlmCatalog, ModelSessions, Member, MemberInput, MemberRelationPromptInfo,
   Memory, MemoryConsolidateResult, MemoryEpisode, MemoryHit, MemoryMaintenanceStatus, MemoryPromptInfo, MemorySaveResult, ModelSlotsPayload, Persona, PersonaInput, Profile, PromptPreview,
@@ -20,7 +20,6 @@ import type {
   ReportTemplatesPayload,
 } from './types';
 import {
-  normConversations, normConversationDetail, normPermissionMigration,
   normAudit, normBinding, normBot, normHealth, normIngest, normKbDoc, normKbHit, normLlmCatalog, normMember,
   normMemory, normMemoryEpisode, normMemoryHit, normModelSlots, normPersona, normProfile, normPromptPreview, normSchema, normSettings,
   normSkills, normState, normSticker, normStickerQuota, normToolSessions, normTools, normTtsAudioList, normTtsKinds, normTtsProvider,
@@ -155,71 +154,70 @@ export interface QrStatus {
 }
 
 export const api = {
-  async policyView(bot:string, id?:string, signal?:AbortSignal) {
-    const result = await request<PolicyView>('/permissions/policies', {query:{bot,...(id?{id}:{})},signal});
-    if (result?.botId!==bot || !Number.isSafeInteger(result.revision) ||
-        (result.mode==='active' && (!Array.isArray(result.templates) || !result.roles || (id && result.conversation?.id!==id))))
-      throw new Error('无法确认权限模板来源');
-    return result;
+  // 群聊与私聊工作台（按 Bot 独立准入 + 热生效 + 单群设置覆写）
+  listConversations(
+    bot: string,
+    params: { kind?: string; q?: string } = {},
+    signal?: AbortSignal,
+  ): Promise<ConversationList> {
+    return request<ConversationList>('/conversations', {
+      query: { bot, kind: params.kind, q: params.q },
+      signal,
+    });
   },
-  async dataScope(bot:string,kind:DataKind,offset:number,id?:string,signal?:AbortSignal) {
-    const r=await request<DataScope>('/permissions/data',{query:{bot,kind,offset,...(id?{id}:{})},signal});
-    if (r?.botId!==bot || !Number.isSafeInteger(r.revision) || !['shared','strict'].includes(r.mode) ||
-        (id && r.conversation?.id!==id) || !Array.isArray(r.items) || !Array.isArray(r.targets))
-      throw new Error('无法核对资料归属');
-    return r;
+  saveConversationsAccess(
+    bot: string,
+    access: BotAccessConfig,
+    confirm?: string,
+  ): Promise<{ botId: string; access: BotAccessConfig; hotReloaded: boolean }> {
+    return request('/conversations/access', {
+      method: 'PUT',
+      query: { bot },
+      body: { botId: bot, access, ...(confirm ? { confirm } : {}) },
+    });
   },
-  async dataContent(bot:string,{id,kind,version}:DataResource,signal?:AbortSignal) {
-    const r=await request<{botId:string;id:number;kind:string;version:string;blocks:string[]}>('/permissions/data',
-      {query:{bot,kind,resource:id,version},signal});
-    if (r?.botId!==bot || r.version!==version || r.kind!==kind || r.id!==id || !Array.isArray(r.blocks))
-      throw new Error('原文已变更，请重新核对');
-    return r.blocks;
+  approveConversation(
+    bot: string,
+    input: { peer?: string; kind?: 'group' | 'c2c'; openid?: string; name?: string },
+  ): Promise<{ ok: boolean; conversation: ConversationRow; hotReloaded: boolean }> {
+    return request('/conversations/approve', {
+      method: 'POST',
+      query: { bot },
+      body: { botId: bot, ...input },
+    });
   },
-  async previewData(view:DataScope,change:PolicyChange) {
-    const r=await request<DataReview>('/permissions/changes/preview',{method:'POST',
-      body:{bot:view.botId,revision:view.revision,change}});
-    if (r?.botId!==view.botId || r.revision!==view.revision || !r.preview ||
-        !Array.isArray(r.confirmations) || !Array.isArray(r.operations)) throw new Error('资料变更预览已失效');
-    return r;
+  createConversation(
+    bot: string,
+    input: { kind: 'group' | 'c2c'; openid: string; name?: string; profileId?: string },
+  ): Promise<{ ok: boolean; conversation: ConversationRow; hotReloaded: boolean }> {
+    return request('/conversations', {
+      method: 'POST',
+      query: { bot },
+      body: { botId: bot, ...input },
+    });
   },
-  async previewChange(view:PolicyView, change:PolicyChange) {
-    const r = await request<ChangePreview>('/permissions/changes/preview',{method:'POST',
-      body:{bot:view.botId,revision:view.revision,change}});
-    if (r?.botId!==view.botId || r.revision!==view.revision || !r.preview || !Array.isArray(r.confirmations))
-      throw new Error('变更预览来源异常');
-    return r;
+  getConversation(bot: string, peer: string, signal?: AbortSignal): Promise<ConversationDetail> {
+    return request<ConversationDetail>('/conversations/' + encodeURIComponent(peer), {
+      query: { bot },
+      signal,
+    });
   },
-  async applyChange(report:ChangePreview|DataReview,change:PolicyChange,confirmations:string[]) {
-    const {botId:bot,revision,preview}=report;
-    const r=await request<{botId:string;revision:number;applied:boolean;reloadPending?:boolean}>('/permissions/changes/apply',
-      {method:'POST',body:{bot,revision,preview,change,confirmations}});
-    if (!r.applied || r.botId!==bot || r.revision<=revision) throw new Error('未确认保存结果，请刷新后核对');
-    return r;
+  updateConversation(
+    bot: string,
+    peer: string,
+    patch: ConversationPatchInput,
+  ): Promise<{ ok: boolean; conversation: ConversationRow; hotReloaded: boolean; detail: ConversationDetail }> {
+    return request('/conversations/' + encodeURIComponent(peer), {
+      method: 'PATCH',
+      query: { bot },
+      body: patch,
+    });
   },
-  async switchPolicy(view:PermissionMigration,action:string,confirmations:string[]) {
-    const {botId:bot,revision,batch,source}=view;
-    return normPermissionMigration(await request<PermissionMigration>('/permissions/migration/'+action,
-      {method:'POST',body:{bot,revision,batch,source,confirmations}}),bot);
-  },
-  async permissionMigration(bot: string, signal: AbortSignal) {
-    return normPermissionMigration(await request<PermissionMigration>('/permissions/migration', { query: { bot }, signal }), bot);
-  },
-  async updateMigration(view: PermissionMigration, action: 'compare' | 'discard') {
-    const { botId: bot, batch, source } = view;
-    return normPermissionMigration(await request<PermissionMigration>('/permissions/migration/' + action,
-      { method: 'POST', body: { bot, batch, source } }), bot);
-  },
-  async conversations(input: { bot: string; kind: ConversationKind; offset: number; limit: number; q: string; access: string; profile: string }, signal: AbortSignal) {
-    const data = input.q ? await request<ConversationList>('/conversations/search', { method: 'POST', body: input, signal })
-      : await request<ConversationList>('/conversations', { query: input, signal });
-    return normConversations(data, input.bot);
-  },
-  async permissionPreview(input: PreviewInput, signal: AbortSignal) {
-    const data = input.id && !input.senderId && !input.member && !input.tool
-      ? await request<ConversationDetail>('/conversations/' + encodeURIComponent(input.id), { query: { bot: input.bot }, signal })
-      : await request<ConversationDetail>('/permissions/preview', { method: 'POST', body: input, signal });
-    return normConversationDetail(data, input.bot, input.id);
+  deleteConversation(bot: string, peer: string): Promise<{ ok: boolean; removed: boolean; hotReloaded: boolean }> {
+    return request('/conversations/' + encodeURIComponent(peer), {
+      method: 'DELETE',
+      query: { bot },
+    });
   },
   startQr(target?: { botId: string; appId: string }) {
     return request<{ id: string }>('/qr/start', { method: 'POST', body: target ?? {} });
@@ -526,17 +524,24 @@ export const api = {
     return (Array.isArray(raw) ? raw : []).map(normMemoryHit);
   },
 
-  // 群友库（按 bot 共享；profileJson 对象浅合并）
+  // 群友库（方式 1：按 bot 共享档案，支持按群聊 peer 筛选）
   async listMembers(
     botId: string,
-    options: { query?: string; limit?: number; offset?: number } = {},
+    options: { query?: string; peer?: string; limit?: number; offset?: number } = {},
     signal?: AbortSignal,
   ): Promise<Member[]> {
     const raw = await request<unknown>('/members', {
-      query: { bot: botId, q: options.query, limit: options.limit, offset: options.offset },
+      query: { bot: botId, q: options.query, peer: options.peer || undefined, limit: options.limit, offset: options.offset },
       signal,
     });
     return (Array.isArray(raw) ? raw : []).map(normMember);
+  },
+  async listMemberGroups(botId: string, signal?: AbortSignal): Promise<MemberGroupSummary[]> {
+    const raw = await request<{ botId: string; groups: MemberGroupSummary[] }>('/members/groups', {
+      query: { bot: botId },
+      signal,
+    });
+    return Array.isArray(raw?.groups) ? raw.groups : [];
   },
   async saveMember(input: MemberInput): Promise<Member> {
     return normMember(await request('/members', { method: 'POST', body: input }));
@@ -680,12 +685,6 @@ export const api = {
   // 系统设置（系统 → 系统设置）
   async systemInfo(signal?: AbortSignal): Promise<SystemInfo> {
     return request('/system', { signal });
-  },
-  botAccess(signal?: AbortSignal) {
-    return request<BotAccessView>('/system/bot-access', {signal});
-  },
-  saveBotAccess(body: {revision:string; botId?:string; action?:'split'; confirm?:string; restart:boolean; rules?:BotAccessRules}) {
-    return request<{restartFailed:boolean}>('/system/bot-access', {method:'PUT',body});
   },
   async systemSettings(signal?: AbortSignal): Promise<SystemSettingsPayload> {
     return request('/system/settings', { signal });
