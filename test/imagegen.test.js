@@ -1705,28 +1705,33 @@ test('P6.5 只向确认目标续答一次，按模式采样，插话、撤权、
   record.busy = true;
   await run();
   record.busy = false;
+  // 默认群聊（recentScope=self）且同群他人闲聊时，不再无故吞掉出图后锐评
   r.settings.vision.recentScope = 'self';
-  await run();
-  r.settings.vision.recentScope = 'peer';
-  const interrupt = () => r.images.observeInbound(peer,{id:'other'});
-  r.state.fetch = () => { interrupt(); return response(); };
+  r.state.fetch = () => { r.images.observeInbound(peer, { id: 'bystander', sender: 'other-user' }); return response(); };
   await run();
   r.state.fetch = undefined;
-  assert.equal(calls.length,1);
+  assert.equal(calls.length, 2);
+  assert.equal(sent.length, 2);
+  // 同发言人发起新消息时仍中止旧续答，避免重复刷屏
+  const interruptSameSender = () => r.images.observeInbound(peer, { id: 'other', sender: 'me' });
+  r.state.fetch = () => { interruptSameSender(); return response(); };
+  await run();
+  r.state.fetch = undefined;
+  assert.equal(calls.length, 2);
   rand = 0.1;
-  hook = interrupt;
+  hook = interruptSameSender;
   await run('random');
   assert.ok(calls.at(-1).signal.aborted);
-  hook = () => {live=false;};
+  hook = () => { live = false; };
   await run();
   live = true;
-  hook = () => {throw Error('adapter unavailable');};
+  hook = () => { throw Error('adapter unavailable'); };
   await run();
-  assert.equal(calls.length,4);
-  assert.equal(sent.length,1);
-  assert.equal(saved.length,1);
-  assert.equal(r.state.sent.length,10);
-  assert.equal(r.state.requests.length,10);
+  assert.equal(calls.length, 5);
+  assert.equal(sent.length, 2);
+  assert.equal(saved.length, 2);
+  assert.equal(r.state.sent.length, 10);
+  assert.equal(r.state.requests.length, 10);
 });
 
 test('P6.1 两张成品分别按 QQ 回执恢复，同群引用不下载，确认二改读取选中的原成品', async t => {
