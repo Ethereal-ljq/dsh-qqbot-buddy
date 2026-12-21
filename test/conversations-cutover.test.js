@@ -247,3 +247,66 @@ test('控制台 /api/conversations 与 /api/members 群聊筛选端到端接口'
   const afterRemove = await h.request('GET', '/api/conversations?bot=' + bot.id);
   assert.equal(afterRemove.data.counts.group, 1);
 });
+
+test('仅靠启动 JSON 配白名单的旧库升级 v29：无论离线先迁还是带配置直迁均不丢名单', async () => {
+  const { migrate } = await import('../lib/core/db.js');
+  // 场景 A：离线 openDb（无 startupAccess，库内无 global.access）后，再由启动流程带 cfg.access 调 runAccessCutover
+  const dbA = openDb(':memory:');
+  try {
+    dbA.exec(`
+      INSERT INTO bots(id, name, enabled, created_at, updated_at) VALUES ('bot_json', 'JSONBot', 1, 1, 1);
+      INSERT INTO sessions(bot_id, peer, session_id, created_at, updated_at) VALUES ('bot_json', 'group:G_JSON', 's1', 1, 1);
+    `);
+    // 模拟 v29 迁移阶段无 startupAccess 调用
+    runAccessCutover(dbA, null, { deferWithoutDbSource: true });
+    assert.equal(
+      dbA.prepare("SELECT value FROM settings WHERE bot_id = 'bot_json' AND key = 'bot-access'").get(),
+      undefined,
+      '无 DB 白名单且无启动配置时不应提前写空 bot-access'
+    );
+    // 随后启动流程带启动 JSON access 调用
+    const res = runAccessCutover(dbA, {
+      groupMode: 'allowlist',
+      groupAllow: ['G_JSON'],
+      c2cMode: 'open',
+      c2cAllow: [],
+    });
+    assert.equal(res.migrated, true);
+    const storeA = createConversationsStore({ db: dbA });
+    assert.deepEqual(storeA.getBotAccess('bot_json'), {
+      group: { mode: 'allowlist', allow: ['G_JSON'] },
+      c2c: { mode: 'open', allow: [] },
+    });
+    assert.equal(storeA.checkAccess('bot_json', 'group', 'G_JSON').allowed, true);
+    assert.equal(storeA.checkAccess('bot_json', 'c2c', 'U_ANY').allowed, true);
+  } finally {
+    dbA.close();
+  }
+
+  // 场景 B：migrate/openDb 直接传入 startupAccess（lib/index.js 真实升级路径）
+  const dbB = openDb(':memory:');
+  try {
+    dbB.exec(`
+      INSERT INTO bots(id, name, enabled, created_at, updated_at) VALUES ('bot_direct', 'DirectBot', 1, 1, 1);
+      INSERT INTO sessions(bot_id, peer, session_id, created_at, updated_at) VALUES ('bot_direct', 'group:G_DIR', 's1', 1, 1);
+      DROP TABLE bot_conversations;
+      DROP TABLE member_groups;
+      PRAGMA user_version = 28;
+    `);
+    migrate(dbB, {
+      startupAccess: {
+        groupMode: 'allowlist',
+        groupAllow: ['G_DIR'],
+        c2cMode: 'allowlist',
+        c2cAllow: ['U_DIR'],
+      },
+    });
+    const storeB = createConversationsStore({ db: dbB });
+    assert.deepEqual(storeB.getBotAccess('bot_direct'), {
+      group: { mode: 'allowlist', allow: ['G_DIR'] },
+      c2c: { mode: 'allowlist', allow: ['U_DIR'] },
+    });
+  } finally {
+    dbB.close();
+  }
+});
