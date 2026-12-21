@@ -39,22 +39,25 @@ test('阶段 3 真实 DSH：workspace_read 与 workspace_write 独立开关 + �
   const consumer = root.plugin({ inject: ['tools', 'systemPrompt'], apply() {} });
   for (const name of [
     'read', 'glob', 'grep', 'write', 'edit', 'apply_patch',
-    'generate_image', 'edit_image', 'generate_images', 'find_inspiration',
+    'qqbot_generate_image', 'qqbot_edit_image', 'qqbot_send_file',
     'job_list', 'job_output', 'job_kill', 'web_search',
   ]) {
     root.get('tools').register(fakeDef(name));
   }
 
   // 1) 触发词收紧验收
+  const nativeImg = { source: 'native', baseUrl: 'https://img.example/v1', apiKey: 'sk-test', model: 'gpt-image-1' };
   const allCaps = {
+    imagegen: nativeImg,
     tools: { capabilities: { workspace_read: true, workspace_write: true, imagegen: true, image_edit: true, jobs: true, shell: true } },
   };
   assert.deepEqual(matchGroups('今天写代码进度不错，回头看个文件', allCaps), []);
   assert.deepEqual(matchGroups('画一张猫', allCaps), ['imagegen']);
   assert.deepEqual(matchGroups('把图改图成赛博朋克风格', allCaps), ['image_edit']);
 
-  // 2) 只开 workspace_read（不开放 workspace_write），并开 imagegen + jobs
+  // 2) 只开 workspace_read（不开放 workspace_write），并开原生 imagegen + jobs
   const settings = {
+    imagegen: nativeImg,
     tools: {
       capabilities: {
         workspace_read: true,
@@ -71,16 +74,16 @@ test('阶段 3 真实 DSH：workspace_read 与 workspace_write 独立开关 + �
   const agent = {};
   const scope = createScope(consumer.ctx, agent);
   try {
-    // 默认首轮只暴露 active 工具（web_search），workspace_read / imagegen / jobs 均为 passive，cold 永不默认暴露
+    // 默认首轮只暴露 active 工具（qqbot_send_file / web_search），workspace_read / imagegen / jobs 均为 passive，cold 永不默认暴露
     let policy = applyPolicy(scope.ctx, agent, {
       settings,
       runtime, peer,
     });
-    assert.deepEqual(await assembledToolNames(root, agent), ['web_search']);
+    assert.deepEqual(await assembledToolNames(root, agent), ['qqbot_send_file', 'web_search']);
 
     // 模拟唤醒 workspace_read + imagegen + jobs 三组：
     //  - read/glob/grep 可见，write/edit/apply_patch 不可见
-    //  - generate_image 可见，edit_image / generate_images(cold) / find_inspiration(cold) 不可见
+    //  - qqbot_generate_image 可见，qqbot_edit_image 不可见
     //  - job_list / job_output 可见，job_kill(cold) 不可见
     setActivation(runtime, peer, { groups: ['workspace_read', 'imagegen', 'jobs'] });
     policy = applyPolicy(scope.ctx, agent, {
@@ -90,7 +93,7 @@ test('阶段 3 真实 DSH：workspace_read 与 workspace_write 独立开关 + �
     });
     assert.deepEqual(
       await assembledToolNames(root, agent),
-      ['generate_image', 'glob', 'grep', 'job_list', 'job_output', 'read', 'web_search'],
+      ['glob', 'grep', 'job_list', 'job_output', 'qqbot_generate_image', 'qqbot_send_file', 'read', 'web_search'],
     );
 
     // 显式点名 cold 工具 job_kill 后可见
@@ -102,7 +105,7 @@ test('阶段 3 真实 DSH：workspace_read 与 workspace_write 独立开关 + �
     });
     assert.deepEqual(
       await assembledToolNames(root, agent),
-      ['job_kill', 'job_list', 'job_output', 'web_search'],
+      ['job_kill', 'job_list', 'job_output', 'qqbot_send_file', 'web_search'],
     );
     policy.dispose?.();
   } finally {
@@ -113,7 +116,29 @@ test('阶段 3 真实 DSH：workspace_read 与 workspace_write 独立开关 + �
   const indexText = buildToolIndexLines({ settings }).join('\n');
   assert.match(indexText, /工作区只读（workspace_read）/);
   assert.doesNotMatch(indexText, /工作区写入（workspace_write）/);
-  assert.doesNotMatch(indexText, /job_kill|apply_patch|generate_images|find_inspiration/);
+  assert.doesNotMatch(indexText, /job_kill|apply_patch/);
+});
+
+test('工具发现去硬编码：未安装的外部生图插件不出现，安装后自动动态归入外部工具', async () => {
+  const root = await toolHost();
+  const discovery = createDiscovery({ ctx: root, runtime: null, logger: { warn() {} } });
+  const beforeNames = discovery.list().map((item) => item.name);
+  assert.ok(beforeNames.includes('qqbot_generate_image'));
+  assert.ok(beforeNames.includes('qqbot_send_image_card'));
+  assert.ok(!beforeNames.includes('generate_image'), '未安装外部插件时不应硬编码注入 generate_image');
+  assert.ok(!beforeNames.includes('edit_image'), '未安装外部插件时不应硬编码注入 edit_image');
+
+  const dispose = root.get('tools').register(fakeDef('third_party_draw'));
+  try {
+    const after = discovery.list();
+    const ext = after.find((item) => item.name === 'third_party_draw');
+    assert.ok(ext, '动态注册的第三方工具应自动被发现');
+    assert.equal(ext.capability, null);
+    assert.equal(ext.classified, false);
+  } finally {
+    dispose?.();
+  }
+  assert.ok(!discovery.list().some((item) => item.name === 'third_party_draw'), '卸载第三方插件后应自动消失');
 });
 
 test('阶段 3 工具发现过滤：Web/IDE 宿主专用工具默认隐藏，收纳进 listHiddenHostTools，白名单显式点名时回显', async () => {

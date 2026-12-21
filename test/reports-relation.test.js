@@ -111,3 +111,37 @@ test('updateRelations：命中证据 → 升一档并写审计；manual 不改�
   assert.equal(second.skipped, 'no-candidates');
   assert.equal(calls, 0);
 });
+
+test('R3.4 群友关系证据排除他人引用与转发，保留发言人本人原话', async () => {
+  const { buildRelationPrompt } = await import('../lib/reports/relation.js');
+  const candidates = [{ openid: 'U1', name: '甲', rows: [msg({ content: '[引用 乙 的消息] 你快滚开\n其实我喜欢你' }),
+    msg({ content: '[转发内容开始] 转发者=甲\n  └ 作者 乙：别来烦我\n[转发内容结束]' })] }];
+  for (const evidence of ['你快滚开','别来烦我','其实我喜欢你']) {
+    const changes = sanitizeChanges({ changes: [{ openid: 'U1', delta: 1, evidence }] }, candidates);
+    assert.equal(changes.length, Number(evidence === '其实我喜欢你'));
+  }
+  assert.doesNotMatch(buildRelationPrompt({ candidates }), /你快滚开|别来烦我/);
+});
+
+test('任务模型独立选择关系评估，不借用群日报或对话模型', async () => {
+  const calls = [];
+  await updateRelations({
+    flow: fakeFlow(Array.from({ length: 6 }, () => msg())), botId: 'b', peer: 'group:G',
+    members: { get: () => ({ profileJson: {} }) }, logger: {},
+    settings: { relation: { enabled: true }, model: { provider: 'chat', model: 'main' },
+      taskModels: { daily: { provider: 'daily', model: 'fast' }, relation: { provider: 'rel', model: 'small' } } },
+    oneShot: { async generate({ provider, model }) { calls.push([provider, model]); return { ok: true, text: '{"changes":[]}' }; } },
+  });
+  assert.deepEqual(calls, [['rel', 'small']]);
+});
+
+test('R4.2 关系评估只采信图间原话，跨图不能拼句或扩大单条预算', async () => {
+  const { buildRelationPrompt } = await import('../lib/reports/relation.js');
+  const content = '我在这里[本条第2张]看星星[本条第1张]一起去吗' + '很长'.repeat(100) + '尾部原话';
+  const candidates = [{ openid: 'U1', name: '甲', rows: [msg({ content })] }];
+  for (const evidence of ['本条第2张', '这里看星星', '看星星一起', '尾部原话', '一起去吗']) {
+    const changes = sanitizeChanges({ changes: [{ openid: 'U1', delta: 1, evidence }] }, candidates);
+    assert.equal(changes.length, Number(evidence === '一起去吗'), evidence);
+  }
+  assert.doesNotMatch(buildRelationPrompt({ candidates }), /本条第|尾部原话/);
+});

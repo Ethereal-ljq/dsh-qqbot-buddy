@@ -150,3 +150,41 @@ test('上下文策略按绑定隔离，部分写入按合并后的比例校验�
   assert.equal(store.getSettings(a).compaction.thresholdPercent, 80);
   assert.deepEqual(store.getProfile(p.id).data.compaction, custom);
 });
+
+test('任务模型按绑定配置档隔离，清空日报不影响其他任务和对话', t => {
+  const { db, store } = setup();
+  t.after(() => db.close());
+  const bot = store.createBot({ name: 'A' });
+  const model = { provider: 'chat', model: 'main' };
+  const taskModels = {
+    daily: { provider: 'a', model: 'shared', reasoningEffort: '' },
+    relation: { provider: 'b', model: 'shared', reasoningEffort: '' },
+    imageRevision: { provider: 'b', model: 'editor', reasoningEffort: '' },
+  };
+  const profile = store.createProfile(bot.id, { data: { model, taskModels } });
+  store.upsertBinding(bot.id, 'qq:group:123', profile.id, 0);
+  const read = () => store.getEffectiveSettings(bot.id, 'group:123');
+  assert.deepEqual(read().taskModels, taskModels);
+  assert.equal(store.getEffectiveSettings(bot.id, 'group:other').taskModels.daily.provider, '');
+  const daily = { provider: '', model: '', reasoningEffort: '' };
+  store.updateProfile(profile.id, { data: { taskModels: { daily } } });
+  assert.deepEqual(read().taskModels, { ...taskModels, daily });
+  assert.equal(read().model.model, 'main');
+});
+
+test('推理强度跟随模型切换清理，显式新值和独立任务保持不变', t => {
+  const { db, store } = setup();
+  t.after(() => db.close());
+  const bot = store.createBot({ name: 'A' });
+  const route = { provider: 'a', model: 'shared', reasoningEffort: 'turbo' };
+  const profile = store.createProfile(bot.id, { data: { model: route, vision: route,
+    taskModels: { daily: { reasoningEffort: 'high' }, relation: route },
+    memory: { extractProvider: 'a', extractModel: 'shared', extractReasoningEffort: 'medium' } } });
+  const { data } = store.updateProfile(profile.id, { data: { model: { provider: 'b' },
+    vision: { model: 'another', reasoningEffort: 'off' }, memory: { extractModel: 'next' } } });
+  assert.equal(data.model.reasoningEffort, '');
+  assert.equal(data.vision.reasoningEffort, 'off');
+  assert.equal(data.memory.extractReasoningEffort, '');
+  assert.equal(data.taskModels.daily.reasoningEffort, '');
+  assert.deepEqual(data.taskModels.relation, route);
+});

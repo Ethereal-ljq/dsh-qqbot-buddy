@@ -133,8 +133,8 @@ test('GET /api/models/slots：模型类型插槽含 ready 与 planned', async ()
     assert.ok(Array.isArray(res.data.slots));
     const ids = res.data.slots.map((slot) => slot.id);
     assert.deepEqual(ids.slice(0, 3), ['llm', 'vision', 'voice']);
-    assert.deepEqual(res.data.ready, ['llm', 'vision', 'voice', 'asr', 'embedding']);
-    assert.ok(res.data.planned.length >= 1, '至少要有一个预留插槽');
+    assert.deepEqual(res.data.ready, ['llm', 'vision', 'voice', 'imagegen', 'asr', 'embedding']);
+    assert.ok(!res.data.planned.includes('imagegen'));
     for (const slot of res.data.slots) {
       assert.equal(typeof slot.label, 'string');
       assert.equal(typeof slot.desc, 'string');
@@ -394,6 +394,49 @@ test('TTS 引擎未装配：接口 501 not_ready（前端按空态处理）', as
     const res = await harness.request('GET', '/api/models/tts/providers');
     assert.equal(res.status, 501);
     assert.equal(res.data.error.code, 'not_ready');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('POST /api/models/imagegen/discover：拉取并推荐生图模型，更换地址不转发已保存密钥', async () => {
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push({ url: String(url), auth: init?.headers?.Authorization });
+    if (String(url) === 'https://img.example/models') {
+      return new Response('not found', { status: 404 });
+    }
+    return new Response(JSON.stringify({
+      data: [{ id: 'gpt-4o-mini' }, { id: 'gpt-image-1' }, { id: 'flux-pro' }, { id: 'gpt-image-1' }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const harness = await createHarness({ deps: { fetchImpl } });
+  await harness.loginOk();
+  try {
+    const bot = harness.config.createBot({ name: '生图测试', enabled: false });
+    const profile = harness.config.listProfiles(bot.id)[0];
+    harness.config.updateProfile(profile.id, {
+      data: { imagegen: { source: 'native', baseUrl: 'https://img.example', apiKey: 'saved-secret-key', model: 'gpt-image-1' } },
+    });
+
+    // 复用已保存地址与密钥，自动回退 /v1/models，生图模型置顶推荐
+    const ok = await harness.request('POST', '/api/models/imagegen/discover', {
+      body: { profileId: profile.id, baseUrl: 'https://img.example' },
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.data.ok, true);
+    assert.deepEqual(ok.data.recommended, ['gpt-image-1', 'flux-pro']);
+    assert.deepEqual(ok.data.models, ['gpt-image-1', 'flux-pro', 'gpt-4o-mini']);
+    assert.deepEqual(seen.map(s => s.url), ['https://img.example/models', 'https://img.example/v1/models']);
+    assert.equal(seen[1].auth, 'Bearer saved-secret-key');
+
+    // 更换地址但未传新密钥 -> 拒绝，绝不把已保存密钥发往第三方地址
+    const countBefore = seen.length;
+    const blocked = await harness.request('POST', '/api/models/imagegen/discover', {
+      body: { profileId: profile.id, baseUrl: 'https://other.example/v1' },
+    });
+    assert.equal(blocked.status, 400);
+    assert.equal(seen.length, countBefore);
   } finally {
     await harness.close();
   }

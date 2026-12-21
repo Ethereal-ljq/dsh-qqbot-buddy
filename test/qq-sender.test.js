@@ -86,6 +86,23 @@ test('群聊被动回复 5 次用满后走主动', async () => {
   assert.equal(bot.calls[5].target.msgId, undefined);
 });
 
+test('P3 被动失效、格式降级、去重重试和主动排队都在发送前复核', async () => {
+  const target = { scope: 'group', targetId: 'room', msgId: 'm' };
+  for (const code of [40034128, 40034127, 40054005]) {
+    let live = true;
+    const { bot, sender } = setup({ handler() { live = false; throw apiError(code); } });
+    const result = await sender.sendMarkdown(target, '消息', { isCurrent: () => live });
+    assert.equal(result.code, 'STALE_INPUT');
+    assert.equal(bot.calls.length, 1);
+  }
+  const { bot, sender } = setup();
+  let live = true;
+  const pending = sender.sendProactive(target, '主动', { isCurrent: () => live });
+  live = false;
+  assert.equal((await pending).code, 'STALE_INPUT');
+  assert.equal(bot.calls.length, 0);
+});
+
 test('被动窗口过期（40034128）自动降级主动，且后续同 msgId 不再试被动', async () => {
   let passiveAttempts = 0;
   const bot = makeBot((opts) => {

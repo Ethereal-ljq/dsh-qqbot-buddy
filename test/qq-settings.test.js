@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { toProtocolSettings, createSettingsView } from '../lib/qq/settings.js';
+import { resolveInlinePolicy } from '../lib/qq/inline-image.js';
 import { createSessionAdapter } from '../lib/qq/session-adapter.js';
 
 test('默认值：v2 空设置 -> 协议层完整形状（adaptive 模式）', () => {
@@ -81,6 +82,9 @@ test('气泡拆分与管理员/愿景映射', () => {
   assert.equal(cfg.vision.inlineImages, false);
   assert.equal(cfg.vision.inlineMaxImages, 2);
   assert.equal(cfg.vision.inlineMaxBytes, 1024 * 1024);
+  assert.equal(cfg.vision.avatarScope, 'self');
+  assert.equal(toProtocolSettings({ vision: { avatarScope: 'group' } }).vision.avatarScope, 'group');
+  assert.equal(toProtocolSettings({ vision: { avatarScope: 'invalid' } }).vision.avatarScope, 'self');
 });
 
 test('createSettingsView：按 peer 现读（作用域绑定生效），get() 读 bot 级默认', () => {
@@ -197,4 +201,25 @@ test('session-adapter.reset：host 未提供 reset 时退化为只释放当前�
   assert.deepEqual(result, { resumable: 0 });
   assert.deepEqual(disposed, ['c2c:U2']);
   assert.equal(sessions.size, 0);
+});
+
+for (const [label, value] of [
+  ['独立模型', { vision: { mode: 'dedicated' } }],
+  ['权限关闭', { tools: { capabilities: { vision: false } } }],
+  ['设置读取失败', null],
+]) test('R3.3 协议适配后停止内联 · ' + label, () => {
+  let current = {};
+  const settings = createSettingsView({ botRuntime: {
+    readSettingsFor(peer) {
+      assert.equal(peer, 'group:G');
+      if (!current) throw new Error('unavailable');
+      return current;
+    },
+    settingsFor() { return current ?? {}; },
+  } }).forPeerAsStore('group:G');
+  assert.equal(resolveInlinePolicy({ settings }).enabled, true);
+  current = value;
+  assert.equal(resolveInlinePolicy({ settings }).enabled, false);
+  current = { vision: { mode: 'llm' } };
+  assert.equal(resolveInlinePolicy({ settings }).enabled, true);
 });

@@ -8,11 +8,14 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { promises as dns } from 'node:dns';
+import { createHash } from 'node:crypto';
 
 import { createReplayGuard } from '../lib/qq/replay.js';
+import { cleanupExpiredMedia } from '../lib/qq/media-cleaner.js';
 import { createReplyRoutes } from '../lib/core/reply-routes.js';
 import { openDb } from '../lib/core/db.js';
 import { createFlowStore } from '../lib/core/messages/flow.js';
@@ -215,7 +218,7 @@ function createBotRuntime({ id = 'bot-1', settings = {}, delivered = [] } = {}) 
 
 function createRig({
   settings = {}, appSecret = 'secret-1', appId = 'app-1',
-  sdk = createFakeSdk(), cfg, readyTimeoutMs, memoryCollector, members, flow, db,
+  sdk = createFakeSdk(), cfg, readyTimeoutMs, memoryCollector, members, flow, db, cwd, onNodeComparison, onReportComparison, nodeQuoteEntries, nodeMessageEntries,
 } = {}) {
   const log = createFakeLogger();
   const ctx = createFakeCtx();
@@ -226,7 +229,9 @@ function createRig({
   if (flow) runtime.flow = flow;
   const delivered = [];
   const botRuntime = createBotRuntime({ settings, delivered });
-  const factory = createQqTransportFactory({ ctx, runtime, logger: log, sdk, ...(readyTimeoutMs ? { readyTimeoutMs } : {}) });
+  if (cwd) botRuntime.cwd = cwd;
+  const factory = createQqTransportFactory({ ctx, runtime, logger: log, sdk, onNodeComparison, onReportComparison, nodeQuoteEntries, nodeMessageEntries,
+    ...(readyTimeoutMs ? { readyTimeoutMs } : {}) });
   const transport = factory(botRuntime);
   return { log, ctx, runtime, delivered, botRuntime, factory, transport, sdk };
 }
@@ -405,6 +410,11 @@ test('有凭据：start() 装配中间件链 / 事件处理 / 出站订阅，sto
 
   // 中间件链：SDK 内置 10 个 + 自研命令/频率门控/附件 = 14
   assert.ok(instance.middlewares.length >= 14, '中间件链应装配完整（实际 ' + instance.middlewares.length + '）');
+  // 引用库按每次入站的会话绑定，首条消息到达时构造 SDK quoteRef。
+  await instance.dispatchMessage({
+    message: { kind: 'group', groupOpenid: 'G', senderId: 'S', messageId: 'fixture', content: '路过' },
+    state: {}, receivedAt: Date.now(), replyTarget: { scope: 'group', targetId: 'G', msgId: 'fixture' },
+  });
   const names = sdk.factoryCalls.map((item) => item.name);
   for (const expected of ['errorHandler', 'accessPolicy', 'historyBuffer', 'quoteRef', 'mentionGate', 'contentSanitizer', 'rateLimiter', 'concurrencyGuard', 'typingIndicator']) {
     assert.ok(names.includes(expected), '缺少 SDK 中间件: ' + expected);
@@ -937,7 +947,7 @@ test('群聊入站自动 upsert 群友（runtime.members 已装配时）', async
   });
   await tick(10);
   assert.equal(upserts.length, 1);
-  assert.deepEqual(upserts[0], { botId: 'bot-1', openid: 'U-M', nickname: '阿岚' });
+  assert.deepEqual(upserts[0], { botId: 'bot-1', peerScope: 'group:G-M', openid: 'U-M', nickname: '阿岚' });
   await transport.stop();
 });
 
@@ -1345,6 +1355,23 @@ test('机器人头像仅采用当前应用 READY 的机器人身份', async t =>
   assert.doesNotMatch(JSON.stringify(log.entries), /fixture-self/);
 });
 
+test('发言人提及头像时随消息登记，明确否定和默认仅本人模式下的第三方目标无权读取', async t => {
+  const members = {
+    upsert: input => ({ ...input, id: 7 }),
+    avatars: { remember: () => 'opaque' },
+  };
+  const { transport, delivered, dispatchEvent } = await sdkInboundRig(t, { members });
+  for (const content of ['看看我的头像', '我的头像是谁', '不要读取我的头像', '看看他的头像', '我换了头像', '别人说我头像像杰洛特', '用我的头像画一张水彩', '不要用我的头像画图']) {
+    const { msg } = dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+      id: 'msg-' + delivered.length, group_openid: 'G1', content: '<@app-1> ' + content,
+      author: { member_openid: 'user', avatar: 'https://q.qlogo.cn/private' },
+    }, 'app-1');
+    await transport.bot.handleInboundMessage(msg);
+  }
+  assert.deepEqual(delivered.map(m => Boolean(m.senderAvatar)), [true, true, false, false, true, true, true, false]);
+  assert.deepEqual(delivered.filter(m => m.senderAvatar).map(m => m.senderAvatar.forDrawing), [false, false, false, false, true]);
+});
+
 test('群友头像只收录已放行且作者身份一致的群消息', async t => {
   const seen = [];
   const members = {
@@ -1392,6 +1419,43 @@ test('SDK 1.1 作者对象在缺少旧群成员字段时保留身份和昵称', 
   assert.equal(delivered[1].replyTarget.msgId, 'reply');
   await transport.bot.handleInboundMessage({ ...reply, messageId: 'conflict', senderId: 'M3' });
   assert.equal(delivered.length, 2);
+});
+
+test('SDK 1.1 群图下载后按本人和消息索引恢复，引用无附件不重取网络', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'buddy-recent-'));
+  t.after(() => rmSync(cwd, {recursive:true, force:true}));
+  const { transport, botRuntime, runtime, delivered, dispatchEvent } = await sdkInboundRig(t, { cwd });
+  runtime.config.resolveProfile = () => ({profile:{id:'profile'}});
+  botRuntime.readSettingsFor = () => ({
+    imagegen: {source:'native', baseUrl:'https://example.org/v1', apiKey:'fixture', model:'paint'},
+    tools: {capabilities:{image_edit:true}},
+  });
+  const data = Buffer.from('89504e470d0a1a0a0000000d', 'hex');
+  t.mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+  t.mock.method(dns, 'resolve6', async () => []);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(data));
+  const dispatch = (id, sender, text, ext, attachments) => {
+    const { msg } = dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+      id, group_openid:'G1', content:'<@app-1> ' + text, author:{member_openid:sender},
+      message_scene:{ext}, attachments,
+    }, 'app-1');
+    return transport.bot.handleInboundMessage(msg);
+  };
+  await dispatch('first','M1','记住这张', ['msg_idx=picture'], [
+    {content_type:'image/png',filename:'fixture.png',url:'https://q.qpic.cn/fixture.png'},
+  ]);
+  await dispatch('second','M2','把刚才那张图改成你',['ref_msg_idx=picture']);
+  await dispatch('third','M1','把这个改成你',['ref_msg_idx=picture']);
+  await dispatch('fourth','M1','把刚才那张图改成你',[]);
+  assert.equal(fetch.mock.callCount(),1);
+  assert.equal(delivered.length,4);
+  const [first,other,reply,last] = delivered.map(item => item.referenceFiles);
+  assert.equal(first[0].sha256,createHash('sha256').update(data).digest('hex'));
+  assert.deepEqual(other,[]);
+  assert.match(reply[0].label,/近期恢复/);
+  assert.match(last[0].label,/最近第1条/);
+  assert.equal(reply[0].path,first[0].path);
+  assert.equal(last[0].sha256,first[0].sha256);
 });
 
 test('SDK 1.1 私聊附件排在文字后或连续单发，图片和 QQ 转写均只入箱一次', async t => {
@@ -1563,4 +1627,1664 @@ test('私聊合并写权交接：逐条核对首尾和整批重复，不复用�
   }
   assert.deepEqual(delivered.filter(d => d.replyTarget.msgId !== 'active')
     .map(d => [d.peer, d.replyTarget.msgId, d.text]), [['c2c:left', 'b', 'b\nc'], ['c2c:right', 'a', 'a\nb']]);
+});
+
+test('手机引用未触发回复的群图，原消息不下载，换档和新会话不取图，本人连续引用只下载一次', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'buddy-skipped-photo-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const { transport, botRuntime, runtime, delivered, dispatchEvent } = await sdkInboundRig(t, { cwd });
+  let profile = 'initial', epoch = 0;
+  runtime.config.resolveProfile = () => ({ profile: { id: profile } });
+  botRuntime.readEpoch = () => epoch;
+  botRuntime.readSettingsFor = () => ({
+    imagegen: { source: 'native', baseUrl: 'https://example.org/v1', apiKey: 'fixture', model: 'paint' },
+    tools: { capabilities: { image_edit: true } },
+  });
+  const url = 'https://q.qpic.cn/photo.png?key=hidden';
+  t.mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+  t.mock.method(dns, 'resolve6', async () => []);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(Buffer.from('89504e470d0a1a0a0000000d', 'hex')));
+  const dispatch = (id, original = false) => {
+    const {msg} = dispatchEvent(original ? 'GROUP_MESSAGE_CREATE' : 'GROUP_AT_MESSAGE_CREATE', {
+      id, group_openid: 'G1', author: {member_openid: 'M1'}, content: original ? '' : '<@app-1> 把这个改成你',
+      message_scene: { ext: [original ? 'msg_idx=photo' : 'ref_msg_idx=photo'] },
+      ...(original ? { attachments: [{content_type:'image/png',url}] }
+        : {message_type:103, msg_elements:[{msg_idx:'photo',content:'[图片]'}]}),
+    }, 'app-1');
+    return transport.bot.handleInboundMessage(msg);
+  };
+  await dispatch('skipped',true);
+  assert.equal(delivered.length,0);
+  profile='else';
+  await dispatch('other-profile');
+  profile='initial'; epoch=1;
+  await dispatch('other-session');
+  assert.equal(fetch.mock.callCount(),0);
+  epoch=0;
+  await dispatch('first');
+  assert.equal(fetch.mock.callCount(),1);
+  const first = delivered.at(-1).referenceFiles[0];
+  assert.ok(first.path);
+  assert.doesNotMatch(delivered.at(-1).text,/hidden|qpic/);
+  await dispatch('repeat');
+  assert.equal(fetch.mock.callCount(),1);
+  assert.equal(delivered.at(-1).referenceFiles[0].path,first.path);
+});
+
+test('SDK 1.1 引用冲突只下载场景唯一匹配的图，歧义和影子附件不下载，原消息只投递一次', async t => {
+  const { original, samples } = await import('./qq-inbound.fixture.mjs');
+  const cwd = mkdtempSync(join(tmpdir(), 'buddy-quote-selection-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const { transport, delivered, dispatchEvent } = await sdkInboundRig(t, { cwd });
+  t.mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+  t.mock.method(dns, 'resolve6', async () => []);
+  const downloads = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    downloads.push(new URL(url).searchParams.get('fileid') === 'A' ? 'A' : 'other');
+    return new Response(Buffer.from('89504e470d0a1a0a0000000d', 'hex'));
+  });
+  const cases = [original[2], original[3], samples.find(s => s.label === '同索引异图'), original[14]];
+  for (const [i, sample] of cases.entries()) {
+    const id = 'current-' + i;
+    const { msg } = dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+      ...structuredClone(sample.event), id, content: '<@app-1> 示例', group_openid: 'group-' + i,
+    }, 'app-1');
+    await transport.bot.handleInboundMessage(msg);
+    assert.equal(delivered.length, i + 1);
+    const result = delivered.at(-1);
+    assert.equal(result.replyTarget.msgId, id);
+    assert.equal(result.replyTarget.targetId, 'group-' + i);
+    assert.equal(result.referenceFiles?.length ?? 0, i < 2 ? 1 : 0);
+    assert.ok(!/synthetic|rkey|fileid|multimedia/.test(result.text));
+  }
+  assert.deepEqual(downloads, ['A', 'A']);
+});
+
+test('SDK 1.1 节点影子开启、统计失败与关闭时下载、引用和投递一致', async t => {
+  const { original, nodeSamples } = await import('./qq-inbound.fixture.mjs');
+  const cwd = mkdtempSync(join(tmpdir(), 'buddy-shadow-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  t.mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+  t.mock.method(dns, 'resolve6', async () => []);
+  const downloads = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    downloads.push(new URL(url).searchParams.get('fileid') === 'A' ? 'A' : 'other');
+    return new Response(Buffer.from('89504e470d0a1a0a0000000d', 'hex'));
+  });
+  const observations = [], reports = [];
+  const cases = [original[3], original[6], original[14], nodeSamples[0]];
+  let control;
+  for (const onNodeComparison of [undefined, stats => observations.push(stats), () => { throw Error('test'); }]) {
+    const start = downloads.length;
+    const rig = await sdkInboundRig(t, {
+      cwd, onNodeComparison, onReportComparison: onNodeComparison ? stats => reports.push(stats) : undefined,
+    });
+    for (const [i, sample] of cases.entries()) {
+      const { msg } = rig.dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+        ...structuredClone(sample.event), id: 'event-' + i, group_openid: 'group-' + i, content: '<@app-1> 示例',
+      }, 'app-1');
+      await rig.transport.bot.handleInboundMessage(msg);
+    }
+    assert.equal(rig.delivered.length, cases.length);
+    const result = {
+      downloads: downloads.slice(start),
+      deliveries: rig.delivered.map(m => [m.replyTarget.msgId, m.replyTarget.targetId, m.referenceFiles?.length || 0]),
+    };
+    if (!control) control = result;
+    else assert.deepEqual(result, control);
+  }
+  assert.deepEqual(control.downloads, ['A']);
+  assert.deepEqual(observations.map(o => o.reason), ['matched', 'nested-only', 'matched', 'duplicate']);
+  assert.deepEqual(reports.map(r => [r.current, r.shadow]), [[0, 1], [0, 1]]);
+  assert.ok(!/synthetic|fileid|rkey|group-|event-|示例/.test(JSON.stringify(observations)));
+});
+
+test('SDK 1.1 引用边界不下载同索引异作者、转发或卡片预览，直附图和明确外层引用仍可下载', async t => {
+  const { nodeSamples, boundarySamples } = await import('./qq-inbound.fixture.mjs');
+  const cwd = mkdtempSync(join(tmpdir(), 'buddy-boundaries-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const rig = await sdkInboundRig(t, { cwd });
+  rig.runtime.config.resolveProfile = () => ({ profile: { id: 'fixture' } });
+  rig.botRuntime.readEpoch = () => 1;
+  rig.botRuntime.readSettingsFor = rig.botRuntime.settingsFor;
+  t.mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+  t.mock.method(dns, 'resolve6', async () => []);
+  const downloads = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    const alias = new URL(url).searchParams.get('fileid');
+    downloads.push(['A', 'B'].includes(alias) ? alias : '?');
+    return new Response(Buffer.from('89504e470d0a1a0a0000000d', 'hex'));
+  });
+  const cases = [...nodeSamples.filter(s => ['author-conflict', 'forward', 'preview'].includes(s.nodeReason)),
+    ...boundarySamples];
+  for (const [i, sample] of cases.entries()) {
+    const dispatch = async (event, prior) => {
+      const { msg } = rig.dispatchEvent(prior ? 'GROUP_MESSAGE_CREATE' : 'GROUP_AT_MESSAGE_CREATE', {
+        ...structuredClone(event), group_openid: 'group-' + i, id: (prior ? 'prior-' : 'current-') + i,
+        content: prior ? event.content : '<@app-1> 示例',
+      }, 'app-1');
+      await rig.transport.bot.handleInboundMessage(msg);
+    };
+    const start = downloads.length;
+    if (sample.prior) await dispatch(sample.prior, true);
+    await dispatch(sample.event, false);
+    assert.equal(rig.delivered.length, i + 1);
+    const result = rig.delivered.at(-1);
+    assert.equal(result.replyTarget.msgId, 'current-' + i);
+    assert.equal(result.replyTarget.targetId, 'group-' + i);
+    const expected = sample.target === 'A' ? ['A'] : sample.event.attachments?.length ? ['B'] : [];
+    assert.deepEqual(downloads.slice(start), expected, sample.label);
+    assert.equal(result.referenceFiles.length, expected.length);
+    assert.ok(!/synthetic|fileid|rkey/.test(result.text));
+  }
+});
+
+test('SDK 1.1 内联图文影子只观察顺序，不改变下载和素材编号', async t => {
+  const { inlineSamples } = await import('./qq-inbound.fixture.mjs');
+  const cwd = mkdtempSync(join(tmpdir(), 'buddy-inline-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const alias = url => new URL(url).searchParams.get('fileid') === 'A' ? 'A' : 'B';
+  const downloads = [], stats = [];
+  t.mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+  t.mock.method(dns, 'resolve6', async () => []);
+  t.mock.method(globalThis, 'fetch', async url => {
+    downloads.push(alias(url));
+    return new Response(Buffer.from('89504e470d0a1a0a0000000d', 'hex'));
+  });
+  for (const onNodeComparison of [undefined, summary => stats.push(summary)]) {
+    const rig = await sdkInboundRig(t, { cwd, onNodeComparison });
+    for (const [i, { event }] of inlineSamples.slice(0, 2).entries()) {
+      const { msg } = rig.dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+        ...structuredClone(event), id: 'event-' + i, content: '<@app-1> ' + event.content,
+      }, 'app-1');
+      const start = downloads.length;
+      await rig.transport.bot.handleInboundMessage(msg);
+      assert.equal(rig.delivered.length, i + 1);
+      assert.deepEqual(downloads.slice(start), ['A', 'B']);
+      const files = rig.delivered.at(-1).referenceFiles;
+      assert.deepEqual(files.map(f => alias(f.url)), ['A', 'B']);
+      assert.ok(files.every(f => f.source === (i ? '引用' : '本条')));
+    }
+  }
+  assert.deepEqual(stats.map(s => [s.positioned, s.reversed]), [[2, 1], [2, 1]]);
+});
+
+test('SDK 1.1 贴纸影子不重复下载，缺图不补位，引用和本条图各自编号', async t => {
+  const { faceSamples } = await import('./qq-inbound.fixture.mjs');
+  const cwd = mkdtempSync(join(tmpdir(), 'buddy-sticker-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const stats = [];
+  t.mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+  t.mock.method(dns, 'resolve6', async () => []);
+  const fetch = t.mock.method(globalThis, 'fetch', async () =>
+    new Response(Buffer.from('89504e470d0a1a0a0000000d', 'hex')));
+  const cases = [
+    ['贴纸无附件', []], ['引用贴纸', ['引用']], ['贴纸与显式标签', ['本条']],
+    ['显式标签与贴纸', ['本条']], ['贴纸和截图逆序', ['本条', '本条']],
+  ];
+  for (const onNodeComparison of [undefined, summary => stats.push(summary)]) {
+    const rig = await sdkInboundRig(t, { cwd, onNodeComparison });
+    for (const [i, [label, expected]] of cases.entries()) {
+      const { event } = faceSamples.find(s => s.label === label);
+      const { msg } = rig.dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+        ...structuredClone(event), id: 'event-' + i, content: '<@app-1> ' + event.content,
+      }, 'app-1');
+      const before = fetch.mock.callCount();
+      await rig.transport.bot.handleInboundMessage(msg);
+      assert.equal(fetch.mock.callCount() - before, expected.length);
+      assert.equal(rig.delivered.length, i + 1);
+      const delivery = rig.delivered.at(-1);
+      assert.equal(delivery.replyTarget.msgId, 'event-' + i);
+      assert.deepEqual(delivery.referenceFiles.map(f => f.source), expected);
+    }
+  }
+  assert.deepEqual(stats.map(s => [s.stickers, s.linkedStickers, s.positioned]), [
+    [1, 0, 0], [1, 1, 1], [1, 0, 1], [1, 0, 1], [1, 1, 2],
+  ]);
+});
+
+test('SDK 1.1 转发内旧提及和关键词不触发，保留本条前言、事件与结构化提及', async t => {
+  const rig = await sdkInboundRig(t);
+  rig.botRuntime.settingsFor = () => ({
+    reply: { enabled: true, mode: 'mention', keywords: ['触发词'] },
+  });
+  const record = text => '[群聊的聊天记录]\n=== 消息 1 ===\n[消息内容] ' + text;
+  const cases = [
+    [record('<@app-1> /help'), false],
+    [record('触发词'), false],
+    ['<@app-1> 看看\n' + record('记录'), true],
+    ['触发词\n' + record('记录'), true],
+    [record('记录'), true, 'GROUP_AT_MESSAGE_CREATE'],
+    [record('记录'), true, 'GROUP_MESSAGE_CREATE', [{ is_you: true }]],
+    ['只是提到[群聊的聊天记录]而已 <@app-1>', true],
+    ['[示例的聊天记录]\r\n=== 消息 1 ===\r\n[消息内容] <@!app-1>', false],
+  ];
+  const delivered = [];
+  for (const [i, [content, expected, type = 'GROUP_MESSAGE_CREATE', mentions]] of cases.entries()) {
+    const id = 'forward-' + i;
+    const { msg } = rig.dispatchEvent(type, { id, content, mentions,
+      author: { member_openid: 'user' }, group_openid: 'group-' + i, message_type: 102 }, 'app-1');
+    await rig.transport.bot.handleInboundMessage(msg);
+    if (expected) delivered.push(id);
+  }
+  assert.deepEqual(rig.delivered.map(item => item.replyTarget.msgId), delivered);
+  assert.match(rig.delivered[0].text, /看看[\s\S]*转发内容开始[\s\S]*作者 .*记录/);
+});
+
+test('SDK 1.1 转发影子不下载记录图片，保留直附图与转发者投递目标', async t => {
+  const { recordSamples } = await import('./qq-inbound.fixture.mjs');
+  const cwd = mkdtempSync(join(tmpdir(), 'buddy-forward-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const stats = [], downloads = [];
+  t.mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+  t.mock.method(dns, 'resolve6', async () => []);
+  t.mock.method(globalThis, 'fetch', async url => {
+    downloads.push(new URL(url).searchParams.get('fileid') === 'B' ? 'B' : 'other');
+    return new Response(Buffer.from('89504e470d0a1a0a0000000d', 'hex'));
+  });
+  for (const onNodeComparison of [undefined, summary => stats.push(summary)]) {
+    const rig = await sdkInboundRig(t, { cwd, onNodeComparison });
+    for (const [i, { event }] of recordSamples.entries()) {
+      const id = 'forward-' + i;
+      const { msg } = rig.dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+        ...structuredClone(event), id, group_openid: 'group-' + i,
+      }, 'app-1');
+      const start = downloads.length;
+      await rig.transport.bot.handleInboundMessage(msg);
+      assert.equal(rig.delivered.length, i + 1);
+      const delivery = rig.delivered.at(-1);
+      assert.equal(delivery.replyTarget.msgId, id);
+      assert.equal(delivery.replyTarget.targetId, 'group-' + i);
+      assert.deepEqual(downloads.slice(start), event.attachments?.length ? ['B'] : []);
+      assert.equal(delivery.referenceFiles.length, event.attachments?.length ?? 0);
+      assert.ok(!/synthetic|rkey|fileid|multimedia/.test(delivery.text));
+    }
+  }
+  assert.deepEqual(stats.map(r => r.records), recordSamples.map(s => s.record.records));
+  assert.ok(!/记录作者|旧命令|rkey|synthetic/.test(JSON.stringify(stats)));
+});
+
+test('SDK 1.1 卡片只下载独立直附图，影子开关不改变投递或素材顺序', async t => {
+  const { cardSamples } = await import('./qq-inbound.fixture.mjs');
+  const cwd = mkdtempSync(join(tmpdir(), 'buddy-card-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const stats = [], downloads = [];
+  const alias = url => new URL(url).searchParams.get('fileid');
+  t.mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+  t.mock.method(dns, 'resolve6', async () => []);
+  t.mock.method(globalThis, 'fetch', async url => {
+    downloads.push(alias(url));
+    return new Response(Buffer.from('89504e470d0a1a0a0000000d', 'hex'));
+  });
+  for (const onNodeComparison of [undefined, summary => stats.push(summary)]) {
+    const rig = await sdkInboundRig(t, { cwd, onNodeComparison });
+    for (const [i, { label, event, card }] of cardSamples.entries()) {
+      const id = 'card-' + i;
+      const { msg } = rig.dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+        ...structuredClone(event), id, group_openid: 'group-' + i,
+      }, 'app-1');
+      const start = downloads.length;
+      await rig.transport.bot.handleInboundMessage(msg);
+      assert.equal(rig.delivered.length, i + 1, label);
+      const delivery = rig.delivered.at(-1);
+      assert.equal(delivery.replyTarget.msgId, id);
+      assert.equal(delivery.replyTarget.targetId, 'group-' + i);
+      assert.deepEqual(downloads.slice(start), card.direct, label);
+      assert.deepEqual(delivery.referenceFiles.map(f => alias(f.url)), card.direct, label);
+      assert.ok(delivery.referenceFiles.every(f => f.source === '本条'), label);
+      assert.ok(!/synthetic|rkey|fileid|multimedia/.test(delivery.text), label);
+      if (event.message_type !== 102) {
+        assert.match(delivery.text, /卡片/, label);
+        if (card.link) assert.ok(delivery.text.includes(card.link), label);
+      }
+    }
+  }
+  assert.deepEqual(stats.map(r => r.restricted), cardSamples.map(s => s.card.restricted));
+  assert.ok(!/示例标题|example\.invalid|rkey|synthetic/.test(JSON.stringify(stats)));
+});
+
+function immediateEvent(event, scope, id, target) {
+  const raw = structuredClone(event);
+  raw.id = id;
+  raw.message_scene.ext.push('msg_idx=' + id + '-idx');
+  if (scope === 'group') {
+    raw.group_openid = target;
+    raw.content = '<@app-1> ' + raw.content;
+  } else {
+    delete raw.group_openid;
+    raw.author = { user_openid: target };
+    for (const node of [...raw.msg_elements, ...(raw.parallel_message?.msg_nodes ?? [])]) {
+      if (node.author) node.author = { user_openid: node.author.member_openid };
+    }
+  }
+  return raw;
+}
+
+for (const scope of ['group', 'c2c']) test('SDK 1.1 单事件媒体只取一次，保留本条与引用各自的文件和空位 · ' + scope, async t => {
+  const { mediaSamples } = await import('./qq-inbound.fixture.mjs');
+  const cwd = mkdtempSync(join(tmpdir(), 'buddy-media-position-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const stats = [], requests = [];
+  const alias = url => url ? new URL(url).searchParams.get('fileid') : '-';
+  t.mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+  t.mock.method(dns, 'resolve6', async () => []);
+  t.mock.method(globalThis, 'fetch', async url => {
+    const id = alias(url);
+    requests.push(id);
+    if (id === 'C') return new Response(null, { status: 403 });
+    return new Response(Buffer.from('89504e470d0a1a0a0000000d', 'hex'));
+  });
+  for (const onNodeComparison of [undefined, summary => stats.push(summary)]) {
+    const rig = await sdkInboundRig(t, { cwd, onNodeComparison });
+    for (const [i, { event, label, media }] of mediaSamples.entries()) {
+      const id = 'positions-' + i;
+      const target = scope + '-' + i;
+      const { msg } = rig.dispatchEvent(scope === 'group' ? 'GROUP_AT_MESSAGE_CREATE' : 'C2C_MESSAGE_CREATE',
+        immediateEvent(event, scope, id, target), 'app-1');
+      const start = requests.length;
+      await rig.transport.bot.handleInboundMessage(msg);
+      assert.equal(rig.delivered.length, i + 1, label);
+      const { replyTarget, referenceFiles, text } = rig.delivered.at(-1);
+      assert.equal(replyTarget.msgId, id);
+      assert.equal(replyTarget.targetId, target);
+      assert.equal(replyTarget.scope, scope);
+      assert.equal(replyTarget.refIdx, id + '-idx');
+      assert.equal(rig.delivered.at(-1).senderId, scope === 'group' ? 'sender' : target);
+      assert.equal(rig.delivered.at(-1).recallQuery, event.content);
+      assert.deepEqual([...text.matchAll(/^(?:  - )?Image: (.+)$/gm)].map(m => m[1].startsWith(cwd + '/') ? m[1] : undefined),
+        referenceFiles.map(f => f.path), label);
+      const direct = event.attachments.length;
+      assert.deepEqual(referenceFiles.map(f => f.label), Array.from(media.positions, (_, j) =>
+        j < direct ? '本条第' + (j + 1) + '张' : '引用第' + (j - direct + 1) + '张'), label);
+      assert.equal(requests.slice(start).join(''), media.requests, label);
+      assert.equal(referenceFiles.map(f => alias(f.url)).join(''), media.positions, label);
+      assert.equal(new Set(referenceFiles.map(f => f.path).filter(Boolean)).size, media.requests.replaceAll('C', '').length);
+      assert.deepEqual(referenceFiles.map(f => f.source), [
+        ...event.attachments.map(() => '本条'), ...(event.msg_elements[0]?.attachments ?? []).map(() => '引用'),
+      ]);
+      assert.ok(!/synthetic|rkey|fileid|multimedia/.test(text), label);
+    }
+  }
+  assert.equal(stats.length, mediaSamples.length);
+});
+
+for (const scope of ['group', 'c2c']) test('R3.1 即时引用索引、作者与本条回复目标分开 · ' + scope, async t => {
+  const { samples, boundarySamples, nodeSamples } = await import('./qq-inbound.fixture.mjs');
+  const cwd = mkdtempSync(join(tmpdir(), 'buddy-immediate-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const stats = [], requests = [];
+  t.mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+  t.mock.method(dns, 'resolve6', async () => []);
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(new URL(url).searchParams.get('fileid'));
+    return new Response(Buffer.from('89504e470d0a1a0a0000000d', 'hex'));
+  });
+  const rig = await sdkInboundRig(t, { cwd, onNodeComparison: statsRow => stats.push(statsRow) });
+  const cases = ['两个索引冲突', '场景无匹配', '同索引异图', '场景自相矛盾', '并行作者冲突', '旁支作者不同',
+    '转发与本条直附', '引用卡片与直附图', '有记录内作者', '仅昵称'];
+  for (const [i, label] of cases.entries()) {
+    const { event, target } = [...samples, ...boundarySamples, ...nodeSamples].find(s => s.label === label);
+    const peer = 'peer-' + i, id = 'now-' + i;
+    const raw = immediateEvent(event, scope, id, peer);
+    for (const node of raw.msg_elements) node.content = node.msg_idx === 'A' ? '正确引用' : '旁支';
+    const { msg } = rig.dispatchEvent(scope === 'group' ? 'GROUP_AT_MESSAGE_CREATE' : 'C2C_MESSAGE_CREATE', raw, 'app-1');
+    const before = requests.length;
+    await rig.transport.bot.handleInboundMessage(msg);
+    assert.equal(rig.delivered.length, i + 1);
+    const { text, recallQuery, referenceFiles, replyTarget, senderId } = rig.delivered.at(-1);
+    const expected = event.attachments?.length ? ['B'] : target === 'A' ? ['A'] : [];
+    assert.deepEqual(requests.slice(before), expected, label);
+    assert.deepEqual(referenceFiles.map(f => f.source), expected.map(v => v === 'A' ? '引用' : '本条'), label);
+    assert.equal(recallQuery, '示例');
+    assert.equal(senderId, scope === 'group' ? 'sender' : peer);
+    assert.deepEqual([replyTarget.scope, replyTarget.targetId, replyTarget.msgId, replyTarget.refIdx], [scope, peer, id, id + '-idx']);
+    assert.equal(text.includes('正确引用'), target === 'A', label);
+    assert.doesNotMatch(text, /旁支|同名|synthetic|fileid|rkey/);
+    if (label === '有记录内作者' || label === '旁支作者不同') assert.match(text, /引用 one 的消息/);
+    if (label === '仅昵称') assert.match(text, scope === 'group' ? /引用 某位群友 的消息/ : /引用 未知作者 的消息/);
+  }
+  assert.equal(stats.length, cases.length);
+  assert.doesNotMatch(JSON.stringify(stats), /正确引用|同名|synthetic|rkey|peer-|now-/);
+});
+
+test('SDK 1.1 单事件媒体复用不跨私聊合并的两条原消息', async t => {
+  const { mediaSamples } = await import('./qq-inbound.fixture.mjs');
+  const cwd = mkdtempSync(join(tmpdir(), 'buddy-media-merge-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  t.mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+  t.mock.method(dns, 'resolve6', async () => []);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(Buffer.from('89504e470d0a1a0a0000000d', 'hex')));
+  const rig = await sdkInboundRig(t, { cwd });
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  rig.botRuntime.whenIdle = () => gate.promise;
+  const dispatch = id => rig.transport.bot.handleInboundMessage(rig.dispatchEvent('C2C_MESSAGE_CREATE', {
+    id, author: { user_openid: 'U1' }, content: '示例',
+    attachments: id === 'active' ? [] : structuredClone(mediaSamples[0].event.attachments),
+  }, 'app-1').msg);
+  const active = dispatch('active');
+  await t.waitFor(() => assert.equal(rig.delivered.length, 1));
+  const batch = [dispatch('one'), dispatch('two')];
+  await new Promise(resolve => setImmediate(resolve));
+  gate.resolve();
+  await Promise.all([active, ...batch]);
+  assert.equal(rig.delivered.length, 2);
+  assert.equal(rig.delivered[1].replyTarget.msgId, 'one');
+  assert.equal(fetch.mock.callCount(), 2);
+  const files = rig.delivered[1].referenceFiles;
+  assert.equal(files.length, 2);
+  assert.notEqual(files[0].path, files[1].path);
+});
+
+test('网关媒体保留期只在未配置时默认七天，非法值不启动清理', async t => {
+  for (const [ttlHours, expected] of [[undefined, 168], ['24', 24], [0, 0], ['bad', 0]]) {
+    const cwd = mkdtempSync(join(tmpdir(), 'buddy-retention-'));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const { transport, log } = createRig({ cwd, cfg: { media: { ttlHours } } });
+    try {
+      await transport.start();
+      const logs = JSON.stringify(log.entries);
+      if (expected) assert.ok(logs.includes('媒体清理已启动 (ttl=' + expected + 'h)'));
+      else assert.doesNotMatch(logs, /媒体清理已启动/);
+    } finally { await transport.stop(); }
+  }
+});
+
+// 未触发的原图只经过 SDK 分发和门控，后续事件只给原索引与占位。
+async function skippedImageRig(t, ids = ['photo']) {
+  const cwd = mkdtempSync(join(tmpdir(), 'buddy-quote-lifetime-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const rig = await sdkInboundRig(t, { cwd });
+  const { transport, runtime, botRuntime, dispatchEvent, delivered } = rig;
+  const state = { appId: 'app-1', profile: 'profile', epoch: 0, enabled: true, edit: true };
+  const getBot = runtime.config.getBot;
+  runtime.config.getBot = id => ({ ...getBot(id), appId: state.appId });
+  runtime.config.resolveProfile = () => ({ profile: { id: state.profile } });
+  botRuntime.readEpoch = () => state.epoch;
+  botRuntime.readSettingsFor = botRuntime.settingsFor = () => ({
+    reply: { enabled: state.enabled, mode: 'mention' },
+    imagegen: { source: 'native', baseUrl: 'https://example.invalid/v1', apiKey: 'fixture', model: 'paint' },
+    tools: { capabilities: { image_edit: state.edit } },
+  });
+  t.mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+  t.mock.method(dns, 'resolve6', async () => []);
+  const requests = [];
+  const fetch = t.mock.method(globalThis, 'fetch', async url => {
+    const id = new URL(url).pathname.slice(1, -4);
+    requests.push(id);
+    if (state.fail === id) return new Response(null, { status: 403 });
+    return new Response(Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d', 'hex'), Buffer.from(id)]));
+  });
+  let sequence = 0;
+  async function dispatch(kind, group = 'G1', sender = 'M1') {
+    const original = kind === 'original';
+    const { msg } = dispatchEvent(kind === 'quote' ? 'GROUP_AT_MESSAGE_CREATE' : 'GROUP_MESSAGE_CREATE', {
+      id: 'event-' + ++sequence, group_openid: group, author: { member_openid: sender },
+      content: kind === 'quote' ? '<@app-1> 看这张图' : '示例',
+      ...(kind === 'quote' && state.direct ? { attachments: [
+        { content_type: 'image/png', filename: 'direct.png', url: 'https://q.qpic.cn/' + state.direct + '.png?rkey=synthetic' },
+      ] } : {}),
+      ...(original ? { message_scene: { ext: ['msg_idx=photo'] }, attachments: ids.map(id => ({
+        content_type: 'image/png', filename: 'test.png', url: 'https://q.qpic.cn/' + id + '.png?rkey=synthetic',
+      })) } : kind === 'quote' ? { message_scene: { ext: ['ref_msg_idx=photo'] }, message_type: 103,
+        msg_elements: [{ msg_idx: 'photo', content: '[图片]' }] } : {}),
+    }, 'app-1');
+    await transport.bot.handleInboundMessage(msg);
+    return delivered.at(-1)?.referenceFiles ?? [];
+  }
+  return { state, dispatch, requests, calls: () => fetch.mock.callCount(), delivered, botRuntime };
+}
+
+test('未触发群图多图只补中间缺图，正文和候选保留原顺序，首次补取失败允许重试', async t => {
+  const { dispatch, requests, delivered, state } = await skippedImageRig(t, ['A', 'B', 'C']);
+  await dispatch('original');
+  const first = await dispatch('quote');
+  assert.equal(requests.join(''), 'ABC');
+  rmSync(first[1].path);
+  state.fail = 'B';
+  const missing = await dispatch('quote');
+  assert.equal(requests.join(''), 'ABCB');
+  assert.deepEqual(missing.map(f => f.path), [first[0].path, undefined, first[2].path]);
+  assert.match(delivered.at(-1).text, /引用图片尚未取得/);
+  state.fail = '';
+  const next = await dispatch('quote');
+  assert.equal(requests.join(''), 'ABCBB');
+  assert.deepEqual(next.map(f => f.sha256), first.map(f => f.sha256));
+  assert.notEqual(next[1].path, first[1].path);
+  assert.deepEqual(next.map(f => f.label), ['引用第1张', '引用第2张', '引用第3张']);
+  assert.deepEqual([...delivered.at(-1).text.matchAll(/  - Image: (.+)/g)].map(m => m[1]), next.map(f => f.path));
+  assert.deepEqual((await dispatch('quote')).map(f => f.path), next.map(f => f.path));
+  assert.equal(requests.join(''), 'ABCBB');
+});
+
+test('未触发群图多图重复位置丢失只补一次，跨群、他人及过期不可取', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000000 });
+  const { dispatch, requests } = await skippedImageRig(t, ['A', 'B', 'A']);
+  await dispatch('original');
+  const first = await dispatch('quote');
+  rmSync(first[0].path);
+  assert.deepEqual(await dispatch('quote', 'G2'), []);
+  assert.deepEqual(await dispatch('quote', 'G1', 'M2'), []);
+  assert.equal(requests.join(''), 'AB');
+  t.mock.timers.tick(299000);
+  const next = await dispatch('quote');
+  assert.equal(requests.join(''), 'ABA');
+  assert.ok(next[0].path && next[0].path === next[2].path);
+  assert.equal(next[1].path, first[1].path);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(await dispatch('quote'), []);
+  assert.equal(requests.join(''), 'ABA');
+});
+
+test('未触发群图多图首轮失败，排队的两条引用只补一次', async t => {
+  const { dispatch, requests, state, delivered } = await skippedImageRig(t, ['A', 'B', 'C']);
+  await dispatch('original');
+  state.fail = 'A';
+  const first = await dispatch('quote');
+  assert.deepEqual(first.map(f => !!f.path), [false, true, true]);
+  state.fail = '';
+  await Promise.all([dispatch('quote'), dispatch('quote')]);
+  assert.equal(requests.join(''), 'ABCA');
+  assert.equal(delivered.length, 3);
+  assert.ok(delivered[1].referenceFiles[0].path);
+  assert.deepEqual(delivered[1].referenceFiles.map(f => f.path), delivered[2].referenceFiles.map(f => f.path));
+});
+
+test('未触发群图多图清理后只补丢失位置，保留第五张空位，不扩大近期四张上限', async t => {
+  const { dispatch, requests } = await skippedImageRig(t, [...'ABCDE']);
+  await dispatch('original');
+  const first = await dispatch('quote');
+  assert.equal(first.length, 5);
+  const paths = first.map(f => f.path);
+  const next = await dispatch('quote');
+  assert.deepEqual(next.map(f => f.path), [...paths.slice(0, 4), undefined]);
+  assert.equal(next[4].url, undefined);
+  utimesSync(paths[3], 1, 1);
+  assert.equal(await cleanupExpiredMedia({ mediaDir: dirname(paths[3]) }), 1);
+  const repaired = await dispatch('quote');
+  assert.equal(requests.join(''), 'ABCDED');
+  assert.deepEqual(repaired.slice(0, 3).map(f => f.path), paths.slice(0, 3));
+  assert.ok(repaired[3].path && repaired[3].path !== paths[3]);
+  assert.equal(repaired[4].path, undefined);
+  assert.equal(repaired[4].url, undefined);
+});
+
+test('未触发群图多图同名文件被替换不能直接恢复，按原位置重新下载', async t => {
+  const { dispatch, requests } = await skippedImageRig(t, ['A', 'B']);
+  await dispatch('original');
+  const first = await dispatch('quote');
+  writeFileSync(first[0].path, Buffer.from('89504e470d0a1a0a0000000d58', 'hex'));
+  utimesSync(first[0].path, 1, 1);
+  const next = await dispatch('quote');
+  assert.equal(requests.join(''), 'ABA');
+  assert.notEqual(first[0].path, next[0].path);
+  assert.equal(first[0].sha256, next[0].sha256);
+  assert.equal(first[1].path, next[1].path);
+});
+
+test('未触发群图多图排队时清理了已命中的一张，出队后只补这一张', async t => {
+  const { dispatch, requests, botRuntime } = await skippedImageRig(t, ['A', 'B']);
+  await dispatch('original');
+  const first = await dispatch('quote');
+  const gate = Promise.withResolvers();
+  const blocked = Promise.withResolvers();
+  botRuntime.whenIdle = () => { blocked.resolve(); return gate.promise; };
+  const current = dispatch('quote', 'G1', 'M2');
+  await blocked.promise;
+  const queued = dispatch('quote');
+  await new Promise(resolve => setImmediate(resolve));
+  rmSync(first[1].path);
+  gate.resolve();
+  const [, next] = await Promise.all([current, queued]);
+  assert.equal(requests.join(''), 'ABB');
+  assert.equal(first[0].path, next[0].path);
+  assert.ok(next[1].path && next[1].path !== first[1].path);
+});
+
+test('未触发群图多图重复地址补取失败时同轮只请求一次，下次引用可重试', async t => {
+  const { dispatch, requests, state } = await skippedImageRig(t, ['A', 'B', 'A']);
+  await dispatch('original');
+  const first = await dispatch('quote');
+  rmSync(first[0].path);
+  state.fail = 'A';
+  const missing = await dispatch('quote');
+  assert.deepEqual(missing.map(f => !!f.path), [false, true, false]);
+  assert.equal(requests.join(''), 'ABA');
+  state.fail = '';
+  const next = await dispatch('quote');
+  assert.equal(requests.join(''), 'ABAA');
+  assert.ok(next[0].path && next[0].path === next[2].path);
+});
+
+test('未触发群图多图补取时本条直附同图，保留原引用中仍有效的本地副本', async t => {
+  const { dispatch, requests, state } = await skippedImageRig(t, ['A', 'B']);
+  await dispatch('original');
+  const first = await dispatch('quote');
+  rmSync(first[1].path);
+  state.direct = 'A';
+  const mixed = await dispatch('quote');
+  assert.deepEqual(mixed.map(f => f.label), ['本条第1张', '引用第1张', '引用第2张']);
+  assert.equal(requests.join(''), 'ABAB');
+  state.direct = '';
+  const next = await dispatch('quote');
+  assert.equal(next[0].path, first[0].path);
+  assert.equal(next[1].path, mixed[2].path);
+  assert.equal(requests.join(''), 'ABAB');
+});
+
+test('未触发群图多图补取后创建会话期间换档，正文和候选都不能带入旧图', async t => {
+  const { dispatch, delivered, botRuntime, state } = await skippedImageRig(t, ['A', 'B']);
+  await dispatch('original');
+  const first = await dispatch('quote');
+  rmSync(first[0].path);
+  const create = botRuntime.getOrCreate;
+  botRuntime.getOrCreate = async peer => {
+    state.profile = 'changed';
+    return create(peer);
+  };
+  const next = await dispatch('quote');
+  assert.equal(delivered.length, 2);
+  assert.deepEqual(next, []);
+  assert.doesNotMatch(delivered.at(-1).text, /Image:|synthetic|qpic/);
+});
+
+for (const [field, value] of [['enabled', false], ['appId', 'other'], ['edit', false]]) {
+  test('未触发群图观察到权限变化后不再借用旧地址 · ' + field, async t => {
+    const { state, dispatch, calls } = await skippedImageRig(t);
+    await dispatch('original');
+    const previous = state[field];
+    state[field] = value;
+    await dispatch('quote');
+    assert.equal(calls(), 0);
+    state[field] = previous;
+    assert.equal((await dispatch('quote')).length, 0);
+    assert.equal(calls(), 0);
+  });
+}
+
+test('未触发群图在普通识图模式可按原索引恢复，不依赖开启改图工具', async t => {
+  const { state, dispatch, calls } = await skippedImageRig(t);
+  state.edit = false;
+  await dispatch('original');
+  assert.equal(calls(), 0);
+  assert.equal((await dispatch('quote')).length, 1);
+  assert.equal(calls(), 1);
+});
+
+test('未触发群图本地文件丢失后只按原索引重取一次，后续使用新文件', async t => {
+  const { dispatch, calls } = await skippedImageRig(t);
+  await dispatch('original');
+  const [first] = await dispatch('quote');
+  assert.ok(first.path);
+  rmSync(first.path);
+  assert.equal((await dispatch('quote', 'G1', 'M2')).length, 0);
+  assert.equal(calls(), 1);
+  const [second] = await dispatch('quote');
+  assert.ok(second.path && first.path !== second.path);
+  const [third] = await dispatch('quote');
+  assert.equal(calls(), 2);
+  assert.equal(third.path, second.path);
+});
+
+test('未触发群图后取的本地副本不能延长原事件五分钟期限', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000000 });
+  const { dispatch, calls } = await skippedImageRig(t);
+  await dispatch('original');
+  t.mock.timers.tick(299000);
+  assert.equal((await dispatch('quote')).length, 1);
+  t.mock.timers.tick(1000);
+  assert.equal((await dispatch('quote')).length, 0);
+  assert.equal(calls(), 1);
+});
+
+test('未触发群图取回后切换会话，旧本地副本不可用', async t => {
+  const { dispatch, calls, state } = await skippedImageRig(t);
+  await dispatch('original');
+  assert.equal((await dispatch('quote')).length, 1);
+  state.epoch++;
+  assert.equal((await dispatch('quote')).length, 0);
+  assert.equal(calls(), 1);
+});
+
+test('未触发群图等候同群队列时切换会话，不能下载解析时取出的地址', async t => {
+  const { state, dispatch, calls, botRuntime, delivered } = await skippedImageRig(t);
+  const gate = Promise.withResolvers();
+  const blocked = Promise.withResolvers();
+  botRuntime.whenIdle = () => { blocked.resolve(); return gate.promise; };
+  await dispatch('original');
+  const current = dispatch('quote', 'G1', 'M2');
+  await blocked.promise;
+  const queued = dispatch('quote');
+  await new Promise(resolve => setImmediate(resolve));
+  state.epoch++;
+  gate.resolve();
+  await Promise.all([current, queued]);
+  assert.equal(calls(), 0);
+  assert.equal(delivered.length, 2);
+  assert.equal(delivered.at(-1).referenceFiles.length, 0);
+});
+
+test('未触发群图下载中切换配置档，已取出的文件不能进入新档正文或候选', async t => {
+  const { state, dispatch, calls, delivered } = await skippedImageRig(t);
+  await dispatch('original');
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (...args) => {
+    state.profile = 'other';
+    return fetch(...args);
+  });
+  await dispatch('quote');
+  assert.equal(calls(), 1);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].referenceFiles.length, 0);
+  assert.doesNotMatch(delivered[0].text, /Image:|synthetic|qpic/);
+});
+
+test('未触发群图读取会话代次失败不能回退到首个会话，恢复读取后要求新证据', async t => {
+  const { state, dispatch, calls } = await skippedImageRig(t);
+  await dispatch('original');
+  state.epoch = null;
+  await dispatch('quote');
+  state.epoch = 0;
+  await dispatch('quote');
+  assert.equal(calls(), 0);
+});
+
+test('未触发群图同群撤权清除所有成员旧地址，其他群仍可用', async t => {
+  const { state, dispatch, calls } = await skippedImageRig(t);
+  await dispatch('original');
+  await dispatch('original', 'G1', 'M2');
+  await dispatch('original', 'G2');
+  state.enabled = false;
+  await dispatch('plain');
+  state.enabled = true;
+  await dispatch('quote');
+  await dispatch('quote', 'G1', 'M2');
+  assert.equal(calls(), 0);
+  assert.equal((await dispatch('quote', 'G2')).length, 1);
+  assert.equal(calls(), 1);
+});
+
+test('未触发群图会话切换后同索引的新图可独立复用', async t => {
+  const { state, dispatch, calls } = await skippedImageRig(t);
+  await dispatch('original');
+  const [first] = await dispatch('quote');
+  state.epoch++;
+  await dispatch('original');
+  const [second] = await dispatch('quote');
+  assert.notEqual(first.path, second.path);
+  const [third] = await dispatch('quote');
+  assert.equal(calls(), 2);
+  assert.equal(third.path, second.path);
+});
+
+test('R3.1 SDK 发送回执只在原群触发，另一群同 ID 仍记录流水，重建连接后失效', async t => {
+  const rows = [];
+  const flow = { append(row) { rows.push(row); return { created: true }; } };
+  const { transport, ctx, botRuntime, dispatchEvent, delivered } = await sdkInboundRig(t, { flow });
+  const sent = t.mock.method(transport.bot, 'send', async () => ({ id: 'receipt', ext_info: { ref_idx: 'sent-idx' } }));
+  const record = await botRuntime.getOrCreate('group:G1');
+  record.replyTarget = { scope: 'group', targetId: 'G1', msgId: 'initial' };
+  const session = { id: record.sessionId };
+  ctx.emit('session/event', session, { type: 'assistant/message',
+    data: { message: { content: [{ type: 'text', text: '这是机器人发出的测试文字' }] } } });
+  ctx.emit('session/event', session, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+  await t.waitFor(() => assert.equal(sent.mock.callCount(), 1));
+  const quote = (group, id, key, content) => transport.bot.handleInboundMessage(dispatchEvent('GROUP_MESSAGE_CREATE', {
+    group_openid: group, id, message_type: 103, author: { member_openid: 'user' }, content: '收到',
+    message_scene: { ext: ['ref_msg_idx=' + key] }, msg_elements: [{ msg_idx: key, content }],
+  }, 'app-1').msg);
+  await quote('G2', 'receipt', 'sent-idx', '这是机器人发出的测试文字');
+  assert.equal(delivered.length, 0);
+  assert.equal(rows.length, 1);
+  assert.doesNotMatch(rows[0].content, /你\(助手\)/);
+  await quote('G1', 'current', 'sent-idx', '被截断');
+  assert.equal(delivered.length, 1);
+  assert.match(delivered[0].text, /你\(助手\)/);
+  assert.match(rows.at(-1).content, /你\(助手\)/);
+  await transport.stop();
+  await transport.start();
+  await quote('G1', 'again', 'sent-idx', '这是机器人发出的测试文字');
+  assert.equal(delivered.length, 1);
+});
+
+async function privateBatchRig(t, db, options = {}) {
+  const cwd = mkdtempSync(join(tmpdir(), 'buddy-private-batch-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const requests = [], records = [];
+  t.mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+  t.mock.method(dns, 'resolve6', async () => []);
+  t.mock.method(globalThis, 'fetch', async url => {
+    const id = new URL(url).searchParams.get('fileid');
+    requests.push(id);
+    return id === 'C' ? new Response(null, { status: 403 })
+      : new Response(Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d', 'hex'), Buffer.from(id)]));
+  });
+  const rig = await sdkInboundRig(t, { cwd, db, ...options });
+  const { transport, botRuntime, delivered, dispatchEvent, runtime } = rig;
+  const services = {
+    attachments: { saveImage: async ({ data }) => ({ attachmentId: String.fromCharCode(data.at(-1)) }) },
+    llm: { resolveModelInfo: async () => ({ inputModalities: ['image'] }) },
+  };
+  botRuntime.host.ctx.get = name => services[name];
+  botRuntime.settingsFor().model = { provider: 'fixture', model: 'vision' };
+  runtime.config.resolveProfile = () => ({ profile: { id: 'profile' } });
+  botRuntime.readSettingsFor = botRuntime.settingsFor = () => ({
+    reply: { enabled: true, c2cEnabled: true },
+    imagegen: { source: 'native', baseUrl: 'https://example.invalid/v1', apiKey: 'fixture', model: 'paint' },
+    tools: { capabilities: { image_edit: true } },
+  });
+  runtime.messages = { save(row) { records.push(row); return { created: true }; } };
+  await transport.stop();
+  await transport.start();
+  const dispatch = event => {
+    const { msg } = dispatchEvent('C2C_MESSAGE_CREATE', { ...structuredClone(event), author: { user_openid: 'U1' } }, 'app-1');
+    return transport.bot.handleInboundMessage(msg);
+  };
+  async function merge(events, whileQueued) {
+    const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+    t.after(() => gate.resolve());
+    botRuntime.whenIdle = () => { entered.resolve(); return gate.promise; };
+    const active = dispatch({ id: 'active', content: '等待' });
+    await entered.promise;
+    const batch = events.map(dispatch);
+    await new Promise(resolve => setImmediate(resolve));
+    await whileQueued?.();
+    gate.resolve();
+    await Promise.all([active, ...batch]);
+    assert.equal(delivered.length, 2);
+    return delivered.at(-1);
+  }
+  const { mediaSamples } = await import('./qq-inbound.fixture.mjs');
+  const [a, b] = mediaSamples.find(s => s.label === '同名两张异图').event.attachments;
+  const make = (id, content, index, image) => ({
+    id, content, message_type: 103, message_scene: { ext: ['msg_idx=' + id + '-idx', 'ref_msg_idx=' + index] },
+    msg_elements: [{ msg_idx: index, content: '旧话' + index, attachments: [image] }],
+  });
+  return { ...rig, merge, make, a, b, dispatch, requests, records, services };
+}
+
+test('R3.1 私聊合并按原消息配对引用、语音和图片，首条目标只入箱一次', async t => {
+  const { merge, make, a, b, dispatch, delivered, requests, records, transport } = await privateBatchRig(t);
+  const first = make('one', '第一条', 'A', a);
+  first.attachments = [a];
+  const last = make('two', '第二条', 'B', b);
+  last.attachments = [{ content_type: 'audio/silk', asr_refer_text: '转写' }, a];
+  const result = await merge([first, last]);
+  assert.deepEqual(requests, ['A', 'A', 'B']);
+  assert.equal(result.replyTarget.msgId, 'one');
+  assert.equal(result.replyTarget.refIdx, 'one-idx');
+  assert.match(result.text, /旧话A.*第一条.*旧话B.*第二条.*转写/s);
+  assert.doesNotMatch(result.text, /synthetic|rkey|fileid/);
+  assert.equal(result.recallQuery, '第一条\n第二条 转写');
+  const files = result.referenceFiles;
+  assert.deepEqual(result.imageBlocks.map(block => block.attachment.attachmentId), ['A', 'A', 'B']);
+  assert.deepEqual(files.map(f => f.label), ['第1条·本条第1张', '第1条·引用第1张', '第2条·本条第1张', '第2条·引用第1张']);
+  assert.equal(files[0].path, files[1].path);
+  assert.notEqual(files[0].path, files[2].path);
+  assert.deepEqual([...result.text.matchAll(/^(?:  - )?Image: (.+)$/gm)].map(m => m[1]), files.map(f => f.path));
+  assert.deepEqual(records.map(r => r.messageId), ['active', 'one', 'two']);
+  assert.doesNotMatch(records[1].content, /第二条|旧话B/);
+  assert.doesNotMatch(records[2].content, /第一条|旧话A/);
+  await transport.stop();
+  await transport.start();
+  await dispatch(last);
+  await dispatch(first);
+  assert.equal(delivered.length, 2);
+  assert.equal(requests.length, 3);
+});
+
+test('R3.1 私聊合并后按每条原索引恢复直附和引用，冲突只影响对应消息', async t => {
+  const { merge, make, a, b, dispatch, delivered, requests } = await privateBatchRig(t);
+  const conflict = make('one', '第一条', 'A', a);
+  conflict.msg_elements[0].msg_idx = 'wrong';
+  conflict.attachments = [a];
+  const last = make('two', '第二条', 'B', b);
+  last.attachments = [b];
+  const result = await merge([conflict, last]);
+  assert.doesNotMatch(result.text, /旧话A/);
+  assert.match(result.text, /旧话B/);
+  assert.equal(result.referenceFiles.length, 3);
+  const [aa, bb, quoteB] = result.referenceFiles;
+  for (const [key, file] of [['one-idx', aa], ['two-idx', bb], ['B', quoteB], ['A', null]]) {
+    await dispatch({ id: 'check-' + key, content: '取这张', message_scene: { ext: ['ref_msg_idx=' + key] } });
+    assert.deepEqual(delivered.at(-1).referenceFiles.map(f => f.path), file ? [file.path] : [], key);
+  }
+  assert.deepEqual(requests, ['A', 'B']);
+});
+
+test('R3.1 私聊合并首条纯文本和后续引用保留缺位，引用旧命令不进召回', async t => {
+  const { merge, make, b, requests } = await privateBatchRig(t);
+  const last = make('two', '第二条', 'B', b);
+  last.msg_elements[0].content = '/reset';
+  last.msg_elements[0].attachments.unshift({ content_type: 'image/png', filename: 'missing.png' });
+  const result = await merge([{ id: 'one', content: '第一条' }, last]);
+  assert.equal(result.replyTarget.msgId, 'one');
+  assert.deepEqual(requests, ['B']);
+  assert.match(result.text, /第一条.*引用图片尚未取得.*\/reset.*第二条/s);
+  assert.equal(result.recallQuery, '第一条\n第二条');
+  assert.deepEqual(result.referenceFiles.map(f => !!f.path), [false, true]);
+});
+
+test('R3.1 私聊合并写权交接后只下载剩余引用，目标、图号和流水一起移到首条未投递消息', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.exec("INSERT INTO bots(id,name,created_at,updated_at) VALUES ('bot-1','fixture',0,0)");
+  const writer = createReplayGuard({ db, botId: 'bot-1' });
+  const { merge, make, a, b, requests, records } = await privateBatchRig(t, db);
+  const batch = [make('old', '被过滤', 'A', a), make('one', '第一条', 'B', b), make('two', '第二条', 'D', b)];
+  const result = await merge(batch, () => writer.submit('app-1', 'c2c:U1', 'old', async () => ({ ok: true })));
+  assert.equal(result.replyTarget.msgId, 'one');
+  assert.equal(result.replyTarget.refIdx, 'one-idx');
+  assert.deepEqual(requests, ['B', 'B']);
+  assert.deepEqual(result.referenceFiles.map(f => f.label), ['第1条·引用第1张', '第2条·引用第1张']);
+  assert.doesNotMatch(result.text, /被过滤|旧话A/);
+  assert.deepEqual(records.map(r => r.messageId), ['active', 'one', 'two']);
+  for (const { id } of batch) assert.equal(writer.status('app-1', 'c2c:U1', id), 'confirmed');
+});
+
+test('R3.1 私聊合并一条下载失败不影响下一条，内联和候选顺序独立', async t => {
+  const { merge, make, a, b, requests } = await privateBatchRig(t);
+  const failed = { ...a, url: a.url.replace('fileid=A', 'fileid=C') };
+  const result = await merge([make('one', '第一条', 'A', failed), make('two', '第二条', 'B', b)]);
+  assert.deepEqual(requests, ['C', 'B']);
+  assert.deepEqual(result.referenceFiles.map(f => !!f.path), [false, true]);
+  assert.deepEqual(result.imageBlocks.map(block => block.attachment.attachmentId), ['B']);
+  assert.match(result.text, /引用图片尚未取得.*第一条.*旧话B.*第二条/s);
+});
+
+test('R3.1 私聊合并明确他人图只供本次引用，后续缺作者的同索引不能借用', async t => {
+  const { merge, make, a, b, dispatch, delivered, requests } = await privateBatchRig(t);
+  const first = make('one', '第一条', 'A', a);
+  first.msg_elements[0].author = { user_openid: 'other' };
+  const last = make('two', '第二条', 'B', b);
+  const result = await merge([first, last]);
+  assert.deepEqual(requests, ['A', 'B']);
+  assert.equal(result.referenceFiles.length, 2);
+  for (const [key, count] of [['A', 0], ['B', 1]]) {
+    await dispatch({ id: 'again-' + key, content: '这张', message_scene: { ext: ['ref_msg_idx=' + key] } });
+    assert.equal(delivered.at(-1).referenceFiles.length, count, key);
+  }
+});
+
+test('R3.1 私聊合并连续引用原图和同批直附，后续引用只有语音也能按原索引恢复', async t => {
+  const { merge, a, b, requests } = await privateBatchRig(t);
+  const first = { id: 'one', content: '第一条', message_scene: { ext: ['msg_idx=X'] }, attachments: [a] };
+  const second = { id: 'two', content: '第二条', message_scene: { ext: ['msg_idx=Y'] }, attachments: [b] };
+  const third = { id: 'three', content: '', message_scene: { ext: ['ref_msg_idx=X'] },
+    attachments: [{ content_type: 'audio/silk', asr_refer_text: '用这张' }] };
+  const result = await merge([first, second, third]);
+  assert.deepEqual(requests, ['A', 'B']);
+  assert.equal(result.recallQuery, '第一条\n第二条\n用这张');
+  const files = result.referenceFiles;
+  assert.equal(files.length, 3);
+  assert.equal(files[2].path, files[0].path);
+  assert.match(files[2].label, /第3条.*引用第1张.*近期恢复/);
+});
+
+test('R3.1 私聊合并保留只有引用附件的后续消息，逐条重放不重复入箱', async t => {
+  const { merge, make, b, requests, records, transport, dispatch, delivered } = await privateBatchRig(t);
+  const last = make('two', '', 'B', b);
+  const result = await merge([{ id: 'one', content: '看后面这张图' }, last]);
+  assert.deepEqual(requests, ['B']);
+  assert.equal(result.recallQuery, '看后面这张图');
+  assert.equal(result.referenceFiles[0].label, '第2条·引用第1张');
+  assert.deepEqual(records.map(r => r.messageId), ['active', 'one', 'two']);
+  await transport.stop();
+  await transport.start();
+  await dispatch(last);
+  assert.equal(delivered.length, 2);
+  assert.deepEqual(requests, ['B']);
+});
+
+async function adaptiveQuoteRig(t, options = {}) {
+  const cwd = mkdtempSync(join(tmpdir(), 'buddy-adaptive-quotes-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const requests = [], rows = [];
+  t.mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+  t.mock.method(dns, 'resolve6', async () => []);
+  t.mock.method(globalThis, 'fetch', async url => {
+    const id = new URL(url).searchParams.get('fileid');
+    requests.push(id);
+    if (id === 'C') return new Response(null, { status: 403 });
+    return new Response(Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d', 'hex'), Buffer.from(id)]));
+  });
+  const rig = await sdkInboundRig(t, { cwd, flow: { append(row) { rows.push(row); return { created: true }; } }, ...options });
+  const { transport, runtime, botRuntime, dispatchEvent } = rig;
+  const state = { profile: 'profile', epoch: 0, appId: 'app-1' };
+  const getBot = runtime.config.getBot;
+  runtime.config.getBot = id => ({ ...getBot(id), appId: state.appId });
+  runtime.config.resolveProfile = () => ({ profile: { id: state.profile } });
+  botRuntime.readEpoch = () => state.epoch;
+  const settings = botRuntime.settingsFor();
+  settings.reply = { enabled: true, mode: 'adaptive', debounceMs: 0, cooldownMs: 0 };
+  settings.model = { provider: 'fixture', model: 'vision' };
+  settings.imagegen = { source: 'native', baseUrl: 'https://example.invalid/v1', apiKey: 'fixture', model: 'paint' };
+  settings.tools = { capabilities: { image_edit: true } };
+  botRuntime.readSettingsFor = botRuntime.settingsFor;
+  const services = {
+    attachments: { saveImage: async ({ data }) => ({ attachmentId: String.fromCharCode(data.at(-1)) }) },
+    llm: { resolveModelInfo: async () => ({ inputModalities: ['image'] }) },
+  };
+  botRuntime.host.ctx.get = name => services[name];
+  function dispatch(event, sender = 'M1', type = 'GROUP_MESSAGE_CREATE') {
+    const { msg } = dispatchEvent(type, { ...structuredClone(event), group_openid: 'G1', author: { member_openid: sender } }, 'app-1');
+    return transport.bot.handleInboundMessage(msg);
+  }
+  const { mediaSamples } = await import('./qq-inbound.fixture.mjs');
+  const [a, b] = mediaSamples.find(s => s.label === '同名两张异图').event.attachments;
+  const make = (id, index, files, content = '看这张？') => ({
+    id, content, message_type: 103, message_scene: { ext: ['msg_idx=own-' + id, 'ref_msg_idx=' + index] },
+    msg_elements: [{ msg_idx: index, content: '原文' + index, attachments: files }],
+  });
+  return { ...rig, rows, state, settings, services, requests, dispatch, make, a, b };
+}
+
+test('R3.2 自适应群聊保留不同成员的引用，只有末条进入内联和绘图，跨连接不重复下载或投递', async t => {
+  const { rows, transport, requests, delivered, dispatch, make, a, b } = await adaptiveQuoteRig(t);
+  const history = make('one', 'A', [a], '第一条');
+  history.msg_elements[0].content = '/reset <@app-1> 旧话';
+  history.msg_elements[0].author = { member_openid: 'author-A' };
+  history.attachments = [a];
+  const current = make('two', 'B', [b]);
+  current.msg_elements[0].author = { member_openid: 'author-B' };
+  current.attachments = [{ content_type: 'image/png' }, b];
+  await dispatch(history);
+  await dispatch(current, 'M2');
+  assert.equal(delivered.length, 0);
+  await t.waitFor(() => assert.equal(delivered.length, 1));
+  const result = delivered[0];
+  assert.deepEqual(requests, ['B']);
+  assert.match(result.text, /M1.*引用 author-A.*旧话.*第一条.*Current message.*引用 author-B.*原文B.*M2.*看这张/s);
+  assert.equal(result.recallQuery, '看这张？');
+  assert.equal(result.senderId, 'M2');
+  assert.equal(result.replyTarget.msgId, 'two');
+  assert.equal(result.replyTarget.refIdx, 'own-two');
+  assert.deepEqual(result.imageBlocks.map(block => block.attachment.attachmentId), ['B']);
+  assert.deepEqual(result.referenceFiles.map(f => [f.label, !!f.path]), [
+    ['本条第1张', false], ['本条第2张', true], ['引用第1张', true],
+  ]);
+  assert.equal(result.referenceFiles[1].path, result.referenceFiles[2].path);
+  assert.equal(transport.imageRequests.hasCachedQuote('group:G1', 'M2', 'own-one'), false);
+  assert.equal(transport.imageRequests.hasCachedQuote('group:G1', 'M2', 'own-two'), true);
+  assert.equal(transport.imageRequests.hasCachedQuote('group:G1', 'M2', 'B'), false);
+  assert.equal(rows.length, 2);
+  assert.doesNotMatch([result.text, ...rows.map(row => row.content)].join(' '), /rkey|fileid|synthetic|multimedia/);
+  await transport.stop();
+  await transport.start();
+  await dispatch(history);
+  await dispatch(current, 'M2');
+  await dispatch({ id: 'fresh', content: '新问题？' });
+  await t.waitFor(() => assert.equal(delivered.length, 2));
+  assert.doesNotMatch(delivered[1].text, /旧话|第一条|原文B/);
+  assert.deepEqual(requests, ['B']);
+});
+
+test('R3.2 自适应写权交接移除末条后只取剩余发言人的引用图', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.exec("INSERT INTO bots(id,name,created_at,updated_at) VALUES ('bot-1','fixture',0,0)");
+  const writer = createReplayGuard({ db, botId: 'bot-1' });
+  const { botRuntime, dispatch, make, a, b, requests, delivered } = await adaptiveQuoteRig(t, { db });
+  const open = botRuntime.getOrCreate;
+  botRuntime.getOrCreate = async peer => {
+    botRuntime.getOrCreate = open;
+    await writer.submit('app-1', peer, 'old', async () => ({ ok: true }));
+    return open(peer);
+  };
+  await dispatch(make('new', 'A', [a]));
+  await dispatch(make('old', 'B', [b]), 'M2');
+  await t.waitFor(() => assert.equal(delivered.length, 1));
+  assert.deepEqual(requests, ['A']);
+  assert.equal(delivered[0].replyTarget.refIdx, 'own-new');
+  assert.equal(delivered[0].senderId, 'M1');
+  assert.doesNotMatch(delivered[0].text, /原文B|M2/);
+  assert.equal(writer.status('app-1', 'group:G1', 'new'), 'confirmed');
+});
+
+for (const [field, replacement] of [['epoch', 1], ['profile', 'other'], ['appId', 'another']]) {
+  test('R3.2 自适应等待期间作用域变化，旧消息不能合入新批次 · ' + field, async t => {
+    const { state, requests, delivered, dispatch, make, a, b } = await adaptiveQuoteRig(t);
+    await dispatch(make('old', 'A', [a], '旧问题？'));
+    state[field] = replacement;
+    await dispatch(make('new', 'B', [b], '新问题？'), 'M2');
+    if (field === 'appId') {
+      await new Promise(resolve => setTimeout(resolve, 60));
+      assert.deepEqual(requests, []);
+      assert.equal(delivered.length, 0);
+    } else {
+      await t.waitFor(() => assert.equal(delivered.length, 1));
+      assert.doesNotMatch(delivered[0].text, /旧问题|原文A/);
+      assert.deepEqual(requests, ['B']);
+    }
+  });
+}
+
+test('R3.2 自适应积压后换档，立即提及不能借旧群历史或旧引用正文', async t => {
+  const { state, delivered, dispatch, settings } = await adaptiveQuoteRig(t);
+  settings.reply.debounceMs = 30000;
+  await dispatch({ id: 'old', content: '旧档原文', message_scene: { ext: ['msg_idx=old-slot'] } });
+  state.profile = 'new';
+  await dispatch({ id: 'now', content: '<@app-1> 本次提及', message_scene: { ext: ['ref_msg_idx=old-slot'] } },
+    'M2', 'GROUP_AT_MESSAGE_CREATE');
+  assert.equal(delivered.length, 1);
+  assert.doesNotMatch(delivered[0].text, /旧档原文|Chat history|引用 M1/);
+  assert.match(delivered[0].text, /本次提及/);
+});
+
+test('R3.2 自适应末条图片内联期间换档，不能把旧图交给新档', async t => {
+  const { state, services, requests, delivered, dispatch, make, b } = await adaptiveQuoteRig(t);
+  const saved = Promise.withResolvers();
+  services.attachments.saveImage = async () => {
+    state.profile = 'new';
+    saved.resolve();
+    return { attachmentId: 'fixture' };
+  };
+  await dispatch(make('old', 'B', [b]));
+  await t.waitFor(() => assert.equal(state.profile, 'new'));
+  await saved.promise;
+  assert.deepEqual(requests, ['B']);
+  assert.equal(delivered.length, 0);
+  await dispatch({ id: 'fresh', content: '新问题？' });
+  await t.waitFor(() => assert.equal(delivered.length, 1));
+  assert.equal(delivered[0].replyTarget.msgId, 'fresh');
+  assert.deepEqual(delivered[0].referenceFiles, []);
+});
+
+test('R3.2 自适应只有原作者能按明确引用补图，影子开关不改变投递与下载', async t => {
+  const summaries = [];
+  for (const onNodeComparison of [undefined, value => summaries.push(value)]) {
+    const { dispatch, make, a, delivered, requests, settings } = await adaptiveQuoteRig(t, { onNodeComparison });
+    // 先在普通提及模式收到一张未触发的群图，随后打开自适应模式。
+    settings.reply.mode = 'mention';
+    await dispatch({ id: 'original', message_scene: { ext: ['msg_idx=A'] }, content: '原图', attachments: [a] });
+    assert.equal(requests.length, 0);
+    settings.reply.mode = 'adaptive';
+    await dispatch(make('other', 'A', []), 'M2');
+    await t.waitFor(() => assert.equal(delivered.length, 1));
+    assert.deepEqual(delivered[0].referenceFiles, []);
+    assert.equal(requests.length, 0);
+    await dispatch(make('mine', 'A', []));
+    await t.waitFor(() => assert.equal(delivered.length, 2));
+    assert.deepEqual(requests, ['A']);
+    const [file] = delivered[1].referenceFiles;
+    assert.equal(file.label, '引用第1张');
+    assert.ok(file.path);
+    await dispatch(make('again', 'A', []));
+    await t.waitFor(() => assert.equal(delivered.length, 3));
+    assert.equal(delivered[2].referenceFiles[0].path, file.path);
+    assert.deepEqual(requests, ['A']);
+    assert.deepEqual(delivered.map(d => d.replyTarget.msgId), ['other', 'mine', 'again']);
+  }
+  assert.equal(summaries.length, 4);
+  assert.doesNotMatch(JSON.stringify(summaries), /rkey|synthetic|fileid|原文A|M1|M2/);
+});
+
+test('R3.2 自适应末条索引冲突时保留直附，不用其他发言人或错误引用图片补位', async t => {
+  const { dispatch, make, a, b, delivered, requests } = await adaptiveQuoteRig(t);
+  await dispatch(make('first', 'A', [a]), 'M1');
+  const last = make('last', 'B', [a]);
+  last.msg_elements[0].msg_idx = 'A';
+  last.attachments = [b];
+  await dispatch(last, 'M2');
+  await t.waitFor(() => assert.equal(delivered.length, 1));
+  assert.deepEqual(requests, ['B']);
+  assert.match(delivered[0].text, /原文A.*Current message.*M2/s);
+  assert.doesNotMatch(delivered[0].text, /原文B/);
+  assert.deepEqual(delivered[0].referenceFiles.map(f => f.label), ['本条第1张']);
+  assert.deepEqual(delivered[0].imageBlocks.map(block => block.attachment.attachmentId), ['B']);
+});
+
+// 使用网关的原始交付对象和实际注册的工具。只模拟宿主认领、附件保存和模型返回。
+async function visionTurn(rig, delivery) {
+  const { createToolFactory } = await import('../lib/tools/index.js');
+  const { addActivation } = await import('../lib/tools/activation.js');
+  const { botRuntime, runtime, services, transport } = rig;
+  const { peer, replyTarget, referenceFiles, senderId } = delivery;
+  const record = botRuntime.sessions.get(peer);
+  const routes = record.replyRoutes = createReplyRoutes();
+  const calls = [];
+  botRuntime.transport = transport;
+  runtime.oneShot = { async generate(args) {
+    calls.push(args);
+    return { ok: true, text: args.images[0].attachmentId };
+  } };
+  let tool;
+  const factory = createToolFactory({ runtime, ctx: botRuntime.host.ctx, logger: createFakeLogger() });
+  const name = 'qqbot_describe_image';
+  addActivation(botRuntime, peer, { tools: [name] });
+  const agentCtx = { tools: { register(def) { if (def.name === name) tool = def; } } };
+  await factory({ agent: record.agent, runtime: botRuntime, agentCtx, peer, settings: botRuntime.settingsFor(peer) });
+  assert.ok(tool);
+  routes.register('id', replyTarget, null, { referenceFiles, senderId });
+  routes.start(1);
+  const claim = () => routes.claim({ id: 'id', source: { kind: 'user' } });
+  const run = (image, agent = record.agent) => tool.execute({ image }, { agent });
+  const view = (image, extra = {}) => tool.execute({ image, mode: 'view', ...extra }, { agent: record.agent });
+  return { calls, routes, claim, run, services, view, tool };
+}
+
+for (const scope of ['group', 'c2c']) test('R3.3 同一批媒体按原编号内联、识图和读取改图素材 · ' + scope, async t => {
+  const { mediaSamples } = await import('./qq-inbound.fixture.mjs');
+  const { fileReference } = await import('../lib/qq/image-references.js');
+  const { inlineChoices } = await import('../lib/core/user-input.js');
+  const rig = await adaptiveQuoteRig(t);
+  const { delivered, botRuntime, transport, services, requests, dispatchEvent } = rig;
+  for (const [i, { event, media, label }] of mediaSamples.entries()) {
+    const { msg } = dispatchEvent(scope === 'group' ? 'GROUP_AT_MESSAGE_CREATE' : 'C2C_MESSAGE_CREATE',
+      immediateEvent(event, scope, 'vision-' + i, scope + '-' + i), 'app-1');
+    const start = requests.length;
+    await transport.bot.handleInboundMessage(msg);
+    const delivery = delivered.at(-1);
+    const { imageBlocks, referenceFiles } = delivery;
+    const { run, claim, calls } = await visionTurn(rig, delivery);
+    claim();
+    const unique = [...new Set(referenceFiles.map(f => f.path).filter(Boolean))];
+    assert.equal(imageBlocks.length, unique.length, label);
+    const mapping = inlineChoices(imageBlocks, referenceFiles);
+    for (const [j, path] of unique.entries()) {
+      const numbers = referenceFiles.flatMap((f, k) => f.path === path ? [k + 1] : []);
+      assert.ok(mapping.includes('第' + (j + 1) + '张对应编号' + numbers.join('和')), label);
+      assert.equal(imageBlocks[j].attachment.attachmentId, media.positions[numbers[0] - 1], label);
+    }
+    assert.equal(referenceFiles.length, media.positions.length);
+    for (const [j, file] of referenceFiles.entries()) {
+      const image = String(j + 1);
+      const edit = () => fileReference(services.attachments, join(botRuntime.cwd, 'media'), file);
+      if (media.positions[j] === '-') {
+        await assert.rejects(run(image), /编号不可用/);
+        await assert.rejects(edit());
+      } else {
+        const result = await run(image);
+        assert.equal(result.image, image);
+        assert.equal(result.text, media.positions[j], label);
+        assert.equal((await edit()).ref.attachmentId, result.text);
+        assert.doesNotMatch(JSON.stringify(result), /fileid|rkey|media\//);
+      }
+    }
+    assert.equal(calls.length, new Set(media.positions.replaceAll('-', '')).size);
+    assert.equal(requests.slice(start).join(''), media.requests, label);
+  }
+});
+
+test('R3.3 自适应独立识图只允许认领的末条，拒绝越界、错误回合、撤权和缓存串用', async t => {
+  const rig = await adaptiveQuoteRig(t);
+  const { settings, make, dispatch, a, b, state, delivered, requests } = rig;
+  settings.vision = { mode: 'dedicated' };
+  settings.tools.capabilities.image_edit = false;
+  await dispatch({ id: 'first', content: '上一条', attachments: [a] });
+  await dispatch(make('second', 'Q', [b]), 'M2');
+  await t.waitFor(() => assert.equal(delivered.length, 1));
+  const delivery = delivered[0];
+  assert.deepEqual(delivery.imageBlocks, []);
+  const { run, calls, claim, routes } = await visionTurn(rig, delivery);
+  const denied = async (id = '1', agent) => assert.rejects(run(id, agent), /编号不可用/);
+  await denied();
+  claim();
+  await denied('1', {});
+  for (const id of ['0', '01', '-1', '1.0', '2', '1e0', '1 ', delivery.referenceFiles[0].path, delivery.referenceFiles[0].url]) await denied(id);
+  assert.equal(calls.length, 0);
+  assert.equal((await run('1')).text, 'B');
+  assert.equal((await run('1')).text, 'B');
+  for (const [object, key, value] of [[state,'profile','new'], [state,'epoch',1], [state,'appId','other'],
+    [settings.tools,'deny',['qqbot_describe_image']], [settings.reply,'enabled',false], [settings.tools.capabilities,'vision',false]]) {
+    const prior = object[key];
+    object[key] = value;
+    await denied();
+    object[key] = prior;
+  }
+  writeFileSync(delivery.referenceFiles[0].path, Buffer.from('89504e470d0a1a0a0000000d41', 'hex'));
+  await denied();
+  routes.claim({ id: 'web', source: { kind: 'user' } });
+  assert.equal(routes.imageInput(), undefined);
+  await denied();
+  routes.end(1);
+  await denied();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(requests, ['B']);
+});
+
+test('R3.3 合并私聊从第一条到末条共用一张编号表，首条缺位不挤掉引用', async t => {
+  const rig = await privateBatchRig(t);
+  rig.botRuntime.readEpoch = () => 0;
+  const { make, merge, a, b } = rig;
+  const first = make('one', '第一条', 'A', a);
+  first.attachments = [{ content_type: 'image/png' }];
+  const second = make('two', '第二条', 'B', b);
+  second.attachments = [b];
+  const result = await merge([first, second]);
+  const { run, claim, calls } = await visionTurn(rig, result);
+  claim();
+  await assert.rejects(run('1'), /编号不可用/);
+  for (const [image, expected] of [['2','A'], ['3','B'], ['4','B']]) assert.equal((await run(image)).text, expected);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(rig.requests, ['A','B']);
+});
+
+test('R3.4 未触发群历史保留逐条引用、纯图与缺位，不回看旧图或转移回复目标', async t => {
+  const { settings, dispatch, make, a, b, delivered, requests, rows } = await adaptiveQuoteRig(t);
+  settings.reply.mode = 'mention';
+  const first = make('first', 'first-quote', [a, { content_type: 'image/png' }], '我的回复');
+  first.msg_elements[0].author = { member_openid: 'original' };
+  await dispatch(first, 'M1');
+  await dispatch({ id: 'only-image', content: '', attachments: [b] }, 'M2');
+  assert.equal(delivered.length, 0);
+  await dispatch({ id: 'now', content: '<@app-1> 说说刚才的话' }, 'M3', 'GROUP_AT_MESSAGE_CREATE');
+  assert.equal(delivered.length, 1);
+  assert.match(delivered[0].text, /M1.*引用 original.*原文first-quote.*我的回复.*M2.*图片.*Current message.*M3/s);
+  assert.equal((delivered[0].text.match(/引用图片/g) ?? []).length, 2);
+  assert.equal(delivered[0].replyTarget.msgId, 'now');
+  assert.equal(delivered[0].recallQuery, '说说刚才的话');
+  assert.deepEqual(delivered[0].imageBlocks, []);
+  assert.deepEqual(delivered[0].referenceFiles, []);
+  assert.equal(rows.length, 3);
+  assert.deepEqual(requests, []);
+  assert.doesNotMatch(JSON.stringify(rows) + delivered[0].text, /rkey|fileid|synthetic|multimedia|same\.jpg/);
+});
+
+test('R3.4 自适应批次逐人记录本条与引用，关闭流水后即时和自适应都不再记录', async t => {
+  const rig = await adaptiveQuoteRig(t);
+  const { runtime, settings, transport, delivered, dispatch, make, a, b, rows } = rig;
+  const logged = [];
+  runtime.messages = { save(row) { logged.push(row); return { created: true }; } };
+  await transport.stop();
+  await transport.start();
+  const first = make('one', 'A', [a], '甲的回答');
+  first.attachments = [b];
+  await dispatch(first, 'M1');
+  await dispatch(make('two', 'B', [b]), 'M2');
+  await t.waitFor(() => assert.equal(delivered.length, 1));
+  assert.deepEqual(logged.map(item => [item.messageId, item.senderId]), [['one', 'M1'], ['two', 'M2']]);
+  assert.deepEqual(logged.map(item => item.content), rows.map(item => item.content));
+  assert.doesNotMatch(JSON.stringify(logged), /Chat history|private|rkey|fileid|\/media\/|same\.jpg/);
+  settings.messages = { enabled: false };
+  await dispatch({ id: 'three', content: '你好？' });
+  await t.waitFor(() => assert.equal(delivered.length, 2));
+  await dispatch({ id: 'four', content: '<@app-1> 你好' }, 'M2', 'GROUP_AT_MESSAGE_CREATE');
+  assert.equal(delivered.length, 3);
+  assert.equal(logged.length, 2);
+  assert.equal(rows.length, 2);
+});
+
+test('R3.4 混合视觉主模型先看引用原图，点名精读才请求独立视觉，历史占位不能授权', async t => {
+  const rig = await adaptiveQuoteRig(t);
+  const { dispatch, make, a, b, settings, requests, delivered } = rig;
+  settings.vision = { mode: 'llm', provider: 'fixture', model: 'ocr', inlineMaxImages: 1 };
+  settings.reply.mode = 'mention';
+  settings.tools.capabilities.image_edit = false;
+  await dispatch({ id: 'old', content: '', attachments: [a] });
+  await dispatch(make('now', 'B', [b, a], '<@app-1> 看第一张，再精读第二张'), 'M2', 'GROUP_AT_MESSAGE_CREATE');
+  const result = delivered[0];
+  assert.deepEqual(result.imageBlocks.map(block => block.attachment.attachmentId), ['B']);
+  assert.deepEqual(result.referenceFiles.map(file => file.label), ['引用第1张', '引用第2张']);
+  assert.deepEqual(requests, ['B', 'A']);
+  const { claim, calls, run } = await visionTurn(rig, result);
+  claim();
+  assert.equal(calls.length, 0);
+  await assert.rejects(run('3'), /编号不可用/);
+  assert.equal((await run('2')).text, 'A');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].model, 'ocr');
+  assert.deepEqual(requests, ['B', 'A']);
+});
+
+async function reviewRig(t) {
+  const rig = await adaptiveQuoteRig(t);
+  rig.settings.reply.mode = 'mention';
+  rig.settings.tools.capabilities.image_edit = false;
+  rig.say = async (id, content, extra = {}, sender = 'M1') => {
+    await rig.dispatch({ id, ...extra, content: '<@app-1> ' + content }, sender, 'GROUP_AT_MESSAGE_CREATE');
+    assert.equal(rig.delivered.at(-1)?.replyTarget.msgId, id);
+    return rig.delivered.at(-1);
+  };
+  return rig;
+}
+
+test('R4.1 关改图后同名图片仅本人能按需回看，换代不复活', async t => {
+  const rig = await reviewRig(t);
+  const { say, a, b, state } = rig;
+  await say('photos', '图', { attachments: [a, b] });
+  assert.equal((await say('other', '刚才那张', {}, 'M2')).referenceFiles.length, 0);
+  const turn = await say('self', '刚才那张');
+  assert.equal(turn.imageBlocks.length, 0);
+  assert.equal(turn.referenceFiles.length, 2);
+  const { run, claim } = await visionTurn(rig, turn);
+  await assert.rejects(run('1'), /编号不可用/);
+  claim();
+  assert.equal((await run('2')).text, 'B');
+  assert.equal((await run('1')).text, 'A');
+  state.epoch++;
+  await assert.rejects(run('2'), /编号不可用/);
+  assert.equal((await say('next', '刚才那张')).referenceFiles.length, 0);
+  assert.deepEqual(rig.requests, ['A', 'B']);
+});
+
+test('R4.1 上一条引用的第二张保留缺位，明确他人引用不能借旧图', async t => {
+  const rig = await reviewRig(t);
+  const { say, make, b, a } = rig;
+  const quote = make('q1', 'old', [{ content_type: 'image/png' }, b]);
+  quote.msg_elements[0].author = { member_openid: 'M1' };
+  await say('q1', '看看', quote);
+  const turn = await say('again', '上一条引用的第二张');
+  assert.equal(turn.referenceFiles.length, 2);
+  assert.match(turn.referenceFiles[1].label, /引用.*第2张/);
+  const { run, claim } = await visionTurn(rig, turn);
+  claim();
+  await assert.rejects(run('1'), /编号不可用/);
+  assert.equal((await run('2')).text, 'B');
+  const other = make('q2', 'other', [a]);
+  other.msg_elements[0].author = { member_openid: 'M2' };
+  await say('q2', '看看', other);
+  assert.equal((await say('later', '上一条引用的第二张')).referenceFiles.length, 0);
+});
+
+test('R4.1 RC.3 工具管线只向主模型补入选中图，与本轮内联合计限额', async t => {
+  const { ToolExecutionPipeline } = await import('@deepseek-ai/dsh-tools/pipeline');
+  const rig = await reviewRig(t);
+  const { say, a, b, services, settings } = rig;
+  const saved = [];
+  services.attachments.saveImage = async ({ data, mediaType }) => {
+    const attachmentId = String.fromCharCode(data.at(-1));
+    saved.push(attachmentId);
+    return { attachmentId, mediaType, bytes: data.length, width: 1, height: 2, name: 'private.png' };
+  };
+  settings.vision = { inlineMaxImages: 2 };
+  await say('photos', '两张图', { attachments: [a, b] });
+  const turn = await say('ask', '和刚才的第二张图比一下', { attachments: [a] });
+  assert.equal(turn.imageBlocks.length, 1);
+  assert.equal(turn.referenceFiles.length, 3);
+  const { view, tool, claim, calls } = await visionTurn(rig, turn);
+  claim();
+  for (const extra of [{ peer: 'x' }, { path: '/tmp/x' }, { attachmentId: 'A' }, { url: 'https://example.invalid' }]) {
+    await assert.rejects(view('3', extra), /编号不可用/);
+  }
+  assert.deepEqual(saved, ['A', 'B', 'A']);
+  const value = await view('3');
+  const pipeline = new ToolExecutionPipeline({}, {});
+  const result = pipeline.createSuccessResult({ token: {}, arguments: { mode: 'view', image: '3' } }, tool, value);
+  assert.deepEqual(result.content.map(c => c.type), ['text', 'image']);
+  assert.equal(result.content[1].attachment.attachmentId, 'B');
+  assert.doesNotMatch(JSON.stringify(result), /private|fileid|rkey|media\//);
+  await assert.rejects(view('2'), /精读/);
+  assert.deepEqual(saved, ['A', 'B', 'A', 'B']);
+  assert.equal(calls.length, 0);
+});
+
+test('R4.1 独立模式和纯文字路由可精读，异步撤权后不交付原图', async t => {
+  const rig = await reviewRig(t);
+  const { say, a, settings, services, state } = rig;
+  await say('photo', '图', { attachments: [a] });
+  const { view, claim, run, calls } = await visionTurn(rig, await say('ask', '刚才那张'));
+  claim();
+  settings.vision = { mode: 'dedicated' };
+  await assert.rejects(view('1'), /精读/);
+  assert.equal((await run('1')).text, 'A');
+  settings.vision = {};
+  services.llm.resolveModelInfo = async () => ({ inputModalities: ['text'] });
+  await assert.rejects(view('1'), /精读/);
+  services.llm.resolveModelInfo = async () => ({ inputModalities: ['image'] });
+  services.attachments.saveImage = async ({ data, mediaType }) => {
+    state.profile = 'new';
+    return { attachmentId: 'A', mediaType, bytes: data.length, width: 1, height: 1 };
+  };
+  await assert.rejects(view('1'), /编号不可用/);
+  state.profile = 'profile';
+  await assert.rejects(run('1'), /编号不可用/);
+  assert.equal(calls.length, 1);
+});
+
+test('R4.1 自适应历史图不预取，原作者明确引用才按原索引取图', async t => {
+  const { dispatch, a, requests, delivered, settings, make } = await adaptiveQuoteRig(t);
+  settings.tools.capabilities.image_edit = false;
+  await dispatch({ id: 'old', content: '留一张', message_scene: { ext: ['msg_idx=old-photo'] }, attachments: [a] });
+  await dispatch({ id: 'now', content: '现在呢？' }, 'M2');
+  await t.waitFor(() => assert.equal(delivered.length, 1));
+  assert.deepEqual(requests, []);
+  assert.match(delivered[0].text, /M1.*图片/s);
+  await dispatch(make('quote', 'old-photo', [], '<@app-1> 看这张'), 'M1', 'GROUP_AT_MESSAGE_CREATE');
+  assert.deepEqual(requests, ['A']);
+  assert.equal(delivered.at(-1).imageBlocks[0].attachment.attachmentId, 'A');
+});
+
+test('R4.1 仅识图时明确引用同一旧图不重复下载，不借给他人', async t => {
+  const { say, dispatch, make, a, requests } = await reviewRig(t);
+  await dispatch({ id: 'old', content: '原图', message_scene: { ext: ['msg_idx=pic'] }, attachments: [a] });
+  const quote = id => make(id, 'pic', []);
+  const first = await say('one', '看看', quote('one'));
+  assert.equal(first.referenceFiles.length, 1);
+  const second = await say('two', '再看', quote('two'));
+  assert.equal(second.referenceFiles[0].path, first.referenceFiles[0].path);
+  assert.equal((await say('three', '我也看', quote('three'), 'M2')).referenceFiles.length, 0);
+  assert.deepEqual(requests, ['A']);
+});
+
+for (const type of ['GROUP_AT_MESSAGE_CREATE', 'C2C_MESSAGE_CREATE', 'GROUP_MESSAGE_CREATE']) {
+  test('R4.2 分入口切换引用图文展示，回退不重放 · ' + type, async t => {
+    const { inlineSamples } = await import('./qq-inbound.fixture.mjs');
+    const event = inlineSamples.find(s => s.label === '引用图文逆序').event;
+    const entries = new Set([type === 'C2C_MESSAGE_CREATE' ? 'GROUP_AT_MESSAGE_CREATE' : 'C2C_MESSAGE_CREATE']);
+    const { requests, delivered, dispatchEvent, transport } = await adaptiveQuoteRig(t, { nodeQuoteEntries: entries });
+    const scope = type === 'C2C_MESSAGE_CREATE' ? 'c2c' : 'group';
+    const input = async (id, conflict = false) => {
+      const raw = immediateEvent(event, scope, id, 'dest');
+      if (type === 'GROUP_MESSAGE_CREATE') raw.content = '看看这两张？';
+      if (conflict) raw.message_scene.ext.push('ref_msg_idx=B');
+      const { msg } = dispatchEvent(type, raw, 'app-1');
+      await transport.bot.handleInboundMessage(msg);
+    };
+    const deliver = async (id, n) => {
+      await input(id);
+      await t.waitFor(() => assert.equal(delivered.length, n));
+      const result = delivered.at(-1);
+      assert.equal(result.replyTarget.msgId, id);
+      assert.equal(result.replyTarget.targetId, 'dest');
+      assert.deepEqual(result.referenceFiles.map(file => file.label), ['引用第1张', '引用第2张']);
+      assert.deepEqual(requests, Array(n).fill(['A','B']).flat());
+      return result.text;
+    };
+    const ordered = /前\[引用第2张\]中\[引用第1张\]后/;
+    assert.doesNotMatch(await deliver('before', 1), ordered);
+    entries.clear();
+    entries.add(type);
+    const active = await deliver('active', 2);
+    assert.match(active, ordered);
+    assert.doesNotMatch(active, /attachmentIndex|rkey|fileid/);
+    entries.clear();
+    await input('active');
+    assert.doesNotMatch(await deliver('after', 3), ordered);
+    entries.add(type);
+    await input('conflict', true);
+    await t.waitFor(() => assert.equal(delivered.length, 4));
+    assert.equal(delivered.at(-1).referenceFiles.length, 0);
+    assert.doesNotMatch(delivered.at(-1).text, ordered);
+    assert.equal(requests.length, 6);
+  });
+}
+
+async function mixedEvents() {
+  const { inlineSamples } = await import('./qq-inbound.fixture.mjs');
+  const event = label => structuredClone(inlineSamples.find(s => s.label === label).event);
+  return { current: event('本条图文逆序'), quoted: event('引用图文逆序') };
+}
+const mixedCurrent = /前\[本条第2张\]中\[本条第1张\]后/;
+const mixedQuote = /前\[引用第2张\]中\[引用第1张\]后/;
+
+test('R4.2 本条混排按原图号展示，移除入口后不重投，召回只含原话', async t => {
+  const { current } = await mixedEvents();
+  const type = 'GROUP_AT_MESSAGE_CREATE';
+  const entries = new Set(['C2C_MESSAGE_CREATE']);
+  const { dispatch, delivered, requests, rows } = await adaptiveQuoteRig(t, { nodeMessageEntries: entries });
+  const send = id => dispatch({ ...current, id, content: '<@app-1> ' + current.content }, 'M1', type);
+  await send('before');
+  assert.doesNotMatch(delivered[0].text, mixedCurrent);
+  entries.add(type);
+  await send('on');
+  const result = delivered[1];
+  assert.match(result.text, mixedCurrent);
+  assert.doesNotMatch(result.text, /attachmentIndex|<@app-1>|rkey|fileid/);
+  assert.equal(result.recallQuery, '前 中 后');
+  assert.deepEqual(result.referenceFiles.map(f => f.label), ['本条第1张', '本条第2张']);
+  assert.deepEqual(result.imageBlocks.map(b => b.attachment.attachmentId), ['A', 'B']);
+  assert.match(rows[1].content, mixedCurrent);
+  entries.clear();
+  await send('on');
+  await send('off');
+  assert.equal(delivered.length, 3);
+  assert.doesNotMatch(delivered[2].text, mixedCurrent);
+  assert.equal(requests.join(''), 'ABABAB');
+});
+
+test('R4.2 私聊合并混排按各自条目展示，排队中回退不改变已接收消息', async t => {
+  const { current, quoted } = await mixedEvents();
+  const entries = new Set(['C2C_MESSAGE_CREATE']);
+  const { merge, requests, records, dispatch, delivered } = await privateBatchRig(t, undefined,
+    { nodeMessageEntries: entries, nodeQuoteEntries: entries });
+  const first = { ...current, id: 'one' }, second = { ...quoted, id: 'two', content: '第二条' };
+  const result = await merge([first, second], () => entries.clear());
+  assert.equal(result.replyTarget.msgId, 'one');
+  const [one, two] = result.text.split('[私聊第2条]');
+  assert.match(one, mixedCurrent);
+  assert.match(two, mixedQuote);
+  assert.equal(result.recallQuery, '前 中 后\n第二条');
+  assert.deepEqual(result.referenceFiles.map(f => f.label),
+    ['第1条·本条第1张','第1条·本条第2张','第2条·引用第1张','第2条·引用第2张']);
+  assert.match(records[1].content, mixedCurrent);
+  assert.match(records[2].content, mixedQuote);
+  await dispatch(first);
+  await dispatch(second);
+  await dispatch({ ...first, id: 'restored' });
+  assert.equal(delivered.length, 3);
+  assert.doesNotMatch(delivered[2].text, mixedCurrent);
+  assert.equal(requests.join(''), 'ABABAB');
+});
+
+test('R4.2 自适应历史混排只展示原位置，末条独立授权，回退后同批不重放', async t => {
+  const { current, quoted } = await mixedEvents();
+  const entries = new Set(['GROUP_MESSAGE_CREATE']);
+  const { dispatch, requests, rows, delivered } = await adaptiveQuoteRig(t,
+    { nodeMessageEntries: entries, nodeQuoteEntries: entries });
+  const old = { ...quoted, id: 'old', content: current.content, attachments: current.attachments };
+  const last = { ...current, id: 'last', content: '现在呢？' + current.content };
+  await dispatch(old, 'M1');
+  await dispatch(last, 'M2');
+  await t.waitFor(() => assert.equal(delivered.length, 1));
+  const result = delivered[0];
+  const [history, now] = result.text.split('[Chat history ends]');
+  assert.match(history, /M1/);
+  assert.match(history, mixedQuote);
+  assert.match(history, mixedCurrent);
+  assert.match(now, mixedCurrent);
+  assert.doesNotMatch(now, mixedQuote);
+  assert.match(rows[0].content, mixedCurrent);
+  assert.equal(result.senderId, 'M2');
+  assert.equal(result.recallQuery, '现在呢？前 中 后');
+  assert.deepEqual(result.referenceFiles.map(f => f.source), ['本条', '本条']);
+  assert.equal(requests.join(''), 'AB');
+  entries.clear();
+  await dispatch(old, 'M1');
+  await dispatch(last, 'M2');
+  await dispatch({ ...last, id: 'restored' }, 'M2');
+  await t.waitFor(() => assert.equal(delivered.length, 2));
+  assert.doesNotMatch(delivered[1].text, mixedCurrent);
+  assert.equal(requests.join(''), 'ABAB');
+  assert.equal(rows.length, 3);
 });

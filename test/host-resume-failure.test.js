@@ -75,3 +75,27 @@ test('首次创建冲突只对同一 ID 再恢复一次，保留写锁、存储�
   };
   await assert.rejects(instance.getOrCreate(peer), { code: 'session_archived' });
 });
+
+test('引用缓存严格读取会话代次，区分初次会话、读取失败和损坏记录', async t => {
+  const workspaceRoot = mkdtempSync(join(tmpdir(), 'buddy-quote-epoch-'));
+  t.after(() => rmSync(workspaceRoot, { recursive: true, force: true }));
+  const bot = { id: 'a', enabled: true };
+  const config = { listBots: () => [bot], getBot: () => bot, getEffectiveSettings: () => ({}) };
+  const logger = { info() {}, warn() {}, debug() {} };
+  const runtime = { paths: { workspaceRoot }, config, logger };
+  const host = await createBotHost({ ctx: {}, config: {}, logger, runtime });
+  t.after(() => host.disposeAll());
+  const instance = host.ensureRuntime(bot.id);
+  const read = () => instance.readEpoch('group:room', { strict: true });
+  assert.equal(read(), null);
+  assert.equal(instance.readEpoch('group:room'), 0);
+  let row;
+  runtime.db = { prepare: () => ({ get: () => row }) };
+  assert.equal(read(), 0);
+  row = { epoch: 5 };
+  assert.equal(read(), 5);
+  row = { epoch: null };
+  assert.equal(read(), null);
+  row = { epoch: 'broken' };
+  assert.equal(read(), null);
+});

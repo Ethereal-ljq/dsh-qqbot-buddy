@@ -1,4 +1,4 @@
-// Usage: node test/verify-host-matrix.mjs [--full] [--sdk-modules=<node_modules>] [<0.2>] <rc.1 或 rc.2>
+// Usage: node test/verify-host-matrix.mjs [--full] [--sdk-modules=<node_modules>] [<0.2>] <0.3.x 自 rc.1 起>
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -16,7 +16,7 @@ const allowed = {
   2: [['0.2.2-rc.5'], hosts03],
   3: [['0.2.2-rc.5'], ['0.3.0-alpha.1'], rcHosts],
 }[hosts.length];
-if (!allowed) throw new Error('请传入 rc.1 或 rc.2 的 node_modules 目录，可选在前面加上 0.2 的目录');
+if (!allowed) throw new Error('请传入 0.3.x（自 rc.1 起）的 node_modules 目录，可选在前面加上 0.2 的目录');
 const focus = ['client-entry', 'host-tool-mounts', 'stage2-policy-enforcement',
   'stage3-granularity-cold', 'host-tools', 'host-activation-wiring'];
 const files = full ? readdirSync(join(root, 'test')).filter(f => f.endsWith('.test.js')).sort()
@@ -25,7 +25,8 @@ const version = (modules, pkg) => JSON.parse(readFileSync(join(modules, pkg, 'pa
 const local = join(root, 'node_modules');
 const sdk = '@tencent-connect/qqbot-nodejs';
 const sdkModules = sdkArg ? resolve(sdkArg.slice('--sdk-modules='.length)) : local;
-const deps = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).dependencies;
+const { dependencies, devDependencies } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const deps = { ...dependencies, ...devDependencies };
 console.log('Node', process.version, 'QQ SDK', version(sdkModules, sdk), 'files', files.length);
 for (const [i, host] of hosts.entries()) {
   const modules = resolve(host);

@@ -7,15 +7,17 @@ import assert from 'node:assert/strict';
 import { createEnableTool, ENABLE_TOOL_NAME } from '../lib/tools/enable.js';
 import { activationOf, addActivation, isToolActive } from '../lib/tools/activation.js';
 
+const NATIVE_IMG = { source: 'native', baseUrl: 'https://img.example/v1', apiKey: 'sk-test', model: 'gpt-image-1' };
+
 function makeTool(overrides = {}) {
   const runtime = {};
   let refreshed = 0;
   const tool = createEnableTool({
     manager: { findByAgent: () => ({ peer: 'group:1' }) },
     runtime,
-    // 2026-11-14：装载前必须校验能力开关，测试默认把 imagegen/workspace 打开
-    getSettings: () => ({ tools: { capabilities: { imagegen: true, workspace: true } } }),
-    knownTools: () => new Set(['generate_image', 'edit_image', 'qqbot_send_file', 'read']),
+    // 2026-11-14：装载前必须校验能力开关，测试默认把原生 imagegen/workspace 打开
+    getSettings: () => ({ imagegen: NATIVE_IMG, tools: { capabilities: { imagegen: true, workspace: true } } }),
+    knownTools: () => new Set(['qqbot_generate_image', 'qqbot_edit_image', 'qqbot_send_file', 'read']),
     onActivated: async () => { refreshed += 1; },
     logger: { info() {}, warn() {} },
     ...overrides,
@@ -33,9 +35,9 @@ test('qqbot_enable：按能力组点亮，并刷新宿主工具限制', async ()
   assert.equal(handle.refreshed, 1);
   assert.deepEqual(activationOf(runtime, 'group:1').groups, ['imagegen']);
   assert.match(out.message, /下一步可直接调用/);
-  // 用法卡：imagegen 拆细后只包含 generate_image，不附带 edit_image
-  assert.match(out.message, /generate_image\(prompt\)/);
-  assert.doesNotMatch(out.message, /edit_image\(/);
+  // 用法卡：imagegen 拆细后只包含 qqbot_generate_image，不附带 qqbot_edit_image
+  assert.match(out.message, /qqbot_generate_image\(prompts\)/);
+  assert.doesNotMatch(out.message, /qqbot_edit_image\(/);
   const rendered = tool.output.render({}, out);
   assert.equal(rendered[0].type, 'text');
   assert.match(rendered[0].text, /已开启：/);
@@ -44,16 +46,17 @@ test('qqbot_enable：按能力组点亮，并刷新宿主工具限制', async ()
 test('qqbot_enable：直接点名工具 / 组内工具名归一（拆分分组 + 冷置工具点名）', async () => {
   const { tool, runtime } = makeTool({
     getSettings: () => ({
+      imagegen: NATIVE_IMG,
       tools: { capabilities: { imagegen: true, image_edit: true, workspace_read: true, workspace_write: true, jobs: true } },
     }),
-    knownTools: () => new Set(['generate_image', 'edit_image', 'qqbot_send_file', 'read', 'write', 'job_list', 'job_kill', 'apply_patch']),
+    knownTools: () => new Set(['qqbot_generate_image', 'qqbot_edit_image', 'qqbot_send_file', 'read', 'write', 'job_list', 'job_kill', 'apply_patch']),
   });
   // 无分组的工具按名字点亮
   assert.equal(await tool.execute({ tools: ['qqbot_send_file'] }, { agent: {} }).then((r) => r.ok), true);
   assert.deepEqual(activationOf(runtime, 'group:1').tools, ['qqbot_send_file']);
 
-  // 传组内工具名等价于点亮对应细分组（edit_image -> image_edit, read -> workspace_read）
-  const byMember = await tool.execute({ capability: 'edit_image' }, { agent: {} });
+  // 传组内工具名等价于点亮对应细分组（qqbot_edit_image -> image_edit, read -> workspace_read）
+  const byMember = await tool.execute({ capability: 'qqbot_edit_image' }, { agent: {} });
   assert.equal(byMember.ok, true);
   assert.deepEqual(byMember.groups, ['image_edit']);
   const byRead = await tool.execute({ tools: ['read'] }, { agent: {} });
@@ -97,18 +100,30 @@ test('qqbot_enable：能力未开启时不谎报成功（2026-11-14 契约）', 
   assert.match(out.message, /不要臆造工具名/);
 });
 
-test('qqbot_enable：宿主能力可被白名单覆盖；业务总闸关闭时拒绝且不谎报', async () => {
-  // 宿主能力（imagegen=false）：白名单显式放行 generate_image 可越过宿主能力开关
+test('qqbot_enable：低风险宿主能力可被白名单覆盖；高危 shell 与业务总闸关闭时拒绝且不谎报', async () => {
+  // 高危宿主能力（shell=false）：白名单显式写 bash 也不得越权开启
+  const shellBlocked = {
+    tools: { mode: 'allow', allow: ['bash', 'pwsh'], capabilities: { shell: false } },
+  };
+  const shellBlockedHandle = makeTool({
+    getSettings: () => shellBlocked,
+    knownTools: () => new Set(['bash', 'pwsh']),
+  });
+  const shellBlockedOut = await shellBlockedHandle.tool.execute({ capability: 'shell' }, { agent: {} });
+  assert.equal(shellBlockedOut.ok, false, 'shell=false 时白名单不得越权开启 shell');
+  assert.match(shellBlockedOut.message, /能力「shell」未开启/);
+
+  // 低风险宿主能力（vision=false）：白名单显式放行仍可开启
   const hostAllow = {
-    tools: { mode: 'allow', allow: ['generate_image'], capabilities: { imagegen: false } },
+    tools: { mode: 'allow', allow: ['qqbot_describe_image'], capabilities: { vision: false } },
   };
   const hostHandle = makeTool({
     getSettings: () => hostAllow,
-    knownTools: () => new Set(['generate_image']),
+    knownTools: () => new Set(['qqbot_describe_image']),
   });
-  const hostOut = await hostHandle.tool.execute({ capability: 'imagegen' }, { agent: {} });
-  assert.equal(hostOut.ok, true, '白名单放行宿主工具应可开启');
-  assert.deepEqual(hostOut.groups, ['imagegen']);
+  const hostOut = await hostHandle.tool.execute({ capability: 'vision' }, { agent: {} });
+  assert.equal(hostOut.ok, true, '白名单放行低风险宿主工具应可开启');
+  assert.deepEqual(hostOut.groups, ['vision']);
 
   // 业务直驱功能（voice.enabled=false）：白名单不可越权复活已关闭的业务功能
   const voiceOff = {

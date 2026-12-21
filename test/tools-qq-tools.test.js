@@ -253,9 +253,11 @@ test('qqbot_describe_image：走 runtime.oneShot.generate({images})，带 attach
         };
       },
     };
-    const [def] = createVisionTools({ ctx, runtime, config: {}, logger: silentLogger });
+    const bad = join(ws.root, 'not-image.txt');
+    const input = { valid: i => i === 0 || i === 1, read: i => readFileSync(i ? bad : imagePath) };
+    const [def] = createVisionTools({ ctx, runtime, getImageInput: () => input, logger: silentLogger });
     assert.equal(def.name, DESCRIBE_IMAGE_TOOL_NAME);
-    const value = await def.execute({ image: imagePath, prompt: '图里是什么颜色？' }, {});
+    const value = await def.execute({ image: '1', prompt: '图里是什么颜色？' }, {});
     assert.equal(value.text, '图里是一个蓝色方块');
     assert.equal(value.mimeType, 'image/png');
     assert.equal(generateCalls.length, 1);
@@ -265,13 +267,12 @@ test('qqbot_describe_image：走 runtime.oneShot.generate({images})，带 attach
     assert.equal(saved[0].mediaType, 'image/png');
 
     // 缓存命中：同一图 + 同一 prompt 不再调模型
-    await def.execute({ image: imagePath, prompt: '图里是什么颜色？' }, {});
+    await def.execute({ image: '1', prompt: '图里是什么颜色？' }, {});
     assert.equal(generateCalls.length, 1, '30 分钟内同图同 prompt 应命中缓存');
 
     // 非图片文件 -> 明确报错
-    const bad = join(ws.root, 'not-image.txt');
     writeFileSync(bad, 'hello');
-    await assert.rejects(() => def.execute({ image: bad, prompt: 'x' }, {}), /无法识别的图片格式/);
+    await assert.rejects(() => def.execute({ image: '2', prompt: 'x' }, {}), /无法识别的图片格式/);
   } finally {
     ws.cleanup();
   }
@@ -293,23 +294,25 @@ test('qqbot_describe_image：settings.vision 的 provider/model/maxTokens 优先
         async saveImage(input) { return { attachmentId: 'sha256:cfg', mediaType: input.mediaType, bytes: input.data.length }; },
       }),
     };
-    let settings = { vision: { provider: 'profile-p', model: 'profile-m', maxTokens: 8192 } };
+    let settings = { vision: { provider: 'profile-p', model: 'profile-m', reasoningEffort: 'off', maxTokens: 8192 } };
+    const input = { valid: i => i === 0, read: () => readFileSync(imagePath) };
     const [def] = createVisionTools({
-      ctx,
+      ctx, getImageInput: () => input,
       runtime,
       config: { vision: { provider: 'deploy-p', model: 'deploy-m' } },
       getSettings: () => settings,
       logger: silentLogger,
     });
-    const value = await def.execute({ image: imagePath, prompt: '描述一下' }, {});
+    const value = await def.execute({ image: '1', prompt: '描述一下' }, {});
     assert.equal(generateCalls[0].provider, 'profile-p');
     assert.equal(generateCalls[0].model, 'profile-m');
+    assert.equal(generateCalls[0].reasoningEffort, 'off');
     assert.equal(generateCalls[0].maxTokens, 8192);
     assert.equal(value.model, 'profile-m');
 
     // 配置档清空 -> 回落到部署 config.vision（热更新：同一工具定义立即生效）
     settings = { vision: {} };
-    await def.execute({ image: imagePath, prompt: '换个问法' }, {});
+    await def.execute({ image: '1', prompt: '描述一下' }, {});
     assert.equal(generateCalls[1].provider, 'deploy-p');
     assert.equal(generateCalls[1].model, 'deploy-m');
     assert.equal(generateCalls[1].maxTokens, 4096, '未配置时默认 4096');
@@ -324,12 +327,12 @@ test('qqbot_describe_image：oneShot/attachments 不可用时降级不注册', (
   assert.deepEqual(createVisionTools({ ctx: { get: () => undefined }, runtime, config: {}, logger: silentLogger }), []);
 });
 
-test('qqbot_describe_image：只允许 QQ 媒体域名的 https URL（SSRF 防护）', async () => {
+test('qqbot_describe_image：拒绝所有 URL', async () => {
   const runtime = { oneShot: { async generate() { return { ok: true, text: 'x' }; } } };
   const ctx = { get: () => ({ async saveImage() { return { attachmentId: 'a' }; } }) };
   const [def] = createVisionTools({ ctx, runtime, config: {}, logger: silentLogger });
-  await assert.rejects(() => def.execute({ image: 'https://evil.example.com/a.png' }, {}), /不允许下载该域名/);
-  await assert.rejects(() => def.execute({ image: 'http://multimedia.nt.qq.com.cn/a.png' }, {}), /只允许 https/);
+  await assert.rejects(() => def.execute({ image: 'https://evil.example.com/a.png' }, {}), /本轮图片编号不可用/);
+  await assert.rejects(() => def.execute({ image: 'http://multimedia.nt.qq.com.cn/a.png' }, {}), /本轮图片编号不可用/);
 });
 
 test('qqbot_send_card 遇到送达未知时提醒模型不要重发，不回显底层错误', async () => {
@@ -343,4 +346,80 @@ test('qqbot_send_card 遇到送达未知时提醒模型不要重发，不回显�
     assert.doesNotMatch(err.message, /private-id/);
     return true;
   });
+});
+
+test('R3.3 未认领回合不能用本地路径或 QQ 地址识图', async t => {
+  const ws = makeWorkspace();
+  t.after(() => ws.cleanup());
+  const path = join(ws.root, 'private.png');
+  writeFileSync(path, PNG);
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async () => { calls.push('fetch'); return new Response(PNG); });
+  const [tool] = createVisionTools({ logger: silentLogger,
+    ctx: { get: () => ({ async saveImage() { calls.push('save'); return {}; } }) },
+    runtime: { oneShot: { async generate() { calls.push('generate'); return { ok: true, text: 'x' }; } } },
+  });
+  for (const image of [path, 'https://multimedia.nt.qq.com.cn/private.png?rkey=secret']) {
+    await tool.execute({ image }, {}).catch(err => assert.doesNotMatch(err.message, /private|secret/));
+  }
+  assert.deepEqual(calls, []);
+});
+
+for (const stage of ['read', 'save', 'model', 'retry', 'error', 'success']) {
+  test('R3.3 识图异步等待后复核、重试上限与错误脱敏 · ' + stage, async () => {
+    const budgets = [];
+    let saved = 0;
+    let input = { valid: () => true, read() {
+      if (stage === 'read') input = undefined;
+      return PNG;
+    } };
+    const [tool] = createVisionTools({ getImageInput: () => input, logger: silentLogger,
+      ctx: { get: () => ({ saveImage() { saved++; if (stage === 'save') input = undefined; return {}; } }) },
+      runtime: { oneShot: { async generate({ maxTokens }) {
+        budgets.push(maxTokens);
+        if (stage === 'retry' || stage === 'model') input = undefined;
+        if (stage === 'error') throw new Error('https://q.qpic.cn/private?sign=secret');
+        return { ok: true, text: stage === 'model' || maxTokens === 16384 ? '识别结果' : '' };
+      } } },
+    });
+    const pending = tool.execute({ image: '1' });
+    if (stage === 'success') {
+      assert.equal((await pending).text, '识别结果');
+      assert.deepEqual(budgets, [4096, 8192, 16384]);
+    } else {
+      await assert.rejects(pending, err => {
+        assert.match(err.message, stage === 'error' ? /调用失败/ : /编号不可用/);
+        assert.doesNotMatch(err.message, /qpic|private|secret|识别结果/);
+        return true;
+      });
+      assert.equal(saved, stage === 'read' ? 0 : 1);
+      assert.deepEqual(budgets, ['read', 'save'].includes(stage) ? [] : [4096]);
+    }
+  });
+}
+
+test('R4.1 通用发文件不能把收到的 QQ 图片按本地路径转发', async t => {
+  const ws = makeWorkspace();
+  t.after(ws.cleanup);
+  const file = join(ws.mediaDir, 'qq-image-opaque');
+  writeFileSync(file, PNG);
+  const [def] = createSendFileTools({ sender: {}, manager: makeManager({ scope: 'group', targetId: 'G1' }),
+    config: { cwd: ws.root }, logger: silentLogger, mediaDir: ws.mediaDir });
+  await assert.rejects(def.execute({ file_path: file }, { agent: {} }), /图片编号/);
+});
+
+test('R4.1 表情收藏可以用本轮图片编号，禁止共享路径和混用来源', async t => {
+  const ws = makeWorkspace();
+  t.after(ws.cleanup);
+  const file = join(ws.mediaDir, 'qq-image-source');
+  writeFileSync(file, PNG);
+  const input = { valid: i => i === 1, read: () => PNG };
+  const store = createFakeStickerStore();
+  const [save] = createStickerTools({ stickers: store, botId: 'bot', cwd: ws.root, mediaDir: ws.mediaDir,
+    getImageInput: () => input, logger: silentLogger });
+  await assert.rejects(save.execute({ source_path: file }), /编号/);
+  await assert.rejects(save.execute({ source_path: file, image: '2' }), /编号/);
+  await assert.rejects(save.execute({ image: '1' }), /编号/);
+  assert.equal((await save.execute({ image: '2' })).count, 1);
+  assert.deepEqual(readFileSync(store.items[0].file), Buffer.from(PNG));
 });

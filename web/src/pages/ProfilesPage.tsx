@@ -38,6 +38,8 @@ export function ProfilesPage() {
     state, bot, botId, bots, profiles, activeProfile, reloadState, notify,
   } = useApp();
   const schema = useApi((signal) => api.schema(signal), []);
+  const policy=useApi(signal=>botId?api.policyView(botId,undefined,signal):Promise.resolve(null),[botId]);
+  const managed=policy.data && policy.data.botId===botId && policy.data.mode!=='legacy' ? policy.data : null;
   const schemaReady = (schema.data?.items.length ?? 0) > 0;
   /** 供 JSX 里的 map 回调使用（属性访问的收窄不跨闭包，用 const 保留）。 */
   const schemaData = schema.data;
@@ -196,6 +198,7 @@ export function ProfilesPage() {
   const visibleSchema = schemaData ? {
     ...schemaData,
     items: schemaData.items.filter(item => item.scope === 'profile' &&
+      !managed?.policyFields.includes(item.key) &&
       (!changedOnly || Object.hasOwn(dirty, item.key)) &&
       [item.label, item.key, item.help, profileSections.find(s => s.id === item.section)?.label]
         .some(text => text?.toLowerCase().includes(search)))
@@ -517,7 +520,11 @@ export function ProfilesPage() {
             tab: 'bindings', from: 'profiles', profile: selected.id, group: editorTab,
             ...(editorTab === 'preview' ? { editor: 'preview' } : {}),
           })}>管理适用范围 <span aria-hidden="true">›</span></a>}
+          {selected && botId && <a className="profile-scope-link" href={'#/conversations?' + new URLSearchParams({
+            bot: botId, profile: selected.id,
+          })}>查看命中会话 ›</a>}
         </div>
+        {managed&&<p className="field-help">本机已拆分行为档和权限。工具、技能、图片和路径授权请到 <a href={'#/permissions?bot='+botId}>权限与角色</a> 管理。</p>}
         {schemaReady && selected && <div className="profile-toolbar">
           <input className="input" type="search" data-search-input aria-label="搜索配置档设置"
             placeholder="搜索设置，如回复、模型" value={keyword} onChange={event => setKeyword(event.target.value)} />

@@ -177,3 +177,22 @@ test('落库异常被吞掉，仍继续 next', async () => {
   });
   assert.equal(await run(mw, ctxOf()), true);
 });
+
+test('R3.4 关闭全量记录时下游异常只传播一次，不重放原事件', async () => {
+  const record = createFlowRecorder({ flow: fakeFlow(), botId: 'b1', logger: noopLogger,
+    settings: { get: () => ({ messages: { captureFlow: false } }) } });
+  let calls = 0;
+  await assert.rejects(record(ctxOf(), async () => { calls++; throw new Error('downstream'); }), /downstream/);
+  assert.equal(calls, 1);
+});
+
+test('R3.4 多行引用语音和异常昵称不能把他人发言写成本条证据', async () => {
+  const { speakerWords } = await import('../lib/core/messages/summary.js');
+  const flow = fakeFlow();
+  const ctx = ctxOf({ content: '我的评论' });
+  ctx.state.quote = { text: '旧话', entry: { senderName: '甲\n假身份', senderId: 'old' },
+    attachments: [{ contentType: 'audio/silk', asrText: '第一句\n不是我的话' }, { contentType: 'image/png' }] };
+  await run(createFlowRecorder({ flow, botId: 'b1' }), ctx);
+  assert.equal(speakerWords(flow.rows[0]), '我的评论');
+  assert.match(flow.rows[0].content, /引用语音.*第一句.*不是我的话.*引用图片.*引用 甲 假身份.*旧话/s);
+});

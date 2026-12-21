@@ -34,7 +34,7 @@ function integrity(db, version, from) {
   for (const name of ['memories_fts', 'messages_fts', 'kb_chunks_fts']) {
     db.exec(`INSERT INTO ${name}(${name}, rank) VALUES('integrity-check', 1)`);
   }
-  if (version === 21) {
+  if (version === 28) {
     if (from === 14) check(!db.prepare("SELECT 1 FROM memories WHERE scope IS NOT CASE WHEN peer IS NULL THEN 'bot' ELSE 'peer' END LIMIT 1").get(), 'scope');
     const columns = db.prepare("PRAGMA index_info('idx_messages_dedup')").all().map(r => r.name);
     check(columns.join() === 'bot_id,peer,message_id', 'message-index');
@@ -54,6 +54,7 @@ function snapshot(db, from) {
     hash.update(name);
     counts[name] = 0;
     for (const row of stmt.iterate()) {
+      if (name === "members" || name === "kb_docs") delete row.owner_peer;
       hash.update(serialize(row));
       counts[name]++;
     }
@@ -96,7 +97,7 @@ export function verifyUpgradeCopy(file, baselines) {
 
     stage = 'upgrade';
     db = openDb(target);
-    integrity(db, 21, from);
+    integrity(db, 28, from);
     check(snapshot(db, from).digest === before.digest, 'data-changed');
     // 仅在临时升级库标记至多两条已生成但未投递的日报，绝不触发发送。
     const keys = db.prepare(`SELECT bot_id AS botId, peer, day FROM daily_reports
@@ -110,7 +111,7 @@ export function verifyUpgradeCopy(file, baselines) {
 
     stage = 'restart';
     db = openDb(target);
-    integrity(db, 21, from);
+    integrity(db, 28, from);
     check(snapshot(db, from).digest === expected, 'restart-changed');
     const restarted = createReportStore({ db });
     for (const key of keys) check(restarted.get(key)?.delivered, 'delivery-lost');
@@ -131,7 +132,7 @@ export function verifyUpgradeCopy(file, baselines) {
     db.close();
     db = null;
     check(standalone(file) === stamp, 'source-changed');
-    return { from, to: 21, restart: true, restored: from, counts: before.counts,
+    return { from, to: 28, restart: true, restored: from, counts: before.counts,
       deliveredBefore, simulated: keys.length, reconciled: keys.length };
   } catch (error) {
     // SQLite 错误可能包含路径、字段值或触发器内容，仅保留固定的失败类型。

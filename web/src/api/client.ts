@@ -8,6 +8,7 @@
  *  - 响应统一交给 api/normalize 收敛字段。
  */
 import type {
+  BotAccessView, BotAccessRules, DataResource, DataScope, DataKind, DataReview, ConversationKind, ConversationList, ConversationDetail, PreviewInput, PermissionMigration, PolicyView, ChangePreview, PolicyChange,
   KbDocDetail,
   AuditEntry, JobRunEntry, Binding, Bot, BotInput, Health, IngestResult, KbDoc, KbHit, LlmCatalog, ModelSessions, Member, MemberInput, MemberRelationPromptInfo,
   Memory, MemoryConsolidateResult, MemoryEpisode, MemoryHit, MemoryMaintenanceStatus, MemoryPromptInfo, MemorySaveResult, ModelSlotsPayload, Persona, PersonaInput, Profile, PromptPreview,
@@ -19,6 +20,7 @@ import type {
   ReportTemplatesPayload,
 } from './types';
 import {
+  normConversations, normConversationDetail, normPermissionMigration,
   normAudit, normBinding, normBot, normHealth, normIngest, normKbDoc, normKbHit, normLlmCatalog, normMember,
   normMemory, normMemoryEpisode, normMemoryHit, normModelSlots, normPersona, normProfile, normPromptPreview, normSchema, normSettings,
   normSkills, normState, normSticker, normStickerQuota, normToolSessions, normTools, normTtsAudioList, normTtsKinds, normTtsProvider,
@@ -153,6 +155,72 @@ export interface QrStatus {
 }
 
 export const api = {
+  async policyView(bot:string, id?:string, signal?:AbortSignal) {
+    const result = await request<PolicyView>('/permissions/policies', {query:{bot,...(id?{id}:{})},signal});
+    if (result?.botId!==bot || !Number.isSafeInteger(result.revision) ||
+        (result.mode==='active' && (!Array.isArray(result.templates) || !result.roles || (id && result.conversation?.id!==id))))
+      throw new Error('无法确认权限模板来源');
+    return result;
+  },
+  async dataScope(bot:string,kind:DataKind,offset:number,id?:string,signal?:AbortSignal) {
+    const r=await request<DataScope>('/permissions/data',{query:{bot,kind,offset,...(id?{id}:{})},signal});
+    if (r?.botId!==bot || !Number.isSafeInteger(r.revision) || !['shared','strict'].includes(r.mode) ||
+        (id && r.conversation?.id!==id) || !Array.isArray(r.items) || !Array.isArray(r.targets))
+      throw new Error('无法核对资料归属');
+    return r;
+  },
+  async dataContent(bot:string,{id,kind,version}:DataResource,signal?:AbortSignal) {
+    const r=await request<{botId:string;id:number;kind:string;version:string;blocks:string[]}>('/permissions/data',
+      {query:{bot,kind,resource:id,version},signal});
+    if (r?.botId!==bot || r.version!==version || r.kind!==kind || r.id!==id || !Array.isArray(r.blocks))
+      throw new Error('原文已变更，请重新核对');
+    return r.blocks;
+  },
+  async previewData(view:DataScope,change:PolicyChange) {
+    const r=await request<DataReview>('/permissions/changes/preview',{method:'POST',
+      body:{bot:view.botId,revision:view.revision,change}});
+    if (r?.botId!==view.botId || r.revision!==view.revision || !r.preview ||
+        !Array.isArray(r.confirmations) || !Array.isArray(r.operations)) throw new Error('资料变更预览已失效');
+    return r;
+  },
+  async previewChange(view:PolicyView, change:PolicyChange) {
+    const r = await request<ChangePreview>('/permissions/changes/preview',{method:'POST',
+      body:{bot:view.botId,revision:view.revision,change}});
+    if (r?.botId!==view.botId || r.revision!==view.revision || !r.preview || !Array.isArray(r.confirmations))
+      throw new Error('变更预览来源异常');
+    return r;
+  },
+  async applyChange(report:ChangePreview|DataReview,change:PolicyChange,confirmations:string[]) {
+    const {botId:bot,revision,preview}=report;
+    const r=await request<{botId:string;revision:number;applied:boolean;reloadPending?:boolean}>('/permissions/changes/apply',
+      {method:'POST',body:{bot,revision,preview,change,confirmations}});
+    if (!r.applied || r.botId!==bot || r.revision<=revision) throw new Error('未确认保存结果，请刷新后核对');
+    return r;
+  },
+  async switchPolicy(view:PermissionMigration,action:string,confirmations:string[]) {
+    const {botId:bot,revision,batch,source}=view;
+    return normPermissionMigration(await request<PermissionMigration>('/permissions/migration/'+action,
+      {method:'POST',body:{bot,revision,batch,source,confirmations}}),bot);
+  },
+  async permissionMigration(bot: string, signal: AbortSignal) {
+    return normPermissionMigration(await request<PermissionMigration>('/permissions/migration', { query: { bot }, signal }), bot);
+  },
+  async updateMigration(view: PermissionMigration, action: 'compare' | 'discard') {
+    const { botId: bot, batch, source } = view;
+    return normPermissionMigration(await request<PermissionMigration>('/permissions/migration/' + action,
+      { method: 'POST', body: { bot, batch, source } }), bot);
+  },
+  async conversations(input: { bot: string; kind: ConversationKind; offset: number; limit: number; q: string; access: string; profile: string }, signal: AbortSignal) {
+    const data = input.q ? await request<ConversationList>('/conversations/search', { method: 'POST', body: input, signal })
+      : await request<ConversationList>('/conversations', { query: input, signal });
+    return normConversations(data, input.bot);
+  },
+  async permissionPreview(input: PreviewInput, signal: AbortSignal) {
+    const data = input.id && !input.senderId && !input.member && !input.tool
+      ? await request<ConversationDetail>('/conversations/' + encodeURIComponent(input.id), { query: { bot: input.bot }, signal })
+      : await request<ConversationDetail>('/permissions/preview', { method: 'POST', body: input, signal });
+    return normConversationDetail(data, input.bot, input.id);
+  },
   startQr(target?: { botId: string; appId: string }) {
     return request<{ id: string }>('/qr/start', { method: 'POST', body: target ?? {} });
   },
@@ -587,8 +655,8 @@ export const api = {
   },
 
   // 审计与后台任务流水
-  async listAudit(limit = 100, signal?: AbortSignal, botId?: string): Promise<AuditEntry[]> {
-    const raw = await request<unknown>('/audit', { query: { limit, bot: botId || undefined }, signal });
+  async listAudit(limit = 100, signal?: AbortSignal, botId?: string, operation?:string): Promise<AuditEntry[]> {
+    const raw = await request<unknown>('/audit', { query: { limit, bot: botId || undefined, operation:operation||undefined }, signal });
     return (Array.isArray(raw) ? raw : []).map(normAudit);
   },
   async listJobRuns(
@@ -613,6 +681,12 @@ export const api = {
   async systemInfo(signal?: AbortSignal): Promise<SystemInfo> {
     return request('/system', { signal });
   },
+  botAccess(signal?: AbortSignal) {
+    return request<BotAccessView>('/system/bot-access', {signal});
+  },
+  saveBotAccess(body: {revision:string; botId?:string; action?:'split'; confirm?:string; restart:boolean; rules?:BotAccessRules}) {
+    return request<{restartFailed:boolean}>('/system/bot-access', {method:'PUT',body});
+  },
   async systemSettings(signal?: AbortSignal): Promise<SystemSettingsPayload> {
     return request('/system/settings', { signal });
   },
@@ -625,8 +699,8 @@ export const api = {
       body: { values, confirm: options.confirm, restartBots: options.restartBots === true },
     });
   },
-  async resetSystemSettings(keys: string[], options: { restartBots?: boolean } = {}): Promise<SystemSettingsPayload> {
-    return request('/system/settings/reset', { method: 'POST', body: { keys, restartBots: options.restartBots === true } });
+  async resetSystemSettings(keys: string[], options: { restartBots?: boolean;confirm?:string } = {}): Promise<SystemSettingsPayload> {
+    return request('/system/settings/reset', { method: 'POST', body: { keys, confirm:options.confirm,restartBots: options.restartBots === true } });
   },
   async systemDirs(path?: string, signal?: AbortSignal): Promise<DirListing> {
     return request('/system/fs/dirs', { query: path ? { path } : undefined, signal });
@@ -661,8 +735,8 @@ export const api = {
   async exportSnapshot(): Promise<Record<string, unknown>> {
     return request('/system/export', { method: 'POST', body: {} });
   },
-  async importSnapshot(snapshot: Record<string, unknown>): Promise<ImportSnapshotResult> {
-    return request('/system/import', { method: 'POST', body: { snapshot } });
+  async importSnapshot(snapshot: Record<string, unknown>,confirm?:string): Promise<ImportSnapshotResult> {
+    return request('/system/import', { method: 'POST', body: { snapshot,confirm } });
   },
   async migrateDataDir(target: string, dryRun: boolean): Promise<DataDirMigrationResult> {
     return request('/system/migrate-data-dir', { method: 'POST', body: { target, dryRun } });

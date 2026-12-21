@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { hosts03 } from './host-versions.mjs';
+import { hosts03, matchesHost, rcHosts } from './host-versions.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -81,9 +81,21 @@ test('package.json：预发布版本只发 next 标签，兼容范围写清楚',
   const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
   assert.equal(lock.packages[''].engines.dsh, pkg.engines.dsh, '锁文件与清单的宿主范围必须一致');
   assert.ok(pkg.engines?.dsh, '要用 engines.dsh 声明兼容的 dsh 版本');
-  assert.deepEqual(pkg.engines.dsh.split(/\s*\|\|\s*/), ['>=0.2.2-0 <0.3.0-0', ...hosts03],
-    '0.3 预发布版只放行已验证的宿主版本');
   assert.match(String(pkg.engines?.node), />=\s*24/, 'Node 下限是 24（node:sqlite）');
+});
+
+test('DSH 兼容范围保留旧宿主，覆盖后续 0.3，拒绝 0.4 预览及以上', () => {
+  const declared = [pkg.engines.dsh];
+  for (const version of ['0.2.2-rc.5', '0.2.2', '0.3.0-alpha.1']) {
+    assert.ok(matchesHost(version, declared), version);
+    assert.ok(!matchesHost(version, rcHosts), version);
+  }
+  for (const version of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.10', '0.3.0', '0.3.1-beta.1', '0.3.1']) {
+    assert.ok(matchesHost(version, declared) && matchesHost(version, rcHosts), version);
+  }
+  for (const version of ['0.2.1', '0.3.0-alpha.2', '0.3.0-rc.0', '0.4.0-0', '0.4.0-rc.1', '0.4.0', '1.0.0']) {
+    assert.ok(!matchesHost(version, declared) && !matchesHost(version, hosts03), version);
+  }
 });
 
 test('cordis.patch.yml：bundle 声明与插件入口一致', () => {

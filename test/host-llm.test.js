@@ -121,3 +121,64 @@ test('手动提炼只读取目标会话，缺少会话时按配置档和 DSH 默
   assert.equal(resolvePeerModelRoute({}, undefined, 'group:cold'), null);
   assert.equal(reads, 0);
 });
+
+test('R4.3 日报低推理档不受支持时由 RC.3 旁路降级，预算不翻倍', async () => {
+  const { generateDaily } = await import('../lib/reports/daily.js');
+  const calls = [];
+  const llm = { stream(options) {
+    calls.push([options.reasoningEffort, options.maxTokens]);
+    if (options.reasoningEffort) throw Object.assign(new Error('unsupported'), { code: 'UNSUPPORTED_REASONING_EFFORT' });
+    return (async function* () {
+      yield { type: 'text-delta', index: 0, text: '{"quotes":[{"name":"甲","text":"日报原话"}]}' };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    })();
+  } };
+  const oneShot = createOneShot({ ctx: { get: name => name === 'llm' ? llm : undefined } });
+  const result = await generateDaily({ botId: 'fixture', peer: 'group:test', oneShot, logger: {},
+    settings: { daily: { minMessages: 1 }, model: { provider: 'fixture', model: 'flash' } },
+    flow: { list: () => [{ senderName: '甲', content: '日报原话' }] },
+    reports: { get: () => null, save: row => row } });
+  assert.deepEqual(calls, [['low', 4096], [undefined, 4096]]);
+  assert.ok(result.ok);
+});
+
+test('多模态 one-shot 在目标模型不支持 image 输入模态时拒绝调用，避免纯文本模型盲猜', async () => {
+  const calls = [];
+  let modalities = ['text'];
+  const llm = {
+    async resolveModelInfo() { return { inputModalities: modalities }; },
+    stream(options) {
+      calls.push(options);
+      return (async function* () {
+        yield { type: 'text-delta', index: 0, text: '这是一只猫' };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      })();
+    },
+  };
+  const ctx = {
+    get: name => name === 'llm' ? llm : undefined,
+    agentDefaultModel: { currentSelection: () => ({ provider: 'magpie-wb', model: 'workbuddy/hy4flash-free' }) },
+  };
+  const one = createOneShot({ ctx });
+  const ref = { attachmentId: 'att_1', mediaType: 'image/jpeg' };
+
+  const blockedTextOnly = await one.generate({ prompt: '描述头像', images: [ref] });
+  assert.equal(blockedTextOnly.ok, false);
+  assert.equal(blockedTextOnly.unsupportedModality, 'image');
+  assert.match(blockedTextOnly.error, /不支持图片输入/);
+  assert.equal(calls.length, 0);
+
+  modalities = undefined;
+  const blockedUnknown = await one.generate({ prompt: '描述头像', images: [ref] });
+  assert.equal(blockedUnknown.ok, false);
+  assert.equal(blockedUnknown.unsupportedModality, 'image');
+  assert.equal(calls.length, 0);
+
+  modalities = ['text', 'image'];
+  const ok = await one.generate({ prompt: '描述头像', images: [ref], provider: 'magpie-wb', model: 'workbuddy/deepseek-v4.1-flash' });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.text, '这是一只猫');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].provider, 'magpie-wb');
+  assert.equal(calls[0].model, 'workbuddy/deepseek-v4.1-flash');
+});

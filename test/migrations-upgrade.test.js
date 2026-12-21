@@ -184,3 +184,32 @@ test('副本回填期间原有会话被改写，即使行数不变也拒绝通�
   } finally { db.close(); }
   assert.throws(() => verifyUpgradeCopy(file, legacy), { message: 'BUDDY_COPY_FAIL upgrade data-changed' });
 });
+
+test('v21 → v28 保留现有群友、机器人与会话，首次打开不凭空创建头像或参考图', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'buddy-ref-migration-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'buddy.db');
+  const previous = new DatabaseSync(file);
+  try {
+    for (const step of MIGRATIONS.filter(m => m.version <= 21)) {
+      if (step.sql) previous.exec(step.sql);
+      step.run?.(previous);
+    }
+    previous.exec("PRAGMA user_version=21; INSERT INTO bots(id,name,app_id,enabled,created_at,updated_at) VALUES ('bot','sample','app',0,1,1);" +
+      "INSERT INTO members(bot_id,openid,note,updated_at) VALUES ('bot','member','note',1);" +
+      "INSERT INTO sessions(bot_id,peer,session_id,created_at,updated_at) VALUES ('bot','group:one','session',1,1);");
+  } finally { previous.close(); }
+  for (let i=0; i<2; i++) {
+    const db = openDb(file);
+    try {
+      assert.equal(schemaVersion(db), 28);
+      assert.equal(db.prepare('SELECT note FROM members').get().note, 'note');
+      assert.equal(db.prepare('SELECT session_id FROM sessions').get().session_id, 'session');
+      assert.equal(db.prepare('SELECT app_id FROM bots').get().app_id, 'app');
+      assert.equal(db.prepare('SELECT count(*) n FROM member_avatars').get().n, 0);
+      assert.equal(db.prepare('SELECT count(*) n FROM bot_references').get().n, 0);
+      assert.equal(db.prepare('SELECT count(*) n FROM profile_references').get().n, 0);
+      assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    } finally { db.close(); }
+  }
+});

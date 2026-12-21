@@ -262,6 +262,7 @@ test('tools/skills：未装配发现项为空，策略按 profile 读写', async
     },
   });
   assert.equal(putCaps.status, 200);
+  assert.equal(Object.hasOwn(h.config.getProfile(profile.id).data.tools.capabilities, 'workspace'), false);
   assert.equal(putCaps.data.policy.capabilities.workspace_read, true);
   assert.equal(putCaps.data.policy.capabilities.workspace_write, false);
   assert.equal(putCaps.data.policy.capabilities.imagegen, true);

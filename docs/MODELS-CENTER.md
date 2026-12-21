@@ -9,7 +9,7 @@
    - `LLM`：对话模型路由（provider / model / 推理强度 / preset）
    - `视觉`：视觉模型来源（跟随 LLM 自带视觉 = 当前内联图片；或独立更精细视觉模型）
    - `语音（TTS）`：TTS 供应商配置面板（全局）+ 当前配置档的供应商/音色/风格选择
-   - `更多类型`：模型类型插槽（图像生成 / ASR / 向量检索…，预留扩展点）
+   - `图像生成`（alpha.3）按配置档选择外部插件或 Buddy 原生。原生接口、密钥和模型保存在配置档的 `imagegen` 分节，独立于 TTS 供应商。生图和改图沿用 `tools.capabilities` 的两个开关，保存时校验机器人和配置档更新时间。详见[配置与确认流程](USER-GUIDE.md#455-图像生成alpha3)。
 2. TTS 支持多种供应商：
    - `edge` 微软 Edge 语音（免 Key，内置 WebSocket 实现）
    - `mimo` 小米 MiMo-V2.5-TTS 默认音色
@@ -190,7 +190,8 @@ export default {
 | method | path | 说明 |
 | --- | --- | --- |
 | GET | `/api/models/slots` | `{ slots, ready, planned }` ← `core/model-slots.js slotsPayload()` |
-| GET | `/api/models/llm` | `{ providers:[{id,name}], models:[{provider,id,name,description?,inputModalities?}], warning? }`；从 `deps.rootCtx.get('llm')` 尽力读取，失败返回空 + warning |
+| GET | `/api/models/llm` | 通过 DSH Web 的 `modelController.catalog()` 读取供应商、模型、推理档位和宿主默认选择。预设来自 `agentPresets.list()`。缺少 Web 控制器时使用宿主 LLM 注册表。 |
+| GET | `/api/models/sessions?profile=…` | 只读返回该配置档下已加载会话的 peer、当前选择 selection 和最近请求 last，不唤醒会话。 |
 | GET | `/api/models/tts/kinds` | `{ kinds: publicKinds(), groups: TTS_GROUPS }` |
 | GET | `/api/models/tts/audio/list?path=` | 克隆样本文件选择器：列目录（仅子目录 + 音频文件），根目录限定为工作区 / 数据目录 / 用户主目录；返回 `{path, parent, roots, entries, truncated}` |
 | GET | `/api/models/tts/providers` | `{ providers: providerView[], defaultProvider }`（defaultProvider 读 global 设置） |
@@ -222,12 +223,10 @@ export function createVoiceTools({ tts, manager, mediaSender, getSettings, confi
 
 ## 9. 视觉接线（已实现）
 
-- `lib/tools/vision.js`：`createVisionTools({ ctx, runtime, config, getSettings, logger })`；
-  每次 execute 读 `getSettings()?.vision`，provider/model/maxTokens **无条件**优先于部署 config.vision
-  （即：显式调用 `qqbot_describe_image` 时始终用配置档指定的视觉模型；`vision.mode` 只决定「当前消息图片是否内联」，
-  `dedicated` 时内联关闭、图片交给该独立模型阅读）。
-- `lib/qq/inline-image.js`：`resolveInlinePolicy` 增加 `vision.mode === 'dedicated'` → 不内联
-  （图片仍以路径进文本，模型用 `qqbot_describe_image` 走独立视觉模型）。
+- 默认的 `llm` 模式采用混合视觉。对话模型直接看预算内的图片，回看时按本轮编号用 `qqbot_describe_image` 的 `mode=view` 补入所选图片块。直看与内联共用张数和字节预算。需要精读或不能直看时用 `mode=describe` 调用独立识图，省略模式沿用独立精读。显式选择 `dedicated` 时保留纯独立模式。历史图片标记只提供背景，不会产生新的读图权限。
+- `lib/qq/settings.js` 和 `lib/qq/inline-image.js` 按会话读取设置。独立模式、识图能力关闭、张数为零、模型未声明图片输入或读设置失败时停止内联。成功内联的块标注对应原图号。
+- `lib/tools/vision.js` 中的 `qqbot_describe_image` 只读本轮 QQ 输入授权的图片。参数 `image` 是从 1 开始的编号字符串，与改图共用编号，路径和 URL 均不可用。只在已认领的同一回合内缓存同模型配置、同图、同提示词的结果。
+- 显式识图时，配置档的 `vision.provider`、`vision.model` 和 `vision.maxTokens` 优先于部署配置。空值沿用部署设置。两种视觉模式共用这条调用规则。
 
 ## 10. 前端（已实现）
 
@@ -235,8 +234,11 @@ export function createVoiceTools({ tts, manager, mediaSender, getSettings, confi
 
 - 顶部：PageHeader + 「配置档」选择器（`useApp().profiles`，默认 activeProfile）；profile 级保存走
   `api.updateProfile(profileId, {data: pathsToPatch(dirty)})`（与 ProfilesPage 同模式）。
-- Tabs 数据来自 `GET /api/models/slots`：ready → LLM / 视觉 / 语音 tab；planned → 「更多类型」tab（插槽卡片 + 扩展点说明）。
-- LLM tab：`SchemaForm sectionId="model"`（带动态 provider/model 下拉）+ 保存栏 + 说明卡「供应商由宿主管控」。
+- Tabs 数据来自 `GET /api/models/slots`，ready 项独立展示，planned 项归入「更多类型」。图像生成已使用独立表单和确认消息预览。
+- 对话模型页用 SchemaForm 编辑对话选择，下方「任务模型」按配置档分别选择群日报、关系评估、记忆提炼和兼容绘图改稿的模型。复用宿主目录，以供应商和模型 ID 组合区分同名项。两块共用保存栏、配置档版本检查和放弃修改操作。
+- `taskModels.daily`、`taskModels.relation`、`taskModels.imageRevision` 分别存放 `provider` 和 `model`。只使用完整组合，未指定时沿用各任务原有选择。日报和关系评估先用配置档对话模型，再由宿主兜底。兼容改稿优先当前会话。记忆提炼继续读写 `memory.extractProvider` 和 `memory.extractModel`。会话模型、独立视觉、原生生图端点各自保持独立。
+- 档位由供应商 ID 和模型 ID 共同定位。模型目录里的 `reasoning.efforts` 保留宿主提供的顺序和名称，`defaultEffort` 标识模型默认值。`reasoning: null` 表示无可调档位，元数据读取失败时不猜测档位。助手预设排除加载失败项和 Buddy 动态生成的内部预设。已有会话沿用原预设。
+- 主模型读写 `model.reasoningEffort`。日报、关系和改稿各自使用 `taskModels.<任务>.reasoningEffort`，提炼和独立识图使用 `memory.extractReasoningEffort` 和 `vision.reasoningEffort`。任务留空沿用原行为。切换模型时清空旧强度，独立模型不随主模型清空。配置档、默认模板和模型页共享联动逻辑。仅更新任务档位不会改写 DSH 的会话选择。
 - 视觉 tab：`SchemaForm sectionId="vision"` + 两种模式的说明卡（跟随 LLM / 独立模型）+ 保存栏。
 - 语音 tab：
   - 配置面板（全局）：TTS 供应商按 **默认音色 / 音色克隆 / 文字设计** 三组拆成独立区块（组元数据来自

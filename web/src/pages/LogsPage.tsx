@@ -219,8 +219,14 @@ function InboundTraceCard({
 
 export function LogsPage() {
   const {
-    state, botId, bots, sse, events, clearEvents, inboundTraces, clearInboundTraces, notify,
+    state, botId, setBotId, bots, sse, events, clearEvents, inboundTraces, clearInboundTraces, notify,
   } = useApp();
+  const [initialBot, setInitialBot] = useState(() => currentQuery().get('bot'));
+  useEffect(() => {
+    if (!initialBot || !state) return;
+    if (bots.some(b => b.id === initialBot)) setBotId(initialBot);
+    setInitialBot(null);
+  }, [initialBot, state, bots, setBotId]);
   const selected = state?.runtime.bots[botId];
   const connection = selected?.connection;
 
@@ -583,10 +589,10 @@ export function LogsPage() {
               <div className="panel-tools">
                 {systemInfo ? (
                   <span className="muted">
-                    私聊 {accessMode(systemInfo.access.c2cMode, systemInfo.access.c2cCount)} · 群聊 {accessMode(systemInfo.access.groupMode, systemInfo.access.groupCount)}
+                    系统上限 · 私聊 {accessMode(systemInfo.access.c2cMode, systemInfo.access.c2cCount)} · 群聊 {accessMode(systemInfo.access.groupMode, systemInfo.access.groupCount)}
                   </span>
                 ) : null}
-                <button type="button" className="btn btn-sm" onClick={() => navigate('/system?tab=security')}>
+                <button type="button" className="btn btn-sm" onClick={() => navigate('/system?tab=security&bot=' + encodeURIComponent(botId || ''))}>
                   安全与访问设置 →
                 </button>
               </div>
@@ -600,7 +606,7 @@ export function LogsPage() {
                     const name = botNameById.get(item.botId) || item.botId;
                     const scope = item.kind === 'group' ? '群聊' : '私聊';
                     const reason = item.reason || '';
-                    const explanation = reason === 'allowlist is empty' ? '白名单为空'
+                    const explanation = reason === 'permission' ? '机器人准入或成员权限受限' : reason === 'allowlist is empty' ? '白名单为空'
                       : reason.startsWith('not in allowlist') ? '来源未列入白名单'
                       : reason === 'scope disabled by policy' ? '该类消息已停用'
                       : reason.startsWith('denied by deny-list') ? '命中拒绝名单' : '未提供可识别的原因';
@@ -616,8 +622,9 @@ export function LogsPage() {
                           <div><dt>模型</dt><dd>未执行</dd></div>
                           <div><dt>QQ 发送</dt><dd>未执行</dd></div>
                         </dl>
+                        {reason==='permission'?<p className="field-help">请在会话详情核对机器人准入、会话状态和成员限制。</p>:<>
                         <p className="field-help" style={{ overflowWrap: 'anywhere' }}>
-                          加入全局{scope}白名单会影响所有使用该名单的机器人。系统会尝试重启「{name}」，其他机器人下次启动时生效。已拦截的消息不会补发。
+                          多机器人时只加入「{name}」的独立{scope}白名单。请先核对系统上限并设置独立名单。系统将尝试重启该机器人，已拦截的消息不会补发。
                           {(reason === 'scope disabled by policy' || reason.startsWith('denied by deny-list')) && ' 仅添加白名单无法解除这类拦截，请核对访问设置。'}
                         </p>
                         <button
@@ -625,7 +632,9 @@ export function LogsPage() {
                           className="btn btn-sm btn-primary"
                           disabled={busyKey !== ''}
                           onClick={() => void allowOpenid(item)}
-                        >{busyKey === key ? '处理中…' : '加入白名单'}</button>
+                        >{busyKey === key ? '处理中…' : '加入白名单'}</button></>}
+                        {item.botId && <a className="btn btn-sm" href={'#/system?tab=security&bot=' + encodeURIComponent(item.botId)}>核对访问设置</a>}
+                        {item.botId && <a className="btn btn-sm" href={'#/conversations?kind=blocked&bot=' + encodeURIComponent(item.botId)}>查看准入来源</a>}
                       </details>
                     );
                   })}

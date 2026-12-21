@@ -1177,6 +1177,7 @@ export function ModelsPage() {
         meta={(
           <span className="cell-inline">
             <Badge tone="info">{bot?.name || botId}</Badge>
+            {selectedId && <a className="btn btn-sm" href={'#/conversations?' + new URLSearchParams({ bot: botId, profile: selectedId })}>查看命中会话</a>}
 
             {totalDirtyCount > 0 ? <Badge tone="warn">{totalDirtyCount} 项未保存</Badge> : null}
           </span>
@@ -1210,7 +1211,7 @@ export function ModelsPage() {
             : currentTab?.id === 'llm' ? llmContent
             : currentTab?.id === 'vision' ? visionContent
             : currentTab?.id === 'imagegen' && selected ? <section className="panel image-models">
-              <ImageModels profile={selected} botName={bot?.name} items={schema.data?.items ?? []} dirty={dirty} disabled={saving}
+              <ImageModels key={selected.id} profile={selected} botName={bot?.name} items={schema.data?.items ?? []} dirty={dirty} disabled={saving}
                 change={patch => setDirty(prev => ({ ...prev, ...patch }))}
                 onToggleNative={async (enable, affectedTools) => {
                   const curMode = String(getPath(selected.data, 'tools.mode', 'allow'));
@@ -1248,6 +1249,9 @@ export function ModelsPage() {
                     });
                     setDirty((prev) => {
                       const next = { ...prev };
+                      if (!enable) {
+                        for (const key of Object.keys(next)) if (key.startsWith('imagegen.')) delete next[key];
+                      }
                       delete next['imagegen.source'];
                       delete next['tools.capabilities.imagegen'];
                       delete next['tools.capabilities.image_edit'];

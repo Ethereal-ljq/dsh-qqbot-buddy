@@ -318,7 +318,7 @@ export function KnowledgePage() {
   if (bots.length === 0) {
     return (
       <div className="page">
-        <PageHeader title="知识库" description="知识库按机器人共享；先创建机器人。" />
+        <PageHeader title="知识库" description="请先创建机器人。" />
         <section className="panel"><div className="panel-pad">
           <EmptyState
             title="还没有机器人"
@@ -348,7 +348,7 @@ export function KnowledgePage() {
     <div className="page library-page" hidden={ingestOpen || !!editTarget}>
       <PageHeader
         title="知识库"
-        description="点击标题阅读文档，或检索机器人能找到的相关片段。"
+        description="此页管理机器人共享库。严格隔离后，新入库的资料需在权限页分配才对会话可见。"
         actions={<button type="button" className="btn btn-primary" disabled={loadingEdit} onClick={() => openIngest('text')}>入库文档</button>}
       />
       <div className="tabs" role="group" aria-label="知识库视图">

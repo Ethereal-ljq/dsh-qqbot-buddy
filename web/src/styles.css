@@ -207,6 +207,10 @@ a { color: inherit; }
   padding: 8px 10px;
 }
 .nav-group + .nav-group { margin-top: 8px; }
+@media (min-width: 961px) and (max-height: 910px) and (pointer: fine) {
+  .sidebar .nav { --nav-height: 35px; padding-block: 5px; }
+  .sidebar .nav-group + .nav-group { margin-top: 5px; }
+}
 .nav-group-label {
   display: block;
   padding: 0 8px 3px;
@@ -3488,6 +3492,10 @@ form.setup-sheet { gap: 22px; }
 }
 
 .image-models .panel-head { align-items: center; justify-content: space-between; }
+.image-continuation-notice { margin: 0 0 14px; color: var(--ink-2); font-size: var(--text-support); line-height: 1.55; }
+/* 绘图页的通知避开底部保存栏。 */
+body:has(.image-models) .toasts { top: 16px; bottom: auto; }
+body:has(.image-models):has(.overlay.center) .toasts { z-index: 59; }
 .image-models .theme-switch { height: auto; padding: 4px; }
 .image-models .theme-switch button { width: auto; padding-inline: 14px; font: inherit; min-height: 38px; }
 .image-setting { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 10px 24px; align-items: center; padding-block: var(--row-pad, 18px); }

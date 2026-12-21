@@ -8,17 +8,20 @@
  *   - inbound 投递时把 image block 拼进同一条 UserMessage
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import {
+  createViewBudget, inlineGenerated,
   DEFAULT_MAX_IMAGES,
   buildInlineImageBlocks,
   followupWithImageFallback,
   resolveInlinePolicy,
 } from '../lib/qq/inline-image.js';
+import { bindInlineSources, prepareUserInput } from '../lib/core/user-input.js';
 import { createInboundHandler } from '../lib/qq/inbound.js';
 
 // ── 测试素材 ────────────────────────────────────────────────
@@ -149,6 +152,21 @@ test('内联：路由支持图片时每张图生成一个 image block', async (t
   assert.equal(attachments.saved[0].mediaType, 'image/png');
   assert.equal(attachments.saved[1].mediaType, 'image/jpeg');
   assert.equal(attachments.saved[0].name, 'a.png');
+});
+
+test('内联：文件被同名同大小的另一张图替换后，跳过摘要不符的位置', async t => {
+  const media = await makeMediaDir();
+  t.after(() => media.cleanup());
+  const attachments = fakeAttachments();
+  const a = await media.file('a.png');
+  const b = await media.file('b.png');
+  a.sha256 = b.sha256 = createHash('sha256').update(PNG).digest('hex');
+  await writeFile(a.localPath, JPEG);
+  const blocks = await buildInlineImageBlocks({
+    downloaded: [a, b], manager: fakeManager({ attachments, llm: fakeLlm() }), logger: silentLogger,
+  });
+  assert.equal(blocks.length, 1);
+  assert.equal(attachments.saved[0].name, 'b.png');
 });
 
 test('内联：模型不支持图片（text-only）时不内联，也不写附件', async (t) => {
@@ -450,4 +468,113 @@ test('内联使用首轮和切换后的实际选择，清空选择时不沿用�
   assert.deepEqual(await buildInlineImageBlocks(args), []);
   assert.deepEqual(queries, [['host', 'vision'], ['new', 'text']]);
   assert.equal(attachments.saved.length, 1);
+});
+
+test('内联：同一本地文件只占一个图片额度，不挤掉下一张独立图片', async t => {
+  const media = await makeMediaDir();
+  t.after(() => media.cleanup());
+  const attachments = fakeAttachments();
+  const first = await media.file('a.png', PNG);
+  const second = await media.file('b.jpg', JPEG);
+  const blocks = await buildInlineImageBlocks({
+    downloaded: [first, { ...first, filename: 'same.png' }, second],
+    manager: fakeManager({ attachments, llm: fakeLlm() }),
+    settings: fakeSettings(), maxImages: 2, logger: silentLogger,
+  });
+  assert.equal(blocks.length, 2);
+  assert.deepEqual(attachments.saved.map(s => s.name), ['a.png', 'b.jpg']);
+});
+
+test('R3.3 首图保存失败与张数裁剪按成功内联顺序说明，纯文本降级不保留说明', async t => {
+  const { prepareUserInput } = await import('../lib/core/user-input.js');
+  const media = await makeMediaDir();
+  t.after(() => media.cleanup());
+  const downloaded = [await media.file('a'), await media.file('b'), await media.file('c')];
+  const files = downloaded.map(f => ({ path: f.localPath }));
+  const manager = fakeManager({ attachments: fakeAttachments({ failOn: 0 }), llm: fakeLlm() });
+  const blocks = await buildInlineImageBlocks({ downloaded, manager, maxImages: 1, logger: silentLogger });
+  const build = fn => prepareUserInput(fn, '原文', blocks, files).message.content[0].text;
+  assert.equal(build(input => input), '原文\n[本轮内联图片] 第1张对应编号2');
+  assert.equal(build(input => {
+    if (input.content.length > 1) throw new Error('failed');
+    return input;
+  }), '原文');
+});
+
+test('R3.3 零张、模型未声明视觉、保存时热切独立模式均不内联', async t => {
+  const media = await makeMediaDir();
+  t.after(() => media.cleanup());
+  const downloaded = [await media.file('a')];
+  const vision = { inlineMaxImages: 0 };
+  const settings = { get: () => ({ vision }) };
+  let saved = 0;
+  const attachments = { saveImage() { saved++; vision.mode = 'dedicated'; return {}; } };
+  const build = llm => buildInlineImageBlocks({ downloaded, manager: fakeManager({ attachments, llm }), settings, logger: silentLogger });
+  assert.deepEqual(await build(fakeLlm()), []);
+  vision.inlineMaxImages = 2;
+  assert.deepEqual(await build({ resolveModelInfo: async () => ({}) }), []);
+  assert.equal(saved, 0);
+  assert.deepEqual(await build(fakeLlm()), []);
+  assert.equal(saved, 1);
+});
+
+test('R3.3 宿主准备期间切为独立模式，入箱前去除已保存的图片和内联说明', async t => {
+  const { prepareUserInput } = await import('../lib/core/user-input.js');
+  const media = await makeMediaDir();
+  t.after(() => media.cleanup());
+  const file = await media.file('a');
+  const vision = { mode: 'llm' };
+  const blocks = await buildInlineImageBlocks({ downloaded: [file], settings: { get: () => ({ vision }) },
+    manager: fakeManager({ attachments: fakeAttachments(), llm: fakeLlm() }), logger: silentLogger });
+  assert.equal(blocks.length, 1);
+  vision.mode = 'dedicated';
+  const { message } = prepareUserInput(input => input, '原文', blocks, [{ path: file.localPath }]);
+  assert.deepEqual(message.content, [{ type: 'text', text: '原文' }]);
+});
+
+test('R4.1 回看并发共享剩余字节预算，失败释放，热切模型后失效', async () => {
+  const { createViewBudget } = await import('../lib/qq/inline-image.js');
+  const route = { provider: 'fixture', model: 'a' };
+  const manager = { ctx: { get: () => ({ resolveModelInfo: async () => ({ inputModalities: ['image'] }) }) } };
+  const reserve = createViewBudget({ manager, record: { agent: { model: { current: () => route } } },
+    settings: { get: () => ({ vision: { inlineMaxBytes: 1024 * 1024 } }) },
+    blocks: [{ attachment: { bytes: 1024 * 1024 - 10 } }] });
+  const slots = (await Promise.all([reserve(8, 'image/png'), reserve(8, 'image/png')])).filter(Boolean);
+  assert.equal(slots.length, 1);
+  assert.equal(slots[0].valid(), true);
+  slots[0].release();
+  const slot = await reserve(10, 'image/png');
+  assert.equal(slot.valid(), true);
+  route.model = 'b';
+  assert.equal(slot.valid(), false);
+});
+
+test('P6.4 直接附件与成品共用预算，编号按对象绑定，失效、纯文本和独立视觉不注入', async () => {
+  const photo = id => ({recent:true,taskId:'private-task',available:purpose=>purpose==='view',
+    ref:{attachmentId:id,mediaType:'image/png',width:12,height:12,bytes:80,data:'secret',path:'/secret'}});
+  const files = [photo('missing'),{path:'original'},photo('output'),photo('extra')];
+  files[0].available = () => false;
+  const blocks = bindInlineSources([{type:'image',attachment:{bytes:50}}],['original'],()=>true);
+  let live = true;
+  const budget = (vision={},modalities) => createViewBudget({
+    blocks,manager:fakeManager({llm:fakeLlm(modalities)}),
+    settings:{get:()=>({vision:{inlineMaxImages:2,...vision}})},
+  });
+  const reserve = budget();
+  const result = await inlineGenerated(blocks,files,reserve,()=>live);
+  const input = () => prepareUserInput(x=>x,'追问',result,files);
+  const {message} = input();
+  assert.equal(message.content.length,3);
+  assert.match(message.content[0].text,/第1张对应编号2、第2张对应编号3/);
+  assert.equal(message.content[2].attachment.attachmentId,'output');
+  assert.doesNotMatch(JSON.stringify(message),/secret|private-task|extra/);
+  assert.equal(await reserve(1,'image/png'),undefined);
+  live = false;
+  assert.equal(input().degraded,true);
+  assert.equal(input().message.content.length,1);
+  for (const disabled of [budget({},['text']),budget({mode:'dedicated'}),budget({inlineMaxImages:1})])
+    assert.equal(await inlineGenerated(blocks,files,disabled,()=>true),blocks);
+  const large = photo('large');
+  large.ref.bytes = 1024*1024;
+  assert.equal(await inlineGenerated(blocks,[large],budget({inlineMaxBytes:1024*1024}),()=>true),blocks);
 });

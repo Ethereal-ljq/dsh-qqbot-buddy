@@ -152,7 +152,8 @@ test('真实 DSH：同一会话中途关闭业务开关实时生效 + 第三方�
     routes.claim({ id: 'qq-1', source: { kind: 'user' } });
     assert.equal(toolsSvc.checkGuards(sendCall), undefined);
     routes.claim({ id: 'other', source: { kind: 'schedule' } });
-    assert.match(toolsSvc.checkGuards(sendCall).reason, /QQ 入站/);
+    assert.match(toolsSvc.checkGuards(sendCall).reason, /混合输入/);
+    assert.match(toolsSvc.checkGuards({ ...sendCall, name: 'memory_save' }).reason, /混合输入/);
     routes.end();
 
     const guardDenial = toolsSvc.checkGuards({ name: 'third_party_scoped_tool', agent: fakeAgent });

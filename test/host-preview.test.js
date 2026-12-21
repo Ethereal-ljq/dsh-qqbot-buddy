@@ -108,7 +108,7 @@ test('实时预览：返回真实段（含遮蔽段标记）、渲染文本与�
     variables: { qqbot_persona: '你是鱼鱼' },
     tools: [
       { name: 'web_search', description: 'Search the web', parameters: { type: 'object', properties: { query: { type: 'string' } } } },
-      { name: 'generate_image', description: 'Generate image', parameters: { type: 'object', properties: { prompt: { type: 'string' } } } },
+      { name: 'qqbot_generate_image', description: 'Generate image', parameters: { type: 'object', properties: { prompts: { type: 'array' } } } },
     ],
     contexts: [{ name: 'working-directory:current', text: 'Current working directory: "/private/fixture".' }],
   });
@@ -125,8 +125,8 @@ test('实时预览：返回真实段（含遮蔽段标记）、渲染文本与�
   assert.equal(byName.get('harness:identity').kind, 'host');
   assert.ok(!out.text.includes('harness:identity'), '渲染文本不包含空段');
   assert.ok(out.text.includes('你是鱼鱼'));
-  assert.deepEqual(out.tools.map((tool) => tool.name), ['web_search', 'generate_image']);
-  assert.equal(out.tools.find((tool) => tool.name === 'generate_image').tier, 'passive');
+  assert.deepEqual(out.tools.map((tool) => tool.name), ['web_search', 'qqbot_generate_image']);
+  assert.equal(out.tools.find((tool) => tool.name === 'qqbot_generate_image').tier, 'passive');
   // 阶段 4：实时预览给出逐工具 Schema 字符数、工具总计与占比
   const expectedToolChars = out.tools.reduce((sum, tool) => sum + tool.schemaChars, 0);
   assert.ok(expectedToolChars > 100, '每个声明工具应统计 JSON Schema 字符数');
@@ -154,6 +154,9 @@ test('实时预览：报出 preset 过期（配置改了但会话没重建）', 
   assert.ok(out.expectedPresetId.startsWith('qqbot-buddy'));
   assert.notEqual(out.expectedPresetId, out.presetId);
   assert.equal(out.presetStale, true, '旧装配要提示管理员重建会话');
+  live.host.runtimeOf().settingsFor = () => ({ model: { preset: 'qqbot-buddy-old' } });
+  const selected = await buildLivePromptPreview({ host: live.host, rootCtx: live.rootCtx, botId: 'bot-1', peer: 'group:1' });
+  assert.equal(selected.presetStale, false, '手选预设与当前一致时不提示重建');
   // 上下文单独成栏，不混进系统提示词
   assert.deepEqual(out.contextSections.map((item) => item.name), ['qqbot:memory']);
 });

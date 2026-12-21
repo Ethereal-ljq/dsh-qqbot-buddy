@@ -178,6 +178,8 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
   profileId: string; tab: TabId; setTab: (id: TabId) => void; pick: (id: string) => void;
 }) {
   const { bot, botId, bots, profiles, reloadState, notify } = useApp();
+  const permission=useApi(signal=>botId?api.policyView(botId,undefined,signal):Promise.resolve(null),[botId]);
+  const managed=permission.data?.botId===botId && permission.data?.mode!=='legacy';
   const [filter, setFilter] = useState('');
   const [toolFilter, setToolFilter] = useState<ToolFilter>('all');
   const [toolView, setToolView] = useState<ToolView>('cards');
@@ -844,22 +846,17 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
             <span className="ws-guard-title">工作区路径围栏</span>
             <span className="tool-acc-desc">限制文件读写目录边界，防止越界访问宿主机；开放群聊建议保持「仅当前会话工作区」</span>
           </div>
-          <div className="segmented" role="group" aria-label="工作区路径范围">
-            {([
-              ['session', '仅当前会话工作区'],
-              ['paths', '会话 + 指定目录'],
-              ['unrestricted', '不限路径'],
-            ] as Array<[WorkspaceScope, string]>).map(([scopeId, label]) => (
-              <button
-                key={scopeId}
-                type="button"
-                className={'seg-btn' + (wsGuard.scope === scopeId ? ' active' : '')}
-                onClick={() => setWorkspaceScope(scopeId)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <select
+            className="input select-compact"
+            aria-label="工作区路径范围"
+            value={wsGuard.scope}
+            disabled={!toolsDraft}
+            onChange={(event) => setWorkspaceScope(event.target.value as WorkspaceScope)}
+          >
+            <option value="session">仅当前会话工作区</option>
+            <option value="paths">会话 + 指定目录</option>
+            <option value="unrestricted">不限路径</option>
+          </select>
         </div>
         {wsGuard.scope === 'paths' ? (
           <div className="ws-guard-paths">
@@ -1444,9 +1441,11 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
     <div className="page preferences tool-settings">
       <PageHeader
         title="工具与技能"
-        description={tab === 'sessions' ? '查看这台机器人的会话和实际可用工具。' :
+        description={managed ? '此页保留原档的装配与发现信息。授权请到权限模板编辑，具体可用项按会话和成员核对。' : tab === 'sessions' ? '查看这台机器人的会话和实际可用工具。' :
           tab === 'skills' ? '选择当前配置档可以使用的技能。' : '按配置档管理工具。会话实际可用的工具请在「会话诊断」查看。'}
         meta={<span className="cell-inline"><Badge tone="info">{bot?.name || botId}</Badge>
+          {profileId && <a className="btn btn-sm" href={'#/conversations?' + new URLSearchParams({ bot: botId, profile: profileId })}>查看命中会话</a>}
+          {managed&&<a className="btn btn-primary" href={'#/permissions?bot='+botId}>管理权限模板</a>}
           {toolsDirty && <Badge tone="warn">工具未保存</Badge>}
           {skillsDirty && <Badge tone="warn">技能未保存</Badge>}</span>}
         actions={tab !== 'sessions' && (
@@ -1499,26 +1498,22 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
             </div>
 
             <div className="tools-sticky-right">
-              <div className="segmented" role="group" aria-label="策略模式">
-                <button
-                  type="button"
-                  className={'seg-btn' + (toolsDraft?.mode === 'allow' ? ' active' : '')}
-                  disabled={!toolsDraft}
-                  title="白名单：只放行勾选的工具；列表为空时按能力开关放行"
-                  onClick={() => setToolsDraft((prev) => (prev ? { ...prev, mode: 'allow' } : prev))}
-                >
-                  白名单
-                </button>
-                <button
-                  type="button"
-                  className={'seg-btn' + (toolsDraft?.mode === 'deny' ? ' active' : '')}
-                  disabled={!toolsDraft}
-                  title="黑名单：只屏蔽勾选的工具，其余按能力开关放行"
-                  onClick={() => setToolsDraft((prev) => (prev ? { ...prev, mode: 'deny' } : prev))}
-                >
-                  黑名单
-                </button>
-              </div>
+              <select
+                className="input select-compact"
+                aria-label="策略模式"
+                title={toolsDraft?.mode === 'deny'
+                  ? '黑名单：只屏蔽勾选的工具，其余按能力开关放行'
+                  : '白名单：只放行勾选的工具；列表为空时按能力开关放行'}
+                value={toolsDraft?.mode ?? 'allow'}
+                disabled={!toolsDraft}
+                onChange={(event) => {
+                  const mode = event.target.value === 'deny' ? 'deny' : 'allow';
+                  setToolsDraft((prev) => (prev ? { ...prev, mode } : prev));
+                }}
+              >
+                <option value="allow">白名单模式</option>
+                <option value="deny">黑名单模式</option>
+              </select>
 
               <div className="tools-more-wrap" ref={moreRef}>
                 <button
@@ -1640,24 +1635,19 @@ function PolicyEditor({ profileId, tab, setTab, pick }: {
             </div>
 
             <div className="tools-sticky-right">
-              <div className="segmented" role="group" aria-label="技能可见策略">
-                <button
-                  type="button"
-                  className={'seg-btn' + (skillsDraft?.mode === 'all' ? ' active' : '')}
-                  disabled={!skillsDraft}
-                  onClick={() => setSkillsDraft((prev) => (prev ? { ...prev, mode: 'all' } : prev))}
-                >
-                  全部可见
-                </button>
-                <button
-                  type="button"
-                  className={'seg-btn' + (skillsDraft?.mode === 'allow' ? ' active' : '')}
-                  disabled={!skillsDraft}
-                  onClick={() => setSkillsDraft((prev) => (prev ? { ...prev, mode: 'allow' } : prev))}
-                >
-                  仅白名单
-                </button>
-              </div>
+              <select
+                className="input select-compact"
+                aria-label="技能可见策略"
+                value={skillsDraft?.mode ?? 'all'}
+                disabled={!skillsDraft}
+                onChange={(event) => {
+                  const mode = event.target.value === 'allow' ? 'allow' : 'all';
+                  setSkillsDraft((prev) => (prev ? { ...prev, mode } : prev));
+                }}
+              >
+                <option value="all">全部可见</option>
+                <option value="allow">仅白名单</option>
+              </select>
               <button type="button" className="btn btn-sm btn-ghost" disabled={discovering} onClick={() => void rediscover()}>
                 {discovering ? '刷新中…' : '刷新发现'}
               </button>

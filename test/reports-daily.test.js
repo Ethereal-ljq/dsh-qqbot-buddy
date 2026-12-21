@@ -400,3 +400,164 @@ test('generateDaily：logRuns=false 时不打 info，但失败仍然 warn', asyn
   assert.equal(warns.length, 1, '失败日志不受开关影响');
   assert.match(warns[0], /群日报生成失败/);
 });
+test('R3.4 日报只接受发言人本条原话，不能冒认引用、附件、转发或别人的发言', () => {
+  const rows = [msg({ content: '[图片]\nImage: secret.png\n[引用附件]\n  - Image: 引用图片尚未取得\n\n[引用 乙 的消息] 引用中的话\n这是甲的回答' }),
+    msg({ content: '前言\n[转发内容开始] 转发者=甲\n  └ 作者 乙：转发文字\n[转发内容结束]' }),
+    msg({ senderName: '乙', senderId: 'U2', content: '乙自己说的' })];
+  const quotes = ['这是甲的回答','引用中的话','转发文字','乙自己说的','引用图片尚未取得','secret.png','前言'].map(text => ({ name:'甲', text }));
+  const report = sanitizeReport({ topics: [{ title: '测试', quotes }], quotes }, rows);
+  for (const items of [report.quotes, report.topics[0].quotes]) assert.deepEqual(items.map(q => q.text), ['这是甲的回答','前言']);
+  assert.equal(buildStats(rows).total, 3);
+});
+
+test('R3.4 日报摘要优先保留当前原话，长引用、图片和旧地址不能淹没本条', () => {
+  const url = 'https://q.qpic.cn/original?rkey=secret';
+  const row = msg({ content: '[图片]\nImage: /tmp/media/private file.png\n[引用附件]\n  - Image: ' + url + '\n\n[引用 乙 的消息]\n' + '长'.repeat(450) + '\n[引用结束]\n本条观点' });
+  const text = buildTranscript([row]);
+  assert.match(text, /本条观点/);
+  assert.match(text, /引用 乙/);
+  assert.match(text, /引用图片/);
+  assert.doesNotMatch(text, /secret|rkey|private|Image:/);
+  assert.doesNotMatch(JSON.stringify(buildStats([msg({ senderName: url })])), /secret/);
+});
+
+test('R3.4 日报引文只采信实际发送的材料，排除裁掉的尾句、命令和未抽中的消息', async t => {
+  const reports = setup(t);
+  const rows = [msg({ content: '可见原话' + '很长'.repeat(150) + '尾部原话' }), msg({ content: '/new 隐藏命令' }), msg({ content: '未抽到的话' })];
+  const quotes = ['可见原话', '尾部原话', '隐藏命令', '未抽到的话'].map(text => ({ name: '甲', text }));
+  let input;
+  const result = await generateDaily({ flow: fakeFlow(rows), reports, botId: 'b', peer: 'group:G', day: localDay(),
+    settings: { daily: { minMessages: 1, maxMessages: 1 } }, logger: {},
+    oneShot: { async generate(args) { input = args; return { ok: true, text: JSON.stringify({ quotes }) }; } } });
+  assert.doesNotMatch(input.prompt, /尾部原话|隐藏命令|未抽到的话/);
+  assert.deepEqual(result.payload.report.quotes.map(q => q.text), ['可见原话']);
+  assert.equal(result.payload.stats.total, 3);
+});
+
+test('R3.4 日报可核对语音转写和卡片后本人原话，不引用卡片或无转写占位', async t => {
+  const reports = setup(t);
+  const rows = [msg({ content: '[卡片:23] 产品标题｜发布方\n我的评论' }), msg({ content: '[语音 (4s)] 语音转写' }), msg({ content: '[语音] 语音尚未转写' })];
+  const quotes = ['产品标题', '我的评论', '语音转写', '语音尚未转写'].map(text => ({ name: '甲', text }));
+  const result = await generateDaily({ flow: fakeFlow(rows), reports, botId: 'b', peer: 'group:G', day: localDay(),
+    settings: { daily: { minMessages: 1 } }, logger: {},
+    oneShot: { async generate() { return { ok: true, text: JSON.stringify({ quotes }) }; } } });
+  assert.deepEqual(result.payload.report.quotes.map(q => q.text), ['我的评论', '语音转写']);
+});
+
+for (const [stopReason, text] of [['max-tokens', '{"topics":['], ['length', '{"quotes":[]}'], ['max_tokens', '{"title":']]) {
+  test('R4.3 非空截断按原材料重试一次 · ' + stopReason, async t => {
+    const seen = [];
+    const result = await generateDaily({
+      reports: setup(t), botId: 'b', peer: 'group:G', settings: { daily: { minMessages: 1 } },
+      flow: fakeFlow([msg()]), logger: {}, oneShot: { async generate(args) {
+        seen.push(args);
+        return { ok: true, stopReason, text: seen.length === 1 ? text : goodJson() };
+      } },
+    });
+    assert.deepEqual(seen.map(a => [a.maxTokens, a.reasoningEffort]), [[4096, 'low'], [8192, 'low']]);
+    assert.equal(seen[0].prompt, seen[1].prompt);
+    assert.ok(result.ok);
+  });
+}
+
+test('R4.3 可解析且有效的截断结果、正常停止的坏格式、关闭重试时都只请求一次', async t => {
+  const reports = setup(t);
+  for (const [stopReason, text, retryMaxTokens, ok] of [
+    ['length', goodJson(), 8192, true], ['stop', '正文格式不符', 8192, false], ['max-tokens', '{', 4096, false],
+  ]) {
+    const calls = [];
+    const result = await generateDaily({ reports, botId: 'b', peer: 'group:' + stopReason,
+      settings: { daily: { minMessages: 1, retryMaxTokens } }, flow: fakeFlow([msg()]), logger: {},
+      oneShot: { async generate(args) { calls.push(args.reasoningEffort); return { ok: true, stopReason, text }; } } });
+    assert.deepEqual(calls, ['low']);
+    assert.equal(result.ok, ok);
+  }
+});
+
+test('R4.3 两次抽样覆盖首尾且只用可见材料核对引文', async t => {
+  const rows = Array.from({ length: 499 }, (_, i) => msg({ content: '第' + i + '条' + '长'.repeat(240) }));
+  assert.deepEqual(selectSample(rows, 5), [0, 125, 249, 374, 498].map(i => rows[i]));
+  const transcript = buildTranscript(selectSample(rows, 300));
+  assert.ok(transcript.length <= 14000);
+  assert.match(transcript, /第0条.*第2\d\d条.*第498条/s);
+  const omitted = selectSample(rows, 300).find(row => !transcript.includes(row.content.split('长')[0]));
+  const quotes = [omitted, rows.at(-1)].map(row => ({ name: '甲', text: row.content.split('长')[0] }));
+  const result = await generateDaily({ reports: setup(t), botId: 'b', peer: 'group:G', flow: fakeFlow(rows),
+    logger: {}, oneShot: { generate: async () => ({ ok: true, text: JSON.stringify({ quotes }) }) } });
+  assert.deepEqual(result.payload.report.quotes, [quotes[1]]);
+  assert.equal(result.payload.meta.sampleSize, transcript.split('\n').length);
+});
+
+test('R4.3 真实临时流水超过千条仍可核验夜间最后一条', async t => {
+  const { createFlowStore } = await import('../lib/core/messages/flow.js');
+  const db = openDb(':memory:');
+  t.after(() => closeDb(db));
+  migrate(db);
+  const flow = createFlowStore({ db });
+  const identity = { botId: 'b', peer: 'group:G' };
+  const day = localDay();
+  const { start, end } = dayBounds(day);
+  for (let i = 0; i <= 1000; i++) {
+    flow.append({ ...identity, ...msg({ content: i === 1000 ? '深夜最后一句' : '上午消息' + i,
+      createdAt: i === 1000 ? end - 1 : start + i }) });
+  }
+  flow.append({ ...identity, ...msg({ content: '次日内容', createdAt: end }) });
+  const quotes = [{ name: '甲', text: '深夜最后一句' }];
+  let prompt;
+  const result = await generateDaily({ ...identity, day, reports: createReportStore({ db }), flow, logger: {},
+    oneShot: { generate: async args => { prompt = args.prompt; return { ok: true, text: JSON.stringify({ quotes }) }; } } });
+  assert.ok(prompt.includes('深夜最后一句') && !prompt.includes('次日内容'));
+  assert.equal(result.payload.stats.total, 1001);
+  assert.deepEqual(result.payload.report.quotes, quotes);
+});
+
+test('R4.3 共享摘要、昵称与引文先清除不可见控制字符，保留原换行边界', async () => {
+  const { messageSummary } = await import('../lib/core/messages/summary.js');
+  const row = msg({ senderName: '甲\u0000', content: '[引用 乙 的消息]\n别人的话\n[引用结束]\n早\u0000安\u000b朋友\u001f\u007f' });
+  assert.match(messageSummary(row, 200), /早安朋友$/);
+  assert.doesNotMatch(buildTranscript([row]), /[\x00-\x1f\x7f]/);
+  assert.deepEqual(selectSample([msg({ content: '\u0000' }), msg({ content: '\u0000/new' })]), []);
+  const quotes = ['早安\u000c朋友', '别人的话'].map(text => ({ name: '甲', text }));
+  assert.deepEqual(sanitizeReport({ quotes }, [row]).quotes, [{ name: '甲', text: '早安朋友' }]);
+});
+
+test('R4.3 普通坏输出不重试，路由、结束原因和用量里的未知字段不写日志', async t => {
+  const lines = [];
+  const result = await generateDaily({ reports: setup(t), botId: 'b', peer: 'group:G',
+    settings: { daily: { minMessages: 1 }, model: { provider: 'https://PRIVATE', model: 'flash' } },
+    flow: fakeFlow([msg()]), logger: { info: line => lines.push(line), warn: line => lines.push(line) },
+    oneShot: { generate: async () => ({ ok: true, text: 'PRIVATE', stopReason: 'PRIVATE', usage: { inputTokens: 'PRIVATE' } }) } });
+  assert.deepEqual(result.diagnostics, { route: null, tokenBudget: 4096, attempts: 1, retriedBudget: false,
+    stopReason: 'unknown', usage: null, parseStage: 'extract-json', outputChars: 7 });
+  assert.doesNotMatch(JSON.stringify(lines), /PRIVATE/);
+});
+
+test('任务模型只覆盖群日报，预算重试沿用选择，清空或缺项回落到完整的对话模型', async t => {
+  const reports = setup(t);
+  const model = { provider: 'chat', model: 'main' };
+  const custom = { provider: 'report', model: 'flash' };
+  for (const daily of [custom, { provider: 'other' }, {}]) {
+    const calls = [];
+    const result = await generateDaily({ reports, botId: 'b', peer: 'group:G', force: true,
+      flow: fakeFlow([msg()]), logger: {}, settings: { model, daily: { minMessages: 1 }, taskModels: { daily } },
+      oneShot: { async generate({ provider, model }) {
+        calls.push({ provider, model });
+        return { ok: true, text: calls.length === 1 ? '{' : goodJson(), stopReason: 'length' };
+      } } });
+    assert.equal(result.ok, true);
+    assert.deepEqual(calls, Array(2).fill(daily === custom ? custom : model));
+  }
+});
+
+test('R4.2 日报保留混排图号，拒绝引用图号、截断图号或跨图拼句', async t => {
+  const content = '我在这里[本条第2张]看星星[本条第1张]一起去吗';
+  const rows = [msg({ content }), msg({ content: '长'.repeat(216) + '[本条第3张]不可见' })];
+  const quotes = ['本条第2张', '这里看星星', '看星星一起', '长[本条', '我在这里', '一起去吗'].map(text => ({ name: '甲', text }));
+  let input;
+  const result = await generateDaily({ flow: fakeFlow(rows), reports: setup(t), botId: 'b', peer: 'group:G', day: localDay(),
+    settings: { daily: { minMessages: 1 } }, logger: {},
+    oneShot: { async generate(args) { input = args; return { ok: true, text: JSON.stringify({ quotes }) }; } } });
+  assert.ok(input.prompt.includes(content));
+  assert.equal(result.payload.meta.sampleSize, rows.length);
+  assert.deepEqual(result.payload.report.quotes.map(q => q.text), ['我在这里', '一起去吗']);
+});

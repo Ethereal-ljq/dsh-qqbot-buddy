@@ -590,3 +590,28 @@ test('日报跨配置档：明确失败后改绑定，不能直接发送旧档�
   assert.deepEqual(next.calls, ['generate', 'send']);
   assert.equal(first.reports.get(first.key).payload.meta.profileId, 'p2');
 });
+
+for (const [parseStage, text] of [
+  ['extract-json', '{"title":"PRIVATE'], ['sanitize-empty', '{"quotes":[{"text":"PRIVATE"}]}'],
+]) test('R4.3 日报失败告警和任务流水只保留安全诊断 · ' + parseStage, async t => {
+  const reports = setup(t);
+  const day = localDay();
+  const log = [];
+  const model = { provider: 'fixture', model: 'flash' };
+  const service = createDailyService({
+    config: { getEffectiveSettings: () => ({ model, daily: { logRuns: false, template: 'off' } }) },
+    flow: { list: () => dayMessages(day) }, reports,
+    oneShot: { generate: async () => ({ ok: true, text, stopReason: 'length',
+      usage: { outputTokens: 31, reasoningTokens: 17, private: 'PRIVATE' } }) },
+    logger: { warn: line => log.push(line) },
+  });
+  const result = await service.generateNow({ botId: 'b1', peer: 'group:G1', day });
+  assert.equal(result.reason, 'bad-output');
+  const [entry] = reports.listRuns({ botId: 'b1' });
+  assert.equal(entry.reason, 'bad-output');
+  const expected = { route: model, tokenBudget: 8192, attempts: 2, retriedBudget: true,
+    stopReason: 'length', usage: { outputTokens: 31, reasoningTokens: 17 }, parseStage, outputChars: text.length };
+  for (const [key, value] of Object.entries(expected)) assert.deepEqual(entry.summary[key], value, key);
+  assert.ok(log.some(line => line.includes('bad-output') && line.includes(parseStage)));
+  assert.doesNotMatch(JSON.stringify([entry, log, result]), /PRIVATE/);
+});

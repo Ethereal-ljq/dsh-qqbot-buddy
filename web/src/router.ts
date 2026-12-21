@@ -23,7 +23,9 @@ export const DEFAULT_ROUTE = '/overview';
 export const ROUTES: RouteDef[] = [
   { path: '/overview', label: '总览', group: '运行', scope: 'filter' },
   { path: '/bots', label: '机器人', group: '运行', scope: 'filter' },
+  { path: '/conversations', label: '群聊与私聊', group: '运行', scope: 'bot' },
   { path: '/profiles', label: '配置档', group: '配置', scope: 'bot' },
+  { path: '/permissions', label: '权限与角色', group: '配置', scope: 'bot' },
   { path: '/models', label: '模型', group: '配置', scope: 'bot' },
   { path: '/tools', label: '工具与技能', group: '配置', scope: 'bot' },
   { path: '/tasks', label: '定时任务', group: '自动化', scope: 'bot' },
@@ -80,6 +82,7 @@ function readPath(): string {
 
 // React 可能在 hashchange 到达前重新读取快照。只发布通过离页检查的地址。
 let acceptedPath = readPath();
+let acceptedQuery = currentQuery().toString();
 let homeId = readHomeId();
 let setup = readSetup();
 
@@ -152,6 +155,7 @@ function subscribe(listener: () => void): () => void {
 
 function notify(): void {
   acceptedPath = readPath();
+  acceptedQuery = currentQuery().toString();
   homeId = readHomeId();
   setup = readSetup();
   for (const listener of listeners) listener();
@@ -185,4 +189,8 @@ export function navigate(path: string, options: { replace?: boolean } = {}): voi
 /** 订阅 hash 变化；SSR/首帧无 hash 时返回默认路由。 */
 export function useRoutePath(): string {
   return useSyncExternalStore(subscribe, () => acceptedPath, () => DEFAULT_ROUTE);
+}
+
+export function useRouteQuery() {
+  return new URLSearchParams(useSyncExternalStore(subscribe, () => acceptedQuery, () => ''));
 }

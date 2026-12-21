@@ -239,3 +239,37 @@ test('数据类工具：memory/kb/members 各自受 *.enabled 业务总闸单源
   assert.ok(!names2.includes('knowledge_search'));
   assert.ok(names2.includes('member_lookup'));
 });
+
+test('同一已加载会话中途放行插件工具：幂等热补挂新工具且不重复注册旧工具', async () => {
+  const rig = createRig({ runtime: createRuntime({ withTts: true, withData: true }) });
+  const agent = {};
+  let current = {
+    voice: { enabled: false },
+    memory: { enabled: false },
+    tools: { mode: 'allow', allow: ['qqbot_send_file', 'qqbot_describe_image'], capabilities: { vision: true } },
+  };
+  const botRuntime = { ...createBotRuntime(), readSettingsFor: () => current };
+  const first = await rig.factory({
+    agentCtx: rig.botCtx, agent, runtime: botRuntime, settings: current, peer: 'group:G1', botId: 'bot-1',
+  });
+  assert.ok(first.registered.includes('qqbot_describe_image'));
+  assert.ok(!first.registered.includes('qqbot_speak'));
+  assert.ok(!first.registered.includes('memory_save'));
+
+  // 会话不重启，中途放开 voice + memory
+  current = {
+    voice: { enabled: true },
+    memory: { enabled: true },
+    tools: { mode: 'allow', allow: ['qqbot_send_file', 'qqbot_describe_image', 'qqbot_speak', 'memory_save'], capabilities: { vision: true } },
+  };
+  const second = await rig.factory({
+    agentCtx: rig.botCtx, agent, runtime: botRuntime, settings: current, peer: 'group:G1', botId: 'bot-1',
+  });
+  assert.ok(second.registered.includes('qqbot_speak'));
+  assert.ok(second.registered.includes('memory_save'));
+  assert.ok(!second.registered.includes('qqbot_describe_image'), '已注册工具不得重复注册');
+  const counts = rig.botCtx.definitions.reduce((m, d) => ((m[d.name] = (m[d.name] || 0) + 1), m), {});
+  assert.equal(counts.qqbot_describe_image, 1);
+  assert.equal(counts.qqbot_speak, 1);
+  assert.equal(counts.memory_save, 1);
+});

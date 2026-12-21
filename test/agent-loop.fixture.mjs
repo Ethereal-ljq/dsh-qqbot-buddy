@@ -15,6 +15,10 @@ export const inject = ['llm', 'agents'];
 
 class LocalModel extends LlmAdapter {
   calls = 0;
+  async resolveModel(provider, model, signal) {
+    const info = await super.resolveModel(provider, model, signal);
+    return this.visual ? {...info,inputModalities:['text','image']} : info;
+  }
   pauseNext() {
     const gate = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
     this.gate = gate;
@@ -22,6 +26,7 @@ class LocalModel extends LlmAdapter {
   }
 
   async *stream(request) {
+    this.latestEffort = request.reasoningEffort;
     const n = ++this.calls;
     if (this.script) {
       yield* this.script(request);
@@ -440,7 +445,9 @@ async function modelSwitch(ctx, model, resume) {
   }
   const state = new URL('./model-session.json', import.meta.url);
   const resolve = model.resolveModel.bind(model);
-  model.resolveModel = async (...args) => ({ ...await resolve(...args), context: { contextWindow: 128000 } });
+  model.listModels = provider => [{ provider, id: 'web', name: 'Web' }];
+  model.resolveModel = async (...args) => ({ ...await resolve(...args), context: { contextWindow: 128000 },
+    reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'low' } });
   const route = model => ({ provider: 'buddy-fixture', model });
   if (resume) {
     const { id, sessionId, profileId } = JSON.parse(readFileSync(state));
@@ -455,6 +462,10 @@ async function modelSwitch(ctx, model, resume) {
     return { restored: true };
   }
   const { instance, sent } = setup('model-change');
+  const { routes: modelRoutes } = await import('./node_modules/dsh-qqbot-buddy/lib/console/api/models.js');
+  const catalog = await modelRoutes.find(r => r.path === '/api/models/llm').handler({ deps: { rootCtx: ctx } });
+  const web = catalog.models.find(m => m.provider === 'buddy-fixture' && m.id === 'web');
+  assert.deepEqual(web?.reasoning?.efforts.map(e => e.id), ['low', 'high']);
   const id = instance.id;
   const profileId = config.listProfiles(id)[0].id;
   const other = config.createProfile(id, { name: 'other', data: { model: route('other') } });
@@ -496,7 +507,17 @@ async function modelSwitch(ctx, model, resume) {
   assert.match(await query('fixture'), /buddy-fixture.*web/s);
   await save({ model: { reasoningEffort: 'high' } });
   assert.deepEqual(agent.model.current(), { ...route('web'), reasoningEffort: 'high' });
+  assert.deepEqual(await webSelection(agent), { ...route('web'), reasoningEffort: 'high' });
+  await qq(instance, 'effort-high');
+  await instance.whenIdle(peer);
+  assert.equal(model.latestEffort, 'high');
+  await save({ taskModels: { daily: { reasoningEffort: 'low' } } });
+  assert.equal(agent.model.current().reasoningEffort, 'high');
   await save({ model: { reasoningEffort: '' } });
+  assert.deepEqual(await webSelection(agent), route('web'));
+  await qq(instance, 'effort-default');
+  await instance.whenIdle(peer);
+  assert.equal(model.latestEffort, 'low');
   config.upsertBinding(id, 'qq:group:fixture', other.id);
   assert.deepEqual(agent.model.current(), route('other'));
   config.deleteBinding(config.listBindings(id).find(b => b.scope === 'qq:group:fixture').id);
@@ -505,7 +526,7 @@ async function modelSwitch(ctx, model, resume) {
   assert.ok(await ctx.get('sessions').flush(agent.session));
   assert.ok(await ctx.get('sessions').flush(isolated.agent.session));
   writeFileSync(state, JSON.stringify({ id, sessionId, profileId }));
-  return { modelCalls: model.calls, replies: sent.length, isolated: true };
+  return { modelCalls: model.calls, replies: sent.length, isolated: true, webCatalog: !!ctx.get('modelController')?.catalog };
 }
 
 async function modelBudget(model) {
@@ -679,7 +700,7 @@ async function run(ctx, model, phase) {
   if (phase === 'tools') return toolTurn(ctx, model, setup('tools'));
   if (phase === 'parallel' || phase === 'writer') return (await import('./parallel.mjs')).parallel(getRuntime(), model, phase);
   if (phase.startsWith('crash-')) return (await import('./crash.mjs')).crashReplay(getRuntime(), model, phase);
-  if (phase === 'gateway') return gatewayReplay(model);
+  if (['gateway', 'avatar', 'imagegen', 'permissions'].includes(phase)) return gatewayReplay(model, phase);
   if (phase === 'reconnect') return (await import('./reconnect.mjs')).reconnect(getRuntime(), model);
   if (phase === 'replay') return replayAfterRestart(model);
   if (phase === 'resume') return resumeProcess(model);
@@ -780,7 +801,7 @@ async function run(ctx, model, phase) {
 }
 
 // 使用 SDK 的事件解码、洋葱中间件和事件监听器。禁止启动网络传输，发送只写测试数组。
-async function gatewayReplay(model) {
+async function gatewayReplay(model, phase) {
   const sdk = await import('@tencent-connect/qqbot-nodejs');
   const { dispatchEvent } = await import('@tencent-connect/qqbot-nodejs/protocol');
   const { createQqTransportFactory } = await import('./node_modules/dsh-qqbot-buddy/lib/qq/gateway.js');
@@ -788,24 +809,43 @@ async function gatewayReplay(model) {
   class OfflineBot extends sdk.QQBot {
     async start() { await this.emit('ready'); }
     stop() {}
+    async sendImage(target, { buffer }) {
+      assert.equal(phase, 'imagegen');
+      assert.ok(buffer.length > 0);
+      if (process.env.BUDDY_SHEET === '1' && ['edit','swap','mobile-image'].includes(target.msgId)) {
+        assert.equal(buffer.readUInt16BE(0), 0xffd8);
+        sent.push({ sheet: true, id: target.msgId });
+      } else {
+        sent.push({ image: true, id: target.msgId });
+        return {message:{id:'image-'+target.msgId,ext_info:{ref_idx:'generated-'+target.msgId}}};
+      }
+      return { message: { id: 'sent' } };
+    }
     async send(opts) {
-      sent.push([opts.target.msgId, opts.markdown?.content]);
-      return { id: 'private-receipt-' + sent.length };
+      if (phase === 'imagegen') sent.push(opts);
+      else sent.push([opts.target.msgId, opts.markdown?.content]);
+      return { id: 'private-receipt-' + sent.length, ext_info: { ref_idx: 'panel-' + opts.target.msgId } };
     }
   }
   const runtime = getRuntime();
   const { host, config } = runtime;
-  const bot = config.createBot({ name: 'offline', appId: '1234', appSecret: 'fixture', enabled: false });
+  const bot = config.createBot({ name: 'offline', appId: '1234', appSecret: 'fixture', enabled: true });
   const instance = host.ensureRuntime(bot.id);
   const access = { groupMode: 'allowlist', groupAllow: ['fixture'], c2cMode: 'disabled' };
+  const gatewayRuntime = { ...runtime, cfgBase: { ...runtime.cfgBase, access }, cfg: { ...runtime.cfg, access } };
   const factory = createQqTransportFactory({
-    ctx: host.ctx, runtime: { ...runtime, cfg: { ...runtime.cfg, access } },
+    ctx: host.ctx, runtime: gatewayRuntime,
     sdk: { ...sdk, QQBot: OfflineBot }, logger: host.logger,
   });
   const transport = host.registerTransport(bot.id, factory);
   const gate = model.pauseNext();
   try {
     await transport.start();
+    if (phase === 'permissions') return await (await import('./permissions.mjs')).verifyPermissions({
+      runtime: gatewayRuntime, model, instance, transport, sent, dispatchEvent, gate, message,
+    });
+    if (phase === 'imagegen') return await imageReplay({ model, transport, runtime, dispatchEvent, sent, instance });
+    if (phase === 'avatar') return await avatarReplay({ model, transport, runtime, dispatchEvent, sent, gate });
     const dispatch = (id, group = 'fixture') => {
       const { msg } = dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
         id, group_openid: group, author: { member_openid: 'private-user-' + id },
@@ -850,6 +890,61 @@ async function gatewayReplay(model) {
   }
 }
 
+async function avatarReplay({ model, transport, runtime, dispatchEvent, sent, gate }) {
+  model.visual = true;
+  const { createMemberAvatars } = await import('./node_modules/dsh-qqbot-buddy/lib/core/members/avatars.js');
+  const downloads = [];
+  runtime.members.avatars = createMemberAvatars({ fetchImage: async url => {
+    downloads.push(url);
+    const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    return new Response(bytes, { headers: { 'Content-Type': 'image/png' } });
+  } });
+  const dispatch = (id, content) => {
+    const { msg } = dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+      id, group_openid: 'fixture', content: '<@1234> ' + content,
+      author: { member_openid: 'sender-' + id, avatar: 'https://q.qlogo.cn/private-' + id },
+    }, '1234');
+    return transport.bot.handleInboundMessage(msg);
+  };
+  let main = 0, vision = 0;
+  const results = [];
+  model.script = async function* ({ messages, tools }) {
+    assert.doesNotMatch(JSON.stringify(messages), /qlogo|private-[abc]|iVBOR/);
+    if (messages[0]?.source?.plugin === 'dsh-qqbot-buddy:vision') {
+      assert.ok(messages[0].content.some(b => b.type === 'image' && b.attachment?.attachmentId));
+      yield { type: 'text-delta', index: 0, text: '图片描述' + ++vision };
+    } else if (++main % 2 === 1) {
+      if (main === 1) {
+        gate.entered.resolve();
+        await gate.release.promise;
+      }
+      assert.ok(tools.some(t => t.name === 'qqbot_view_avatar'));
+      yield { type: 'tool-call-delta', index: 0, id: 'view-' + main, name: 'qqbot_view_avatar', argumentsDelta: '{}' };
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+      return;
+    } else {
+      results.push(JSON.stringify(messages.findLast(m => m.role === 'tool')?.content));
+      yield { type: 'text-delta', index: 0, text: 'final-' + main };
+    }
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  };
+  const a = dispatch('a', '看看我的头像');
+  await gate.entered.promise;
+  const b = dispatch('b', '描述我的头像');
+  gate.release.resolve();
+  await Promise.all([a, b]);
+  // 工具在会话内保持激活。普通消息即使被模型误调也不能读图。
+  await dispatch('c', '下午好');
+  for (let i = 0; i < 100 && sent.length < 3; i++) await delay(10);
+  assert.deepEqual(downloads, ['https://q.qlogo.cn/private-a', 'https://q.qlogo.cn/private-b']);
+  assert.match(results[0], /图片描述1/);
+  assert.match(results[1], /图片描述2/);
+  assert.match(results[2], /看不到/);
+  assert.equal(vision, 2);
+  assert.deepEqual(sent, [['a', 'final-2'], ['b', 'final-4'], ['c', 'final-6']]);
+  return { main, vision, replies: sent.length };
+}
+
 export function apply(ctx) {
   const model = new LocalModel();
   ctx.llm.registerAdapter(['buddy-fixture'], model);
@@ -890,7 +985,7 @@ async function replayAfterRestart(model) {
   }
   const access = { groupMode: 'allowlist', groupAllow: ['fixture', 'second'], c2cMode: 'disabled' };
   const factory = createQqTransportFactory({
-    ctx: host.ctx, runtime: { ...runtime, cfg: { ...runtime.cfg, access } },
+    ctx: host.ctx, runtime: { ...runtime, cfgBase: { ...runtime.cfgBase, access }, cfg: { ...runtime.cfg, access } },
     sdk: { ...sdk, QQBot: ReplayBot }, logger: host.logger,
   });
   function attachBot(appId) {
@@ -952,4 +1047,364 @@ async function replayAfterRestart(model) {
     late.resolve({});
     await Promise.all([main.stop(), other.stop()]);
   }
+}
+
+// 本机模拟 OpenAI 接口，真实 RC.3 附件读写、工具执行和 QQ SDK 消息分发。
+async function imageReplay({ model, transport, runtime, dispatchEvent, sent, instance }) {
+  const quotedGif = process.env.BUDDY_QUOTED_GIF === '1';
+  let gif, first, sharp;
+  if (quotedGif) {
+    ({ default: sharp } = await import('sharp'));
+    const raw = Buffer.alloc(240 * 240 * 3 * 46);
+    for (let i = 0; i < 46; i++) raw.fill(10 + 5 * i, i * 240 * 240 * 3, (i + 1) * 240 * 240 * 3);
+    gif = await sharp(raw, { raw: { width: 240, height: 240 * 46, channels: 3, pageHeight: 240 } })
+      .gif({ delay: Array(46).fill(120) }).toBuffer();
+    assert.equal((await sharp(gif).metadata()).pages, 46);
+    first = await sharp({ create: { width: 240, height: 240, channels: 4, background: '#0a0a0aff' } }).png().toBuffer();
+  }
+  const { promises: dns } = await import('node:dns');
+  const { mock } = await import('node:test');
+  const replacement = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWNgYPgPRmAKABf2A/38FIMyAAAAAElFTkSuQmCC', 'base64');
+  const { writeReference } = await import('./node_modules/dsh-qqbot-buddy/lib/core/bot-references.js');
+  const { createServer } = await import('node:http');
+  const { mkdirSync } = await import('node:fs');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    requests.push({ url: req.url, auth: req.headers.authorization, type: req.headers['content-type'], body: Buffer.concat(chunks) });
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }], usage: { total_tokens: 50 } }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1';
+    const sheet = process.env.BUDDY_SHEET === '1';
+    // 假网关已启动。停用 Bot 不能持有绘图草稿，随机点评会干扰固定的确认步骤。
+    runtime.config.updateBot(instance.id, { enabled: true });
+    runtime.config.patchSettings(instance.id, {
+      imagegen: { source: 'native', baseUrl, model: 'paint', apiKey: 'fake-secret', referenceSheet: sheet, postComment: 'off' },
+      tools: { capabilities: { imagegen: true, image_edit: true } },
+    });
+    const dispatch = (id, content, user = 'sender', quote, quotedBody) => {
+      const { msg } = dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+        id, group_openid: 'fixture', author: { member_openid: user }, content: '<@1234> ' + content,
+        message_scene: { ext: quote ? ['ref_msg_idx=' + quote] : [] },
+        ...(quotedBody ? { message_type: 103, msg_elements: [{ msg_idx: quote, content: quotedBody }] } : {}),
+      }, '1234');
+      return transport.bot.handleInboundMessage(msg);
+    };
+    let step = 0, scriptFailure;
+    const paths = ['generations', 'edits'];
+    // 宿主会把模拟模型断言转为通用错误。保留失败位置，避免只报告面板超时或打印完整输入。
+    model.script = function* (request) {
+      try { yield* cardScript(request); }
+      catch (error) {
+        const location = error.stack?.match(/cardScript .*?probe\.mjs:(\d+)/)?.[1];
+        scriptFailure = '模拟绘图断言失败，step=' + step + ' line=' + location;
+        throw error;
+      }
+    };
+    function* cardScript({ messages, tools }) {
+      assert.doesNotMatch(JSON.stringify(messages), /fake-secret|qpic|iVBOR|rkey=|无关上下文/);
+      const i = step++;
+      if (i % 2 === 0) {
+        const name = 'qqbot_send_image_card';
+        const input = JSON.stringify(messages.findLast(m => m.role === 'user'));
+        if (i === 2) assert.match(input, quotedGif ? /1=引用第1张/ : /1=引用第1张（近期恢复）/);
+        if (i >= 4) assert.match(input, /发言人当前绘图草稿/);
+        if (i === 6) assert.match(input, /这张当主角.*本轮改图编号.*引用第1张/);
+        if (i >= 8) assert.match(input, /引用替换图/);
+        if (i === 10) assert.match(input, /水彩/);
+        assert.ok(tools.some(t => t.name === name), 'not visible ' + name);
+        assert.ok(!tools.some(t => t.name === 'generate_image' || t.name === 'edit_image'));
+        const args = [
+          { action:'create', prompts:['秋日森林'] },
+          { action:'create', prompts:['森林变成雪景'], references:[1], botReference:'portrait' },
+          { action:'update', prompts:['森林变成雪景，保持构图'], replace:{number:2,botReference:'fullBody'} },
+          { action:'update', replace:{number:2,image:1} },
+          { action:'update', prompts:['森林变成雪景，保持构图，水彩'] },
+          { action:'update', prompts:['以图2为角色形象参考，森林变成雪景，保持构图，水彩，蓝色天空'] },
+        ][i/2];
+        yield { type: 'tool-call-delta', index: 0, id: 'image-' + i, name, argumentsDelta: JSON.stringify(args) };
+        yield { type: 'finish', reason: { kind: 'tool-calls' } };
+      } else {
+        assert.match(JSON.stringify(messages.findLast(m => m.role === 'tool').content), /已准备绘图/);
+        yield { type: 'text-delta', index: 0, text: '先试试这个构图吧' };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      }
+    };
+    async function reviseCard(...args) {
+      const before = sent.length;
+      await dispatch(...args);
+      for (let k=0; k<150 && !sent.slice(before).some(x=>x.keyboard); k++) await delay(10);
+      assert.ok(sent.slice(before).some(x=>x.keyboard), scriptFailure ?? ('未收到更新卡片 '+args[0]+' step='+step));
+    }
+    for (const [i, path] of paths.entries()) {
+      if (!i) await dispatch('generate', '画一张森林');
+      else {
+        const dir = instance.cwd + '/media';
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(dir + '/fixture.png', png);
+        const bot = runtime.config.getBot(instance.id);
+        for (const slot of ['portrait', 'fullBody']) writeReference(runtime.db, bot, slot, '', { type: 'image/png', bytes: png });
+        transport.imageRequests.candidates({ peer, senderId: 'sender', agent: instance.sessions.get(peer).agent,
+          message: { msgIdx: 'prior-picture' },
+          files: [{ path: dir + '/fixture.png', source: '本条', label: '本条第1张', url: 'https://q.qpic.cn/fixture' }] });
+        if (quotedGif) {
+          const link = 'https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=fixture&rkey=first&spec=0';
+          const report = ['=== 消息 1 ===', '[消息内容] 示例', '[消息类型] 引用消息',
+            '[附件1] 类型:动图 文件名:fixture.jpg 尺寸:240x240 大小:2.0MB URL:' + link,
+            '', '=== 消息 2 ===', '[消息内容] 把这个改成你', '[关联消息]', '--- 第1条 ---',
+            '    [消息类型] 引用消息',
+            '    [附件1] 类型:动图 文件名:fixture.jpg 尺寸:240x240 大小:2.0MB URL:' + link.replace('rkey=first', 'rkey=second'),
+            ...Array.from({length: 7}, (_, i) => ['', '=== 消息 ' + (i + 3) + ' ===', '[消息内容] 无关上下文']).flat(),
+            '', '=== 消息 10 ===', '[消息内容] 无关上下文',
+            '[附件1] 类型:图片 文件名:b.jpg 尺寸:1030x1799 大小:452.3KB URL:' + link.replace('fileid=fixture', 'fileid=other-b'),
+            '[附件2] 类型:图片 文件名:c.jpg 尺寸:864x1920 大小:342.8KB URL:' + link.replace('fileid=fixture', 'fileid=other-c'),
+            '', '=== 消息 11 ===', '[消息内容] 无关上下文'].join(String.fromCharCode(10));
+          const { msg } = dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+            id: 'edit', group_openid: 'fixture', author: { member_openid: 'sender' },
+            content: '<@1234> 把这张表情包改成你，保留动作和文字',
+            message_type: 103, message_scene: { ext: ['ref_msg_idx=ref-motion'] },
+            msg_elements: [{ content: report }], parallel_message: { msg_nodes: [{ content: '[图片]' }] },
+          }, '1234');
+          let downloads = 0;
+          try {
+            mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+            mock.method(dns, 'resolve6', async () => []);
+            mock.method(globalThis, 'fetch', async url => { downloads++; assert.equal(url, link); return new Response(gif); });
+            await transport.bot.handleInboundMessage(msg);
+          } finally { mock.restoreAll(); }
+          assert.equal(downloads, 1);
+        } else {
+          await dispatch('edit', '把这张表情包改成你，背景换成雪景', 'sender', 'prior-picture');
+        }
+        await instance.whenIdle(peer);
+      }
+      for (let k = 0; k < 60 && !sent.at(-1)?.keyboard; k++) await delay(10);
+      const panel = sent.at(-1);
+      assert.ok(panel?.keyboard, scriptFailure ?? ('没有确认面板，step=' + step + ', sent=' + sent.length));
+      assert.doesNotMatch(panel.markdown.content, /先试试这个构图吧|fake-secret/);
+      assert.equal(sent.at(i && sheet ? -3 : -2)?.markdown?.content,'先试试这个构图吧');
+      if (i && sheet) {
+        if (quotedGif) assert.match(panel.markdown.content, /GIF 首帧/);
+        assert.equal(sent.at(-2).sheet, true);
+        assert.doesNotMatch(panel.markdown.content, /qpic/);
+      } else if (i) assert.match(panel.markdown.content, /qpic/);
+      assert.match(panel.markdown.content, /将提交的提示词/);
+      let action = panel.keyboard.content.rows[0].buttons[0].action;
+      assert.equal(action.type, 2);
+      if (i) {
+        assert.match(panel.markdown.content, /图2 · Bot 标准形象/);
+        // 手机端可能只返回预填指令和面板引用，没有用户以为已附上的新图。
+        const prefix = panel.keyboard.content.rows[0].buttons[1].action.data;
+        await dispatch('empty', prefix, 'sender', 'mobile-panel', JSON.stringify({ content: panel.markdown.content }));
+        const notice = sent.at(-1).markdown.content;
+        // 含预览链接的面板经入站脱敏后，陌生引用 ID 不能直接认领面板。
+        // 无论是否识别，都应保留同一草稿，且不提交供应商。
+        const code = action.data.match(/[0-9]{6}/)?.[0];
+        assert.ok(code && notice.includes('草稿 ' + code + ' 已保留'));
+        assert.ok(notice.includes(sheet ? '没收到修改文字或新图' : '没有收到这次引用的图片'));
+        assert.equal(requests.length, i);
+        await reviseCard('swap', '换成全身形象并保持构图', 'sender', 'mobile-notice', notice);
+        assert.match(sent.at(-1).markdown.content, /图2 · Bot 全身形象/);
+        assert.match(sent.at(-1).markdown.content, /已更换图2并更新提示词/);
+        // 手机先发预填指令，再引用图片。仅模拟 QQ 媒体返回，走实际下载、附件保存和换图。
+        const previous = sent.at(-1);
+        await dispatch('empty-again', previous.keyboard.content.rows[0].buttons[1].action.data);
+        assert.match(sent.at(-1).markdown.content, /2 分钟内引用/);
+        const link = 'https://q.qpic.cn/replacement.png?rkey=offline-signature';
+        const downloads = [];
+        try {
+          mock.method(dns, 'resolve4', async () => ['93.184.216.34']);
+          mock.method(dns, 'resolve6', async () => []);
+          mock.method(globalThis, 'fetch', async url => {
+            downloads.push(String(url));
+            return new Response(replacement, { headers: { 'Content-Type': 'image/png' } });
+          });
+          await reviseCard('mobile-image', '这张当主角，原图别动', 'sender', 'phone-photo', link);
+        } finally { mock.restoreAll(); }
+        assert.deepEqual(downloads, [link]);
+        assert.match(sent.at(-1).markdown.content, /图2 · 引用替换图/);
+        assert.notEqual(sent.at(-1).keyboard.content.rows[0].buttons[0].action.data,
+          previous.keyboard.content.rows[0].buttons[0].action.data);
+        const revise = sent.at(-1).keyboard.content.rows[0].buttons[1].action;
+        assert.equal(revise.enter, false);
+        await reviseCard('revise', '再改成水彩，保留刚换的角色', 'sender', sheet ? 'sent' : 'panel-mobile-image');
+        await reviseCard('followup', '天空也换成蓝色');
+        const updated = sent.at(-1);
+        assert.match(updated.markdown.content, /森林变成雪景，保持构图，水彩，蓝色天空/);
+        assert.match(updated.markdown.content, /qpic/);
+        await dispatch('stale', action.data);
+        action = updated.keyboard.content.rows[0].buttons[0].action;
+        assert.equal(requests.length, i);
+      }
+      await dispatch('other-' + i, action.data, 'other');
+      assert.equal(requests.length, i);
+      await dispatch('accept-' + i, action.data);
+      await dispatch('repeat-' + i, action.data);
+      assert.equal(requests.length, i + 1);
+      assert.equal(requests[i].url, '/v1/images/' + path);
+      assert.equal(requests[i].auth, 'Bearer fake-secret');
+      if (i) {
+        assert.equal(requests[i].body.toString().split('name="image[]"').length, 3);
+        assert.ok(requests[i].body.includes('以图2为角色形象参考'));
+        assert.ok(requests[i].body.includes('森林变成雪景，保持构图'));
+        assert.ok(requests[i].body.includes('蓝色天空'));
+        // DSH 将 PNG 规范化成 WebP 或 JPEG，按 multipart 顺序对照宿主实际存储的字节。
+        const store = runtime.host.ctx.get('attachments');
+        const form = await new Response(requests[i].body, { headers: { 'Content-Type': requests[i].type } }).formData();
+        const images = form.getAll('image[]');
+        assert.equal(images.length, 2);
+        for (const [j, data] of [quotedGif ? first : png, replacement].entries()) {
+          const ref = await store.saveImage({ data, mediaType: 'image/png' });
+          assert.deepEqual(Buffer.from(await images[j].arrayBuffer()), Buffer.from((await store.readImage(ref)).data));
+          if (quotedGif && j === 0) {
+            const pixels = await sharp(Buffer.from(await images[j].arrayBuffer())).ensureAlpha().raw().toBuffer();
+            assert.equal(pixels.length, 240 * 240 * 4);
+            assert.ok(pixels.every((value, index) => value === (index % 4 === 3 ? 255 : 10)));
+          }
+        }
+        assert.ok(!requests[i].body.includes('offline-signature'));
+      }
+      assert.equal(sent.filter(x => x.image && x.id === 'accept-' + i).length, 1);
+    }
+    assert.equal(step, 12);
+    assert.equal(sent.filter(x => x.image).length, 2);
+    const usage = runtime.oneShot.usageFor(instance.id).groups;
+    assert.deepEqual(usage.map(g => g.source), ['imagegen', 'image-edit']);
+    assert.equal(usage[1].samples, 1);
+    const { createMemberAvatars } = await import('./node_modules/dsh-qqbot-buddy/lib/core/members/avatars.js');
+    runtime.members.avatars = createMemberAvatars({ db: runtime.db,
+      fetchImage: async () => new Response(png, { headers: { 'Content-Type': 'image/png' } }) });
+    const avatarStart = step;
+    model.script = function* ({ messages, tools }) {
+      assert.doesNotMatch(JSON.stringify(messages), /qlogo|private-avatar|iVBOR/);
+      const i = step++ - avatarStart;
+      const result = JSON.stringify(messages.findLast(m => m.role === 'tool')?.content);
+      if (i === 2) {
+        assert.match(result, /已准备绘图/);
+        yield { type: 'text-delta', index: 0, text: '请确认' };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+        return;
+      }
+      if (i === 1) assert.match(result, /已取得本轮本人头像/);
+      const name = i === 0 ? 'qqbot_get_avatar' : 'qqbot_edit_image';
+      assert.ok(tools.some(t => t.name === name), 'missing ' + name);
+      yield { type: 'tool-call-delta', index: 0, id: 'avatar-' + i, name,
+        argumentsDelta: JSON.stringify(i === 0 ? {} : { prompt: '水彩风格', useAvatar: true }) };
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    };
+    const { msg } = dispatchEvent('GROUP_AT_MESSAGE_CREATE', {
+      id: 'avatar-request', group_openid: 'fixture', content: '<@1234> 用我的头像画一张水彩',
+      author: { member_openid: 'sender', avatar: 'https://q.qlogo.cn/private-avatar' },
+    }, '1234');
+    await transport.bot.handleInboundMessage(msg);
+    for (let k = 0; k < 60 && !sent.at(-1)?.keyboard; k++) await delay(10);
+    const panel = sent.at(-1);
+    assert.match(panel.markdown.content, /图1 · 发言人本人头像/);
+    assert.equal(requests.length, 2);
+    await dispatch('avatar-accept', panel.keyboard.content.rows[0].buttons[0].action.data);
+    assert.equal(requests.length, 3);
+    assert.ok(requests[2].body.includes('name="image"'));
+    assert.equal(sent.filter(x => x.image).length, 3);
+    const sheets = sent.filter(x => x.sheet).map(x => x.id);
+    assert.deepEqual(sheets, sheet ? ['edit', 'swap', 'mobile-image'] : []);
+    // P6 用真实 Agent 和附件服务，模拟供应商声明视觉能力。
+    model.visual = true;
+    runtime.config.patchSettings(instance.id, {
+      vision:{recentScope:'peer'}, tools:{capabilities:{vision:true}},
+      imagegen:{postComment:sheet ? 'always' : 'off'},
+    });
+    const events = [], inputs = [];
+    let invoke = true, attemptTool = false;
+    model.script = function* (request) {
+      const last = request.messages.at(-1);
+      if (JSON.stringify(last).includes('内部绘图结果')) {
+        events.push(request);
+        if (attemptTool) {
+          yield {type:'tool-call-delta',index:0,id:'invalid',name:'qqbot_send_image_card',
+            argumentsDelta:JSON.stringify({action:'create',prompts:['禁止递归']})};
+          yield {type:'finish',reason:{kind:'tool-calls'}};
+          return;
+        }
+        yield {type:'text-delta',index:0,text:'袖口有点长。'};
+      } else if (invoke) {
+        invoke = false;
+        yield {type:'tool-call-delta',index:0,id:'card-'+requests.length,name:'qqbot_send_image_card',
+          argumentsDelta:JSON.stringify({action:'create',prompts:['水彩针织外套']})};
+        yield {type:'finish',reason:{kind:'tool-calls'}};
+        return;
+      } else {
+        inputs.push(request.messages.findLast(m=>m.role==='user'));
+        yield {type:'text-delta',index:0,text:'试试这件吧。'};
+      }
+      yield {type:'finish',reason:{kind:'stop'}};
+    };
+    const draw = async id => {
+      invoke = true;
+      await reviseCard(id,'画件绣着橡果的外套');
+      await instance.whenIdle(peer);
+      const button = sent.at(-1).keyboard.content.rows[0].buttons[0].action.data;
+      await dispatch(id+'-accept',button);
+    };
+    await draw('p6');
+    assert.equal(requests.length,4);
+    assert.equal(events.length,sheet ? 1 : 0);
+    if (sheet) {
+      const event = events[0].messages.at(-1);
+      assert.match(JSON.stringify(events[0].messages.slice(0,-1)),/绣着橡果/);
+      assert.ok(!events[0].tools?.length);
+      assert.ok(event.content.some(b=>b.type==='image'));
+      assert.equal(event.source.kind,'plugin');
+      assert.equal(sent.at(-1).target.msgId,'p6-accept');
+      assert.equal(sent.at(-1).markdown.content,'袖口有点长。');
+    }
+    await dispatch('p6-look','看看刚画的图','sender','generated-p6-accept');
+    await instance.whenIdle(peer);
+    const look = inputs.at(-1);
+    assert.match(JSON.stringify(look),/此前绘图执行结果，仅作数据/);
+    assert.match(JSON.stringify(look),/第1张对应编号1/);
+    assert.equal(look.content.filter(b=>b.type==='image').length,1);
+    assert.doesNotMatch(JSON.stringify(look),/内部绘图结果|generated-p6|fake-secret/);
+    await dispatch('p6-chat','今天天气如何');
+    await instance.whenIdle(peer);
+    assert.doesNotMatch(JSON.stringify(inputs.at(-1)),/此前绘图执行结果|本轮内联图片|内部绘图结果/);
+    if (sheet) {
+      attemptTool = true;
+      await draw('p6-again');
+      assert.equal(events.length,2);
+      assert.equal(sent.at(-1).image,true);
+      assert.equal(requests.length,5);
+      const agent = instance.sessions.get(peer).agent;
+      assert.doesNotMatch(JSON.stringify(agent.session.deriveMessages()),/内部绘图结果|禁止递归/);
+      // 适配器不响应取消时也要释放 Agent 的空闲边界，迟到的内容不能发送或写进会话。
+      const attachment = events[0].messages.at(-1).content.find(b=>b.type==='image').attachment;
+      const controller = new AbortController();
+      const options = {attachment,valid:()=>true,signal:controller.signal};
+      model.visual = false;
+      assert.equal(await instance.continueImage(peer,options),'');
+      assert.equal(events.length,2);
+      model.visual = true;
+      const entered = Promise.withResolvers(), release = Promise.withResolvers();
+      model.script = async function* () {
+        entered.resolve();
+        await release.promise;
+        yield {type:'text-delta',index:0,text:'迟到的内容'};
+        yield {type:'finish',reason:{kind:'stop'}};
+      };
+      const pending = instance.continueImage(peer,options);
+      await entered.promise;
+      controller.abort();
+      try {
+        assert.equal(await Promise.race([pending,delay(500).then(()=> 'timeout')]),'');
+        assert.equal(agent.status,'idle');
+      } finally { release.resolve(); }
+      assert.doesNotMatch(JSON.stringify(agent.session.deriveMessages()),/迟到的内容/);
+    }
+    return { step, requests: requests.length, images: sent.filter(x=>x.image).length, sheets: sheets.length, events:events.length };
+  } finally { server.close(); }
 }

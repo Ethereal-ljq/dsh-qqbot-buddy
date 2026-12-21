@@ -155,7 +155,7 @@ export function resolveWidget(item: SchemaItem): Widget {
 
 const SCOPE_ORDER: Record<string, number> = { global: 10, bot: 20, profile: 30 };
 
-function TagsInput({ id, value, onChange, disabled }: {
+export function TagsInput({ id, value, onChange, disabled }: {
   id: string;
   value: unknown;
   onChange: (next: string[]) => void;
@@ -335,26 +335,7 @@ export function WidgetInput({ item, widget, id, value, onChange, disabled, optio
     );
   }
 
-  if (widget === 'radio') {
-    return (
-      <div className="segmented" role="group" aria-labelledby={id}>
-        {options.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            className={'seg-btn' + (String(value ?? '') === option.value ? ' active' : '')}
-            aria-pressed={String(value ?? '') === option.value}
-            disabled={disabled}
-            onClick={() => onChange(option.value)}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
-    );
-  }
-
-  if (widget === 'select') {
+  if (widget === 'select' || widget === 'radio') {
     return (
       <select
         id={id}
@@ -363,7 +344,7 @@ export function WidgetInput({ item, widget, id, value, onChange, disabled, optio
         disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
       >
-        <option value="">跟随默认 / 留空</option>
+        {widget === 'select' && !options.some(o => o.value === '') && <option value="">跟随默认 / 留空</option>}
         {options.map((option) => (
           <option key={option.value} value={option.value}>{option.label}</option>
         ))}

@@ -1,7 +1,7 @@
 /** 控制台导航。桌面折叠偏好与手机临时开关独立，切换时保持当前页面挂载。 */
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
-import { botHomePath, currentQuery, navigate, useBotHomeId, routeOf, NAV_GROUPS, type RouteDef } from '../router';
+import { botHomePath, currentQuery, navigate, useBotHomeId, useRouteQuery, routeOf, NAV_GROUPS, type RouteDef } from '../router';
 import { confirmDiscard } from '../state/useDraftGuard';
 import { useApp } from '../state/AppContext';
 import { BotAvatar } from './BotAvatar';
@@ -13,6 +13,8 @@ const NAV_KEY = 'qqbot.console.sidebar';
 const NAV_ICONS: Record<string, string> = {
   '/overview': 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   '/bots': 'M4 6h16v13H4zM12 3v3M8 11v3m8-3v3M2 11v3m20-3v3',
+  '/conversations': 'M3 4h14v11H8l-5 4zM8 9h4M20 8h1v13l-4-3h-6',
+  '/permissions': 'M12 3 4 6v5q0 6 8 10 8-4 8-10V6zM9 11l2 2 4-4',
   '/logs': 'M2 12h5l3-8 4 16 3-8h5',
   '/profiles': 'M3 6h7m4 0h7M3 18h11m4 0h3M3 12h2m4 0h12M10 4h4v4h-4zM5 10h4v4H5zM14 16h4v4h-4z',
   '/models': 'M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5m-9 5v10',
@@ -67,7 +69,10 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
   const close = useRef<HTMLButtonElement>(null);
   const route = routeOf(path);
   const homeId = useBotHomeId();
-  const selectedBot = homeId || botId;
+  const query = useRouteQuery();
+  const conversationRoute = path === '/conversations' || path === '/permissions';
+  const requested = conversationRoute ? query.get('bot') : '';
+  const selectedBot = homeId || requested || botId;
   const canFilter = route?.scope === 'filter' && !homeId;
 
   // 进入主页后侧栏的配置档等入口跟随目标机器人，返回列表或总览时还原原筛选。
@@ -131,8 +136,9 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
 
   useEffect(() => { setNavOpen(false); }, [path]);
   useEffect(() => {
-    if (route?.scope === 'bot' && !botId && state?.bots.length) setBotId(state.bots[0].id);
-  }, [route, botId, setBotId, state]);
+    if (requested && requested !== botId && state?.bots.some(b => b.id === requested)) setBotId(requested);
+    else if (route?.scope === 'bot' && !requested && !botId && state?.bots.length) setBotId(state.bots[0].id);
+  }, [route, requested, botId, setBotId, state]);
 
   // "/" 聚焦当前页搜索框（pages 给搜索输入加 data-search-input）
   useEffect(() => {
@@ -267,6 +273,11 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
                   value={selectedBot}
                   onChange={(event) => {
                     const next = event.target.value;
+                    if (conversationRoute) {
+                      navigate(path + '?bot=' + encodeURIComponent(next)
+                        + (path === '/permissions' && query.get('tab') === 'migration' ? '&tab=migration' : ''));
+                      return;
+                    }
                     if (homeId) {
                       navigate(botHomePath(next, currentQuery().get('from') === 'overview'));
                       return;
@@ -274,7 +285,7 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
                     if (confirmDiscard('切换到「' + (state?.bots.find(item => item.id === next)?.name ?? '全部机器人') + '」')) setBotId(next);
                   }}
                 >
-                  {homeId && !bots.some(item => item.id === homeId) && <option value={homeId} disabled>未找到机器人</option>}
+                  {(homeId || requested) && !bots.some(item => item.id === selectedBot) && <option value={selectedBot} disabled>未找到机器人</option>}
                   {canFilter && <option value="">全部机器人</option>}
                   {bots.map((bot) => (
                     <option key={bot.id} value={bot.id}>{bot.name}</option>

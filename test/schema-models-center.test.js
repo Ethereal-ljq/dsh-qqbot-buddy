@@ -68,6 +68,23 @@ test('vision.* 新增项：视觉来源/独立模型/输出上限', () => {
   assert.equal(byKey.get('vision.maxTokens').default, 4096);
   assert.equal(byKey.get('vision.maxTokens').min, 256);
   assert.equal(byKey.get('vision.maxTokens').max, 32768);
+  assert.equal(byKey.get('vision.recentScope').default, 'self');
+  assert.equal(byKey.get('vision.recentScope').section, 'media_access');
+  assert.deepEqual(byKey.get('vision.recentScope').values.map((v) => v.value), ['self', 'peer']);
+  assert.equal(byKey.get('vision.recentWindowMinutes').default, 5);
+  assert.equal(byKey.get('vision.recentWindowMinutes').section, 'media_access');
+  assert.equal(byKey.get('vision.recentWindowMinutes').min, 0);
+  assert.equal(byKey.get('vision.recentWindowMinutes').max, 60);
+  assert.equal(byKey.get('vision.avatarScope').default, 'self');
+  assert.equal(byKey.get('vision.avatarScope').section, 'media_access');
+  assert.deepEqual(byKey.get('vision.avatarScope').values.map((v) => v.value), ['self', 'group']);
+  assert.equal(byKey.get('workspace.scope').section, 'boundaries');
+  assert.equal(byKey.get('workspace.allowedPaths').section, 'boundaries');
+  assert.equal(byKey.get('tools.sessionTargets').section, 'boundaries');
+  assert.equal(SECTIONS.find((s) => s.id === 'media_access')?.group, 'capability');
+  assert.equal(SECTIONS.find((s) => s.id === 'boundaries')?.group, 'capability');
+  assert.equal(byKey.get('imagegen.postComment').default, 'off');
+  assert.deepEqual(byKey.get('imagegen.postComment').values.map((v) => v.value), ['off', 'random', 'always']);
 });
 
 test('optionsFrom 元数据：LLM/视觉/TTS 下拉走动态候选', () => {
@@ -95,7 +112,7 @@ test('optionsFrom 元数据：LLM/视觉/TTS 下拉走动态候选', () => {
 test('normalize：voice/vision 新项类型纠正、enum 回落、未知键告警', () => {
   const { value, warnings } = normalize({
     voice: { enabled: 'yes', speed: 99, maxChars: 1, style: '活泼', bogus: 1 },
-    vision: { mode: 'nope', maxTokens: 10 },
+    vision: { mode: 'nope', maxTokens: 10, recentScope: 'bad', recentWindowMinutes: 120 },
   }, { scopes: ['profile'] });
   assert.equal(value.voice.enabled, false, '非布尔值回落默认 false');
   assert.equal(value.voice.speed, 2, '速度按 max 截断');
@@ -103,8 +120,11 @@ test('normalize：voice/vision 新项类型纠正、enum 回落、未知键告�
   assert.equal(value.voice.style, '活泼');
   assert.equal(value.vision.mode, 'llm', '非法 enum 回落默认');
   assert.equal(value.vision.maxTokens, 256, 'maxTokens 按 min 截断');
+  assert.equal(value.vision.recentScope, 'self', '非法 recentScope 回落默认');
+  assert.equal(value.vision.recentWindowMinutes, 60, 'recentWindowMinutes 按 max 截断');
   assert.ok(warnings.some((warning) => warning.includes('voice.bogus')));
   assert.ok(warnings.some((warning) => warning.includes('vision.mode')));
+  assert.ok(warnings.some((warning) => warning.includes('vision.recentScope')));
 });
 
 test('voice.defaultProvider 只属于 global 层', () => {
@@ -117,8 +137,8 @@ test('voice.defaultProvider 只属于 global 层', () => {
 
 test('模型类型插槽：ready 项有 settingsSection，planned 项有扩展点说明', () => {
   const payload = slotsPayload();
-  assert.deepEqual(payload.ready, ['llm', 'vision', 'voice', 'asr', 'embedding']);
-  assert.ok(payload.planned.includes('imagegen'));
+  assert.deepEqual(payload.ready, ['llm', 'vision', 'voice', 'imagegen', 'asr', 'embedding']);
+  assert.ok(!payload.planned.includes('imagegen'));
   const sectionIds = new Set(SECTIONS.map((section) => section.id));
   for (const slot of MODEL_SLOTS) {
     assert.equal(typeof slot.label, 'string');

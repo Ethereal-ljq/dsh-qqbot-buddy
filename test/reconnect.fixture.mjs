@@ -63,7 +63,7 @@ export async function reconnect(runtime, model) {
     }
   }
   const { host, config } = runtime;
-  const bot = config.createBot({ name: 'loopback', appId: '5678', appSecret: 'fixture', enabled: false });
+  const bot = config.createBot({ name: 'loopback', appId: '5678', appSecret: 'fixture', enabled: true });
   const instance = host.ensureRuntime(bot.id);
   const followup = instance.followup;
   instance.followup = async (peer, input) => {
@@ -82,7 +82,7 @@ export async function reconnect(runtime, model) {
   };
   const access = { groupMode: 'allowlist', groupAllow: ['fixture'], c2cMode: 'disabled' };
   const transport = host.registerTransport(bot.id, createQqTransportFactory({
-    ctx, runtime: { ...runtime, cfg: { ...runtime.cfg, access } },
+    ctx, runtime: { ...runtime, cfgBase: { ...runtime.cfgBase, access }, cfg: { ...runtime.cfg, access } },
     sdk: { ...sdk, QQBot: LocalBot }, logger: host.logger,
   }));
   const gate = model.pauseNext();

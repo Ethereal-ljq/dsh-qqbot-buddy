@@ -80,3 +80,52 @@ test('群友头像接口鉴权、同 OpenID 跨机器人隔离、换绑与删除
   members.remove(member);
   assert.equal(members.avatars.token(member, 'new'), undefined);
 });
+
+test('重启后按身份恢复头像，地址不落库，过期、删除和换绑时释放', async t => {
+  const { openDb } = await import('../lib/core/db.js');
+  const { createConfigStore } = await import('../lib/core/config/store.js');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(tmpdir() + '/buddy-avatar-');
+  let db = openDb(dir + '/buddy.db');
+  t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+  let time = 10, calls = 0;
+  const members = () => createMembersStore({ db, now: () => time, fetchImage: async () => { calls++; return image(); } });
+  const bot = createConfigStore({ db }).createBot({ name: '甲', appId: 'app' });
+  let store = members();
+  const member = store.upsert({ botId: bot.id, openid: 'user' });
+  async function save() {
+    const token = store.avatars.remember(member, 'app', url);
+    assert.deepEqual((await store.avatars.read(member, 'app', token)).bytes, png);
+    return token;
+  }
+  const token = await save();
+  db.close();
+  db = openDb(dir + '/buddy.db');
+  time += 2 * 86400000;
+  store = members();
+  assert.equal(store.avatars.token(member, 'app'), token);
+  assert.equal(store.avatars.token(member, 'other'), undefined);
+  assert.equal(store.avatars.token({ ...member, openid: 'another' }, 'app'), undefined);
+  assert.deepEqual((await store.avatars.read(member, 'app', token)).bytes, png);
+  assert.equal(calls, 1);
+  const rows = () => db.prepare('SELECT * FROM member_avatars').all();
+  assert.doesNotMatch(JSON.stringify(rows()), /fixture-private/);
+  const offline = createMembersStore({ db, now: () => time, fetchImage: async () => { throw Error('offline'); } });
+  const fresh = offline.avatars.remember(member, 'app', url + '-new');
+  assert.deepEqual((await offline.avatars.display(member, 'app', fresh)).bytes, png);
+  assert.equal(await offline.avatars.read(member, 'app', fresh), null);
+  assert.equal(await offline.avatars.display(member, 'app', token), null);
+  time += 30 * 86400000;
+  store = members();
+  assert.equal(store.avatars.token(member, 'app'), undefined);
+  assert.equal(rows().length, 0);
+  await save();
+  createConfigStore({ db }).updateBot(bot.id, { appId: 'new' });
+  assert.equal(rows().length, 0);
+  createConfigStore({ db }).updateBot(bot.id, { appId: 'app' });
+  store = members();
+  await save();
+  store.remove(member);
+  assert.equal(rows().length, 0);
+});

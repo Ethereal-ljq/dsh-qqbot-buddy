@@ -26,6 +26,7 @@ import { Field } from '../components/Field';
 import { PageHeader } from '../components/PageHeader';
 import { SchemaForm } from '../components/SchemaForm';
 import { Badge } from '../components/Status';
+import { BotAccessPanel } from './BotAccessPanel';
 import { Tabs } from '../components/Tabs';
 import { ThemeSwitch } from '../components/ThemeSwitch';
 import { setDensity, setThemeMode, useDensity, useThemeMode } from '../state/theme';
@@ -160,12 +161,14 @@ function Appearance() {
 }
 
 export function SystemPage() {
-  const { notify } = useApp();
+  const { notify,bots } = useApp();
   const info = useApi((signal) => api.systemInfo(signal), []);
   const settings = useApi((signal) => api.systemSettings(signal), []);
   const backups = useApi((signal) => api.listBackups(signal), []);
 
   const [tab, setTab] = useState<SystemTab>(initialSystemTab);
+  const [accessRefresh, setAccessRefresh] = useState(0);
+  const [accessExpanded, setAccessExpanded] = useState(false);
   const [query, setQuery] = useState('');
   const [dirty, setDirty] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
@@ -185,7 +188,6 @@ export function SystemPage() {
   const [migratePlan, setMigratePlan] = useState<MigratePlan | null>(null);
   const [migrateBusy, setMigrateBusy] = useState('');
   const [migrateError, setMigrateError] = useState('');
-  const [pendingImport, setPendingImport] = useState<Record<string, unknown> | null>(null);
   const [dataDirOpen, setDataDirOpen] = useState(false);
   const [dataDirTarget, setDataDirTarget] = useState('');
   const [dataDirPlan, setDataDirPlan] = useState<DataDirMigrationResult | null>(null);
@@ -213,8 +215,11 @@ export function SystemPage() {
   const nestedValues = pathsToPatch(flatValues);
 
   const restartNeeded = (payload?.items ?? []).some((item) => dirty[item.key] !== undefined && item.apply === 'bot-restart');
-  const openDirty = ['access.c2cMode', 'access.groupMode'].some((key) => dirty[key] === 'open');
-  const openNow = flatValues['access.c2cMode'] === 'open' || flatValues['access.groupMode'] === 'open';
+  const wildcard=(v:unknown)=>Array.isArray(v)&&v.some(item=>String(item).trim()==='*');
+  const openDirty = ['access.c2c','access.group'].some(k=>dirty[k+'Mode']==='open'||wildcard(dirty[k+'Allow'])||
+    (dirty[k+'Mode']==='allowlist'&&wildcard(flatValues[k+'Allow'])));
+  const openNow = ['access.c2c','access.group'].some(k=>flatValues[k+'Mode']==='open'||
+    (flatValues[k+'Mode']==='allowlist'&&wildcard(flatValues[k+'Allow'])));
   const saveBlocked = openDirty && openText.trim() !== 'OPEN';
 
   const onChange = (key: string, value: unknown) => {
@@ -251,7 +256,11 @@ export function SystemPage() {
     setBusy('restore-' + key);
     setActionError('');
     try {
-      const result = await api.resetSystemSettings([key]);
+      const result = await api.resetSystemSettings([key]).catch(err=>{
+        if(toApiError(err).code==='confirm_required'&&window.prompt('恢复将开放系统准入，涉及 '+bots.length+' 台机器人。输入 OPEN 确认')==='OPEN')
+          return api.resetSystemSettings([key],{confirm:'OPEN'});
+        throw err;
+      });
       setDirty((prev) => {
         const next = { ...prev };
         delete next[key];
@@ -271,6 +280,7 @@ export function SystemPage() {
 
 
   const reloadAll = () => {
+    setAccessRefresh(value=>value+1);
     settings.reload();
     info.reload();
   };
@@ -435,14 +445,15 @@ export function SystemPage() {
     }
   };
 
-  const doImport = async () => {
-    const data = pendingImport;
-    if (!data) return;
+  const doImport = async (data:Record<string,unknown>) => {
     setBusy('import');
     setActionError('');
     try {
-      const result = await api.importSnapshot(data);
-      setPendingImport(null);
+      const result = await api.importSnapshot(data).catch(err=>{
+        if(toApiError(err).code==='confirm_required'&&window.prompt('导入将开放系统准入，涉及 '+bots.length+' 台机器人。输入 OPEN 确认')==='OPEN')
+          return api.importSnapshot(data,'OPEN');
+        throw err;
+      });
       reloadAll();
       notify(
         'ok',
@@ -477,12 +488,17 @@ export function SystemPage() {
         notify('error', '不是有效的配置快照', '缺少 settings 字段');
         return;
       }
-      setPendingImport(data);
+      const access=(data.settings as {global?:{access?:Record<string,unknown>}}).global?.access;
+      const impact=access ? ['group','c2c'].map(k=>{
+        const ids=access[k+'Allow'];
+        return (k==='group'?'群聊':'私聊')+' · '+String(access[k+'Mode']??'保留当前模式')+
+          (Array.isArray(ids)?' · '+ids.length+' 项'+(wildcard(ids)?'（含全部）':''):'');
+      }).join('，')+'。涉及 '+bots.length+' 台机器人。':'';
       setConfirm({
         title: '导入配置快照？',
-        message: '会覆盖快照里包含的全局设置与默认配置模板（不含机器人/配置档）。工作区若被改变会立即生效。',
+        message: impact+'会覆盖快照里包含的全局设置与默认配置模板（不含机器人/配置档）。工作区若被改变会立即生效。',
         tone: 'primary',
-        run: doImport,
+        run: ()=>doImport(data),
       });
     } catch (err) {
       notify('error', '读取失败', toApiError(err).message);
@@ -640,6 +656,7 @@ export function SystemPage() {
     ...entry, count: searchable.filter(item => sectionTabs[item.section!] === entry.id && item.key in dirty).length || undefined,
   }));
   function reveal(item: SchemaItem) {
+    if (item.section === 'system.access') setAccessExpanded(true);
     setTab(sectionTabs[item.section!]);
     setQuery('');
     requestAnimationFrame(() => {
@@ -654,7 +671,7 @@ export function SystemPage() {
     <div className="page preferences system-settings">
       <PageHeader
         title="系统设置"
-        description={tab === 'appearance' ? '外观更改立即生效，只保存在当前浏览器。' : '外观仅影响当前浏览器，其他设置适用于所有机器人。'}
+        description={tab === 'appearance' ? '外观更改立即生效，只保存在当前浏览器。' : 'QQ 访问可以按机器人设置，外观仅影响当前浏览器，其余设置适用于整机。'}
         actions={<>
           <input className="input settings-search" data-search-input type="search" placeholder="查找设置，如白名单、备份" aria-label="查找系统设置"
             value={query} onChange={event => setQuery(event.target.value)}
@@ -851,8 +868,13 @@ export function SystemPage() {
             </Panel>
           ) : null}
 
+          <div hidden={tab !== 'security' || !bots.length}>
+            <BotAccessPanel active={tab === 'security'} globalDirty={saving || Object.keys(dirty).some(k=>k.startsWith('access.'))} refresh={accessRefresh} saved={reloadAll} />
+          </div>
           {tab === 'security' ? (
             <div className="sys-stack">
+              <details className="ba-global" open={accessExpanded} onToggle={e=>setAccessExpanded(e.currentTarget.open)}>
+                <summary>系统准入上限 · 影响所有机器人{openNow ? ' · 含全部放行' : ''}</summary>
               {openNow ? (
                 <div className="note note-error">
                   <span className="note-title">已选择全部放行，请核对访问范围</span>
@@ -867,8 +889,8 @@ export function SystemPage() {
               ) : null}
 
               <Panel
-                title="QQ 访问控制"
-                desc="决定谁可以发起对话。保存后重启受影响的机器人才能生效。"
+                title="系统准入上限"
+                desc="这里保留所有应用共用的上限。移除条目会影响使用该条目的机器人。全局放宽后，未设置独立名单的机器人也可能获准。"
                 tools={(
                   <div className="row-actions">
                     <Badge tone={systemInfo?.access.c2cMode === 'open' ? 'danger' : 'idle'}>
@@ -877,7 +899,7 @@ export function SystemPage() {
                     <Badge tone={systemInfo?.access.groupMode === 'open' ? 'danger' : 'idle'}>
                       群聊 {accessLabel(systemInfo?.access.groupMode, systemInfo?.access.groupCount)}
                     </Badge>
-                    <button type="button" className="btn btn-sm" onClick={() => navigate('/logs?tab=denied')}>
+                    <button type="button" className="btn btn-sm" onClick={() => navigate('/logs?tab=diag')}>
                       访问拦截记录{systemInfo && systemInfo.accessDenied.length > 0 ? ' (' + systemInfo.accessDenied.length + ')' : ''} →
                     </button>
                   </div>
@@ -896,6 +918,7 @@ export function SystemPage() {
                 />
               </Panel>
 
+              </details>
               {openDirty ? (
                 <Panel title="二次确认" desc="请确认允许所有能通过该渠道联系机器人的用户调用本机助手。">
                   <Field label="输入 OPEN 以确认" htmlFor="sys-open-confirm" help="确认后会写审计 access.mode，并在保存后重启受影响机器人。">
@@ -1229,19 +1252,14 @@ export function SystemPage() {
             <Field label="新工作区根" help="跟随当前工作区设置，只读。">
               <div className="mono sys-migrate-new">{systemInfo?.workspace.root || '—'}</div>
             </Field>
-            <Field label="迁移方式">
-              <div className="segmented">
-                <button
-                  type="button"
-                  className={'seg-btn' + (migrateMode === 'move' ? ' active' : '')}
-                  onClick={() => { setMigrateMode('move'); setMigratePlan(null); }}
-                >移动目录</button>
-                <button
-                  type="button"
-                  className={'seg-btn' + (migrateMode === 'repoint' ? ' active' : '')}
-                  onClick={() => { setMigrateMode('repoint'); setMigratePlan(null); }}
-                >只改指向</button>
-              </div>
+            <Field label="迁移方式" htmlFor="sys-migrate-mode">
+              <select id="sys-migrate-mode" className="input" value={migrateMode} onChange={event => {
+                setMigrateMode(event.target.value === 'move' ? 'move' : 'repoint');
+                setMigratePlan(null);
+              }}>
+                <option value="move">移动目录</option>
+                <option value="repoint">只改指向</option>
+              </select>
               <p className="field-help">
                 移动目录 = 把 <code className="inline-code">bots/&lt;id&gt;</code> 整个搬过去；只改指向 = 文件不动，
                 只把数据库里的 cwd 指到新位置（适合你已经手动搬过文件）。

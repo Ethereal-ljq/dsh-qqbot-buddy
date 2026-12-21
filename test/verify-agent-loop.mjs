@@ -1,4 +1,4 @@
-// 用法：node test/verify-agent-loop.mjs /path/to/dsh-0.3/node_modules [QQ SDK 的 node_modules] [--crash-only|--parallel-only|--compact-only|--reconnect-only|--tools-only|--leases-only|--schedule-only|--budget-only|--maintenance-only|--models-only|--care-only|--pressure-only|--policy-only|--custom-pressure-only|--member-text-only]
+// 用法：node test/verify-agent-loop.mjs /path/to/dsh-0.3/node_modules [QQ SDK 的 node_modules] [--permissions-only|--crash-only|--parallel-only|--compact-only|--reconnect-only|--tools-only|--leases-only|--schedule-only|--budget-only|--maintenance-only|--models-only|--care-only|--pressure-only|--policy-only|--custom-pressure-only|--member-text-only|--avatar-only|--imagegen-only]
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -10,6 +10,9 @@ import { checkHost, hosts03, rcHosts } from './host-versions.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 if (!process.argv[2]) throw new Error('请指定 DSH 0.3 的 node_modules');
 const modules = resolve(process.argv[2]);
+// --imagegen-only --quoted-gif 使用 QQ 103 正文中的双签名 GIF，包含拼版检查。
+const quotedGif = process.argv.includes('--quoted-gif');
+const sheet = quotedGif || process.argv.includes('--sheet');
 const sdkModules = resolve(process.argv.slice(3).find(arg => !arg.startsWith('--')) || join(root, 'node_modules'));
 const sdkVersion = JSON.parse(readFileSync(join(sdkModules, '@tencent-connect/qqbot-nodejs/package.json'), 'utf8')).version;
 // 0.2 仅运行新增的旁路用量对照，保留完整 Agent Loop 的 0.3 版本约束。
@@ -27,11 +30,13 @@ try {
     cpSync(join(root, file), join(plugin, file), { recursive: true });
   }
   symlinkSync(join(modules, '@deepseek-ai'), join(deps, '@deepseek-ai'), 'junction');
+  if (sheet) symlinkSync(join(root, 'node_modules/sharp'), join(deps, 'sharp'), 'junction');
   for (const dep of ['@tencent-connect', 'ws', 'qrcode']) {
     symlinkSync(join(dep === '@tencent-connect' ? sdkModules : join(root, 'node_modules'), dep), join(deps, dep), 'junction');
   }
   const fixture = join(profile, 'probe.mjs');
   cpSync(join(root, 'test/agent-loop.fixture.mjs'), fixture);
+  cpSync(join(root, 'test/conversation-permissions.fixture.mjs'), join(profile, 'permissions.mjs'));
   cpSync(join(root, 'test/session-care.fixture.mjs'), join(profile, 'care.mjs'));
   cpSync(join(root, 'test/parallel.fixture.mjs'), join(profile, 'parallel.mjs'));
   cpSync(join(root, 'test/crash.fixture.mjs'), join(profile, 'crash.mjs'));
@@ -48,6 +53,9 @@ try {
   // 同一份临时 profile 和数据依次交给不同 CLI 进程，不共享 Agent 或进程内缓存。
   const crash = ['crash-before', 'crash-after', 'crash-recover'];
   const phases = maintenanceOnly ? ['maintenance']
+    : process.argv.includes('--permissions-only') ? ['permissions']
+    : process.argv.includes('--imagegen-only') ? ['imagegen']
+    : process.argv.includes('--avatar-only') ? ['avatar']
     : process.argv.includes('--member-text-only') ? ['member-text']
     : process.argv.includes('--policy-only') ? ['care-policy', 'care-policy-resume']
     : process.argv.includes('--custom-pressure-only') ? ['care-custom']
@@ -93,7 +101,8 @@ try {
     const run = spawnSync(process.execPath, [
       join(modules, '@deepseek-ai/dsh/lib/bin.js'), '--profile', 'web', '--port', '0', '--no-open',
     ], {
-      cwd: dir, env: { BUDDY_LOOP_PHASE: phase, HOME: dir, DSH_HOME: home, PATH: dirname(process.execPath) + ':/usr/bin:/bin' },
+      cwd: dir, env: { BUDDY_QUOTED_GIF: quotedGif ? '1' : '0', BUDDY_LOOP_PHASE: phase, BUDDY_SHEET: sheet ? '1' : '0',
+        HOME: dir, DSH_HOME: home, PATH: dirname(process.execPath) + ':/usr/bin:/bin' },
       encoding: 'utf8', timeout: 30000,
     });
     if (run.error) throw run.error;

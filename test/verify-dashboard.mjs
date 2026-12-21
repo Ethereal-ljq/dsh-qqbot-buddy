@@ -463,7 +463,7 @@ try {
     await page.locator('.sse-live').waitFor();
     assert.equal(await page.locator('.rail').count(), 0);
     assert.equal(await page.locator('.sse-pill').getAttribute('href'), '#/logs?tab=events');
-    assert.equal(await page.locator('.nav-item svg path[d]').count(), 13);
+    assert.equal(await page.locator('.nav-item svg path[d]').count(), 15);
     assert.ok(await page.locator('.nav').evaluate(el => el.scrollHeight <= el.clientHeight), '844px 高应显示完整导航');
     const avatars = page.locator('.fleet-row .bot-avatar');
     assert.equal(await avatars.count(), bots.length);
@@ -784,14 +784,14 @@ try {
     await bot.selectOption('test0');
     await page.locator('.nav-item[href="#/tools"]').click();
     await page.getByRole('tab', { name: /技能目录/ }).click();
-    await page.getByRole('button', { name: '全部可见' }).click();
+    await page.getByLabel('技能可见策略').selectOption('all');
     const profile = page.getByLabel('技能策略配置档');
     accept = false;
     await profile.selectOption('p1');
     assert.equal(await profile.inputValue(), 'p0');
     accept = true;
     await profile.selectOption('p1');
-    await page.locator('[aria-label="技能可见策略"] .active').filter({ hasText: '仅白名单' }).waitFor();
+    await page.waitForFunction(() => document.querySelector('[aria-label="技能可见策略"]')?.value === 'allow');
     assert.equal(await profile.inputValue(), 'p1');
     assert.equal(decisions.length, 5);
     assert.deepEqual(errors, []);
@@ -941,7 +941,8 @@ try {
     await list.getByText(/已收到/).waitFor();
     await list.getByText(/来源未列入白名单/).waitFor();
     assert.equal(await list.getByText('未执行', { exact: true }).count(), 2);
-    await list.getByText(/全局群聊白名单.*重启「小满」/).waitFor();
+    await list.getByText(/只加入「小满」的独立群聊白名单/).waitFor();
+    assert.equal(await list.getByRole('link',{name:'核对访问设置'}).getAttribute('href'),'#/system?tab=security&bot=test1');
     await scope.selectOption('test0');
     await list.locator('summary').filter({ hasText: 'fixture-user' }).click();
     await list.getByText(/仅添加白名单无法解除/).waitFor();
@@ -1157,7 +1158,9 @@ try {
     assert.equal(await page.getByText(/上次断开代码 1006/).count(), 0);
     await page.goto(origin + '/#/overview');
     await page.locator('.valley-hero button').click();
-    await page.locator('.drawer').first().waitFor();
+    await page.getByRole('tab', { name: '手动填写' }).click();
+    await page.locator('form.setup-sheet').waitFor();
+    assert.equal(new URL(page.url()).hash, '#/bots?setup=1');
     assert.deepEqual(errors, []);
     console.log('Dashboard OK: 6 layouts, confirm/cancel, diagnostics, bot switch, create');
   }

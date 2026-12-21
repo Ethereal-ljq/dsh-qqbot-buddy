@@ -26,6 +26,8 @@ import { useApi } from '../state/useApi';
 type AuditCategory = 'all' | 'security' | 'system' | 'config' | 'data';
 
 const KIND_LABELS: Record<string, string> = {
+  'permissions.change': '权限调整',
+  'permissions.data': '资料隔离与分配',
   'auth.login': '控制台登录',
   'auth.logout': '控制台退出',
   'console.token.read': '查看控制台 Token',
@@ -82,7 +84,7 @@ const KIND_LABELS: Record<string, string> = {
 };
 
 function categoryOf(kind: string): Exclude<AuditCategory, 'all'> {
-  if (/^(auth|console|access)\./.test(kind)) return 'security';
+  if (/^(auth|console|access|permissions)\./.test(kind)) return 'security';
   if (/^(system|web\.grouping)\./.test(kind)) return 'system';
   if (/^(persona|member|memory|kb|sticker)\./.test(kind)) return 'data';
   return 'config';
@@ -90,7 +92,7 @@ function categoryOf(kind: string): Exclude<AuditCategory, 'all'> {
 
 function toneOf(kind: string): Tone {
   if (/delete|remove|open|revoke|rotate/.test(kind)) return 'danger';
-  if (/^(auth|console|access)\./.test(kind)) return 'warn';
+  if (/^(auth|console|access|permissions)\./.test(kind)) return 'warn';
   if (/^(system|web\.grouping)\./.test(kind)) return 'info';
   return 'idle';
 }
@@ -175,7 +177,8 @@ export function AuditPanel({ retainDays }: { retainDays?: number }) {
   const [cleanOpen, setCleanOpen] = useState(false);
   const [cleaning, setCleaning] = useState(false);
 
-  const audit = useApi((signal) => api.listAudit(limit, signal, botId || undefined), [limit, botId]);
+  const [operation,setOperation]=useState('');
+  const audit = useApi((signal) => api.listAudit(limit, signal, botId || undefined, operation), [limit, botId, operation]);
   const schema = useApi(signal => api.schema(signal), []);
   const labels = useMemo(() => {
     const fields = new Map<string, string>([['name', '名称'], ['isDefault', '设为默认配置档']]);
@@ -251,7 +254,14 @@ export function AuditPanel({ retainDays }: { retainDays?: number }) {
             <p className="panel-desc">当前 {rows.length} 条{retainDays !== undefined && ' · 保留 ' + retainDays + ' 天'} · 点击查看变更</p>
           </div>
           <div className="panel-tools log-filters">
-            <select className="input select-compact" aria-label="按操作分类筛选" value={category}
+            <select className="input select-compact" aria-label="按权限操作筛选" value={operation}
+              onChange={e=>{setOperation(e.target.value);setCategory('all');}}>
+              <option value="">全部操作</option>
+              {Object.entries({role:'自定义角色',grant:'成员授权',batch:'批量调整',quota:'绘图额度',settle:'绘图结算',
+                template:'权限模板',conversation:'会话覆盖',bot:'机器人上限',binding:'通配绑定'}).map(([id,name])=>
+                <option key={id} value={id}>{name}</option>)}
+            </select>
+            <select className="input select-compact" aria-label="按操作分类筛选"  value={category}
               onChange={event => setCategory(event.target.value as AuditCategory)}>
               {categoryTabs.map(item => <option key={item.id} value={item.id}>{item.label}（{item.count}）</option>)}
             </select>
@@ -306,10 +316,10 @@ export function AuditPanel({ retainDays }: { retainDays?: number }) {
               detail={renderDetail}
               empty={(
                 <EmptyState
-                  title={(filter || category !== 'all') ? '没有匹配的审计记录' : '暂无审计事件'}
-                  description={(filter || category !== 'all') ? '尝试切换分类或清空搜索关键词。' : '控制台启动后的登录与变更操作会记录在这里。'}
-                  action={(filter || category !== 'all') ? (
-                    <button type="button" className="btn btn-sm" onClick={() => { setFilter(''); setCategory('all'); }}>重置筛选</button>
+                  title={(filter || operation || category !== 'all') ? '没有匹配的审计记录' : '暂无审计事件'}
+                  description={(filter || operation || category !== 'all') ? '尝试切换分类或清空搜索关键词。' : '控制台启动后的登录与变更操作会记录在这里。'}
+                  action={(filter || operation || category !== 'all') ? (
+                    <button type="button" className="btn btn-sm" onClick={() => { setFilter(''); setOperation(''); setCategory('all'); }}>重置筛选</button>
                   ) : undefined}
                 />
               )}

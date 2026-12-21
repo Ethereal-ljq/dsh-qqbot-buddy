@@ -4,6 +4,8 @@
 多机器人隔离、配置档与作用域绑定、可管理的工具与技能、SQLite + FTS5 长期记忆与知识库、
 群友库与人格卡，并提供群日报、语音（TTS / ASR）以及卡片 / 转发 / 引用的结构化渲染。
 
+当前源码为 **1.1.0-alpha.4 本地候选**，尚未发布。由 alpha.3 升级时，首次可写启动会将数据库从 v23 迁移至 v28。请先阅读[升级注意事项](CHANGELOG.md)并完整备份。下表列出已发布版本。
+
 | 代码来源 | 状态 | Node.js | DSH |
 | --- | --- | --- | --- |
 | [GitHub 预览版](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/releases/tag/v1.1.0-alpha.3) | `1.1.0-alpha.3` | ≥ 24 | 从 0.3.0-rc.1 起按 0.3 系列放行，已验证 rc.3，旧版范围见[支持矩阵](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/SUPPORT.md) |

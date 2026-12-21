@@ -338,7 +338,7 @@ test('四档观察沿用旧配置优先级，声明顺序和激活集不变', ()
 
 function leaseRig(monitor = createQqDiagnostics({})) {
   let turn = 0;
-  const tiers = { memory_save: 'cold', web_search: 'passive', read: 'passive', write: 'passive', generate_image: 'passive' };
+  const tiers = { memory_save: 'cold', web_search: 'passive', read: 'passive', write: 'passive', qqbot_generate_image: 'passive' };
   const names = [...Object.keys(tiers), 'qqbot_enable', 'member_lookup'];
   const state = { activationSnapshot: () => ({ tiers, groups: ['workspace_read', 'workspace_write', 'imagegen'],
     tools: ['memory_save', 'web_search'] }) };
@@ -373,7 +373,7 @@ test('租期观察：每次完成的 QQ 输入只计一轮，失败、混合和�
   const { input, monitor } = leaseRig();
   const first = input({ results: [null, 'ok', null] });
   assert.equal(first.completedInputs, 1);
-  assert.deepEqual(first.items.map(item => item.name), ['memory_save', 'web_search', 'read', 'write', 'generate_image']);
+  assert.deepEqual(first.items.map(item => item.name), ['memory_save', 'web_search', 'read', 'write', 'qqbot_generate_image']);
   const cold = obs => obs.items[0];
   assert.equal(cold(first).basis, 'success');
   assert.equal(cold(first).idleInputs, 0);
@@ -401,7 +401,7 @@ test('租期观察：按时间或轮次标记，撤权后消失，恢复声明�
   assert.equal(input().items.some(x => x.name === 'memory_save'), false);
   names.unshift('memory_save');
   assert.equal(input().items[0].candidate, false);
-  assert.equal(input().items.find(x => x.name === 'generate_image').candidate, true);
+  assert.equal(input().items.find(x => x.name === 'qqbot_generate_image').candidate, true);
 });
 
 test('租期观察：超过保留窗口不推算缺失的成功调用，下一轮重新观察', () => {

@@ -75,6 +75,8 @@ export function ImageModels({ profile, botName, items, dirty, disabled, change, 
   };
 
   const native = read('imagegen.source', 'external') === 'native';
+  const pendingEdits = native && !!onToggleNative && Object.keys(dirty).some(key =>
+    key.startsWith('imagegen.') || key === 'tools.capabilities.imagegen' || key === 'tools.capabilities.image_edit');
   const sheet = read('imagegen.referenceSheet', false) === true;
   const size = String(read('imagegen.size', 'auto'));
   const quality = String(read('imagegen.quality', 'auto'));
@@ -144,6 +146,23 @@ export function ImageModels({ profile, botName, items, dirty, disabled, change, 
     const deny = read('tools.deny') as string[] | undefined;
     return !deny?.includes(name) && (read('tools.mode') === 'deny' || !allow?.length || allow.includes(name));
   };
+  // 其他分区的草稿不会随绘图设置保存。这里只提示已保存的配置档限制，实时权限由网关复核。
+  const continuationNotice = () => {
+    if (read('imagegen.postComment', 'off') === 'off') return '';
+    const setting = (key: string) => getPath(profile.data, key);
+    if (setting('vision.recentWindowMinutes') === 0) return '近期图片回看已关闭，群聊和私聊都会跳过续答。';
+    if (setting('vision.mode') === 'dedicated') return '当前使用独立视觉模型，群聊和私聊都会跳过续答。';
+    if (setting('vision.inlineImages') === false || setting('vision.inlineMaxImages') === 0)
+      return '当前配置档不允许图片直接进入上下文，群聊和私聊都会跳过续答。';
+    const allow = setting('tools.allow');
+    const explicit = setting('tools.mode') !== 'deny' && Array.isArray(allow) && allow.includes('qqbot_describe_image');
+    if (!allowed('qqbot_describe_image') || (!explicit && setting('tools.capabilities.vision') === false))
+      return '当前配置档未放行识图，群聊和私聊都会跳过续答。';
+    if (setting('vision.recentScope') !== 'peer')
+      return '当前仅允许本人回看，群聊会跳过续答。私聊仍可按条件续答。';
+    return '';
+  };
+  const notice = continuationNotice();
   const requiredTools = (canGenerate || canEdit) ? [
     'qqbot_send_file',
     'qqbot_send_image_card',
@@ -189,7 +208,7 @@ export function ImageModels({ profile, botName, items, dirty, disabled, change, 
 
   const requestToggle = (nextEnable: boolean) => {
     if (disabled || toggling || nextEnable === native) return;
-    if (isToggleNoticeDismissed()) {
+    if (!pendingEdits && isToggleNoticeDismissed()) {
       void executeToggle(nextEnable);
       return;
     }
@@ -259,6 +278,7 @@ export function ImageModels({ profile, botName, items, dirty, disabled, change, 
             onChange={e => change({ 'imagegen.referenceSheet': e.target.checked })} />{sheet ? '已开启' : '已关闭'}</label></div>
         </div>
         {input('postComment')}
+        {notice && <p role="status" className="image-continuation-notice">{notice}</p>}
         <ProfileReferences profile={profile} botName={botName} />
         <details><summary>尺寸、质量和批量上限</summary>{advanced.map(input)}</details>
         <details><summary>QQ 确认消息示例</summary>
@@ -287,7 +307,7 @@ export function ImageModels({ profile, botName, items, dirty, disabled, change, 
       open={pendingToggle !== null}
       title={pendingToggle ? '开启 Buddy 原生生图？' : '关闭 Buddy 原生生图？'}
       tone={pendingToggle ? 'primary' : 'danger'}
-      confirmLabel={pendingToggle ? '确认开启并放行' : '确认关闭'}
+      confirmLabel={pendingToggle ? '确认开启并放行' : pendingEdits ? '放弃修改并关闭' : '确认关闭'}
       busy={toggling}
       onConfirm={confirmToggle}
       onCancel={() => setPendingToggle(null)}
@@ -306,6 +326,7 @@ export function ImageModels({ profile, botName, items, dirty, disabled, change, 
               ? '如尚未填写接口地址、API 密钥和模型 ID，请在下方补齐后点击保存；放行对已有会话下轮即生效。'
               : '已保存的接口地址、API 密钥和模型配置会被保留，下次重新开启无需重填。'}
           </p>
+          {pendingEdits ? <p style={{ margin: 0 }}>关闭后会丢弃本页未保存的修改，包括新填写的密钥和续答选项。要保留修改，请先取消并保存。</p> :
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: 'var(--text-support)' }}>
             <input
               type="checkbox"
@@ -313,7 +334,7 @@ export function ImageModels({ profile, botName, items, dirty, disabled, change, 
               onChange={e => setDontAskAgain(e.target.checked)}
             />
             <span>以后不再弹出此提示</span>
-          </label>
+          </label>}
         </div>
       }
     />

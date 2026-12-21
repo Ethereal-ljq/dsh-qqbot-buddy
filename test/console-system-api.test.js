@@ -88,6 +88,18 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
     });
     assert.equal(noConfirm.status, 400);
     assert.equal((await noConfirm.json()).error.code, 'confirm_required');
+    for (const [url, method, body] of [
+      ['/api/system/settings', 'PUT', { values: { 'access.groupAllow': [' * '] } }],
+      ['/api/system/import', 'POST', { snapshot: { settings: { global: { access: { groupAllow: ['*'] } } } } }],
+      ['/api/system/import', 'POST', { snapshot: { settings: { global: { access: { c2cMode: 'open' } } } } }],
+    ]) {
+      const rejected = await fetch(base + url, { method, headers, body: JSON.stringify(body) });
+      assert.equal(rejected.status, 400, url);
+      assert.equal((await rejected.json()).error.code, 'confirm_required');
+    }
+    const unchanged = await (await fetch(base + '/api/system/settings', { headers })).json();
+    assert.deepEqual(unchanged.values['access.groupAllow'], ['startup-group']);
+    assert.equal(unchanged.values['access.c2cMode'], 'allowlist');
     const withConfirm = await fetch(base + '/api/system/settings', {
       method: 'PUT', headers,
       body: JSON.stringify({ values: { 'access.groupMode': 'open' }, confirm: 'OPEN' }),
@@ -110,10 +122,28 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
       method: 'POST', headers, body: JSON.stringify({}),
     })).json();
     assert.equal(typeof clean.removed, 'number');
-    const media = await (await fetch(base + '/api/actions/system-clean-media', {
+    const mediaDir = path.join(bot.cwd, 'media');
+    fs.mkdirSync(mediaDir, { recursive: true });
+    const old = path.join(mediaDir, 'old.png');
+    const fresh = path.join(mediaDir, 'fresh.png');
+    fs.writeFileSync(old, 'fixture');
+    fs.writeFileSync(fresh, 'fixture');
+    fs.utimesSync(old, 1, 1);
+    const cleanMedia = async () => (await fetch(base + '/api/actions/system-clean-media', {
       method: 'POST', headers, body: JSON.stringify({}),
     })).json();
-    assert.equal(typeof media.removed, 'number');
+    const previous = rt.cfg.media;
+    try {
+      rt.cfg.media = { ttlHours: 'invalid' };
+      assert.equal((await cleanMedia()).removed, 0);
+      assert.ok(fs.existsSync(old));
+      const snapshot = await (await fetch(base + '/api/system', { headers })).json();
+      assert.equal(snapshot.deploy.mediaTtlHours, 0);
+    } finally { rt.cfg.media = previous; }
+    const media = await cleanMedia();
+    assert.equal(media.ttlHours, 168);
+    assert.equal(media.removed, 1);
+    assert.ok(!fs.existsSync(old) && fs.existsSync(fresh));
     const dirs = await (await fetch(base + '/api/system/fs/dirs?path=' + encodeURIComponent(ws2), { headers })).json();
     assert.equal(dirs.path, ws2);
     assert.ok(Array.isArray(dirs.roots) && dirs.roots.length > 0);
@@ -157,6 +187,29 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
     assert.equal(Object.hasOwn(rt.config.getGlobalRaw(), 'autoStart'), false);
     assert.equal(Object.hasOwn(rt.config.getGlobalRaw(), 'console'), false);
     assert.equal(Object.hasOwn(rt.config.getGlobalRaw(), 'textChunkLimit'), false);
+
+    // P0.2 一键加白只尝试重启目标 Bot。启动失败时名单已全局保存。
+    const originalHost = rt.host;
+    const attempts = [];
+    rt.host = { runtimeOf(id) {
+      attempts.push(id);
+      return { status: 'ready', async dispose() { attempts.push('dispose'); },
+        async start() { attempts.push('start'); throw new Error('offline restart failure'); } };
+    } };
+    try {
+      const entry = { botId: bot.id, kind: 'group', openid: 'restart-failed' };
+      rt.accessLog.push(entry);
+      const res = await fetch(base + '/api/actions/access-allow', {
+        method: 'POST', headers, body: JSON.stringify(entry),
+      });
+      const result = await res.json();
+      assert.equal(res.status, 200);
+      assert.equal(result.ok, true);
+      assert.equal(result.restarted, false);
+      assert.deepEqual(attempts, [bot.id, 'dispose', 'start']);
+      assert.deepEqual(rt.config.getGlobalRaw().access.groupAllow, ['startup-group', 'group-openid-1', entry.openid]);
+      assert.deepEqual(rt.accessLog.list(), []);
+    } finally { rt.host = originalHost; }
 
     // 8.65) 日志级别：保存后热更 logger
     const logSave = await fetch(base + '/api/system/settings', {
@@ -217,6 +270,33 @@ test('系统设置：读取 → 改工作区 → 建 bot 落点 → 访问确认
     // 9) 读取 token（已登录可读，写审计）
     const tokenInfo = await (await fetch(base + '/api/system/token', { headers })).json();
     assert.equal(tokenInfo.token, 'system-test-token');
+
+    // 多机器人加白只能处理当前机器人的已拦记录，不能借此放宽系统名单。
+    assert.equal((await fetch(base + '/api/system/settings', {
+      method:'PUT', headers, body:JSON.stringify({values:{maxBots:2,'access.groupMode':'allowlist'}}),
+    })).status,200);
+    const other = rt.config.createBot({name:'另一台',appId:'other-app',enabled:false});
+    const allow = entry => fetch(base + '/api/actions/access-allow', {
+      method:'POST', headers, body:JSON.stringify(entry),
+    });
+    const target = {botId:other.id, kind:'group', openid:'startup-group'};
+    const previousAccess = rt.config.getGlobalRaw().access;
+    rt.accessLog.push(target);
+    assert.equal((await allow(target)).status,400);
+    const url = base + '/api/system/bot-access';
+    const {revision} = await (await fetch(url,{headers})).json();
+    const rules = {group:{mode:'allowlist',allow:[]},c2c:{mode:'disabled',allow:[]}};
+    assert.equal((await fetch(url,{method:'PUT',headers,body:JSON.stringify({botId:other.id,revision,rules})})).status,200);
+    assert.equal((await allow({...target,botId:bot.id})).status,400);
+    const pending = {...target,openid:'new-group'};
+    rt.accessLog.push(pending);
+    assert.equal((await allow(pending)).status,400);
+    assert.equal((await allow(target)).status,200);
+    const {entries} = await (await fetch(url,{headers})).json();
+    assert.deepEqual(entries.find(e=>e.botId===other.id).group.rule.allow,['startup-group']);
+    assert.equal(entries.find(e=>e.botId===bot.id).group.rule.mode,'inherit');
+    assert.deepEqual(rt.config.getGlobalRaw().access,previousAccess);
+    rt.accessLog.drop(pending);
 
     // 删除账号后，其他 Bot 的拦截记录不受影响。旧浏览器标签页也不能继续放行。
     const denied = { botId: bot.id, kind: 'group', openid: 'deleted-bot-group' };

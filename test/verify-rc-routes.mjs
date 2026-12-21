@@ -11,7 +11,8 @@ const legacy = {
 const app = readFileSync(new URL('../web/src/App.tsx', import.meta.url), 'utf8');
 const nav = NAV_GROUPS.flatMap(group => group.items.map(item => item.path));
 const expected = Object.values(legacy).flat().map(name => '/' + (name === 'reports' ? 'tasks' : name));
-assert.deepEqual(nav.toSorted(), expected.toSorted());
+assert.deepEqual(nav.toSorted(), [...expected, '/conversations', '/permissions'].toSorted());
+for (const name of ['/conversations', '/permissions']) assert.equal(routeOf(name)?.scope, 'bot');
 for (const [scope, names] of Object.entries(legacy)) {
   for (const name of names) {
     const path = normalizePath('#/' + name + '/?test=1');
@@ -25,4 +26,4 @@ for (const [scope, names] of Object.entries(legacy)) {
 }
 assert.equal(routeOf('/tasks')?.scope, 'bot');
 assert.ok(app.includes("case '/tasks': return <TasksPage />"));
-console.log('RC routes OK: 13 legacy paths, 13 navigation items, /reports grouped under /tasks');
+console.log('RC routes OK: 13 legacy paths, 15 navigation items, /reports grouped under /tasks');

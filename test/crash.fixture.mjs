@@ -19,7 +19,7 @@ export async function crashReplay(runtime, model, phase) {
   model.script = function* () {
     const call = model.calls % 2 === 1;
     if (call) yield { type: 'tool-call-delta', index: 0, id: 'save-' + model.calls,
-      name: 'memory_save', argumentsDelta: JSON.stringify({ content: 'local notebook ' + model.calls }) };
+      name: 'memory_save', argumentsDelta: JSON.stringify({ content: (recovering ? 'fresh observation ' : 'local notebook ') + model.calls }) };
     else yield { type: 'text-delta', index: 0, text: 'done' };
     yield { type: 'finish', reason: { kind: call ? 'tool-calls' : 'stop' } };
   };
@@ -37,14 +37,14 @@ export async function crashReplay(runtime, model, phase) {
   }
   const access = { groupMode: 'allowlist', groupAllow: ['fixture'], c2cMode: 'disabled' };
   const factory = createQqTransportFactory({
-    ctx: host.ctx, runtime: { ...runtime, cfg: { ...runtime.cfg, access } },
+    ctx: host.ctx, runtime: { ...runtime, cfgBase: { ...runtime.cfgBase, access }, cfg: { ...runtime.cfg, access } },
     sdk: { ...sdk, QQBot: OfflineBot }, logger: host.logger,
   });
   const results = [];
   for (const stage of recovering ? ['before', 'after'] : [phase.slice(6)]) {
     const appId = stage === 'before' ? '7001' : '7002';
     const bot = recovering ? config.listBots().find(b => b.appId === appId)
-      : config.createBot({ name: stage, appId, appSecret: 'fixture', enabled: false });
+      : config.createBot({ name: stage, appId, appSecret: 'fixture', enabled: true });
     const instance = host.ensureRuntime(bot.id);
     const transport = host.registerTransport(bot.id, factory);
     await transport.start();
@@ -98,6 +98,7 @@ export async function crashReplay(runtime, model, phase) {
     results.push({ stage, pending, replay, writes: writes() });
     await dispatch('fresh');
     await instance.whenIdle(peer);
+    assert.equal(writes(), stage === 'before' ? 1 : 2, '失去发起人凭据的旧入箱不能写记忆');
     assert.equal(agent.inbox.nextTurn.length, 0);
     assert.equal(transport.diagnostics().counters.sendReceipts, 1);
     assert.equal(transport.diagnostics().context.turns.filter(t => t.route === 'qq').length, 1);
@@ -105,9 +106,9 @@ export async function crashReplay(runtime, model, phase) {
   }
   assert.deepEqual(results.map(r => r.replay), [[0, 0, 0], [0, 0, 0]], JSON.stringify({ results, sent }));
   assert.deepEqual(results.map(r => [r.pending, r.writes]), [[1, 0], [0, 1]]);
-  // 新消息唤醒旧队列。旧输入仅执行一次，不借用新消息的回复目标。
+  // 新消息唤醒旧队列。缺少进程内凭据的旧输入在模型前拒绝，新输入照常执行。
   assert.deepEqual(sent, ['fresh', 'fresh']);
-  assert.equal(model.calls, 6);
-  assert.equal(tools, 3);
+  assert.equal(model.calls, 4);
+  assert.equal(tools, 2);
   return { results, calls: model.calls, tools, sent };
 }

@@ -386,3 +386,16 @@ test('Stage 1.3 sanitizeRecallQuery：清洗 <@OPENID>、(@you) 与纯符号', (
   assert.equal(sanitizeRecallQuery('<@ABC_99>   '), '');
   assert.equal(sanitizeRecallQuery('！！！。。。'), '');
 });
+
+test('任务模型推理强度用于记忆提炼，截断重试保持独立值', async t => {
+  const { db, memory } = setupDb(t);
+  const calls = [];
+  const collector = createMemoryCollector({ db, memory, oneShot: { async generate(args) {
+    calls.push(args.reasoningEffort);
+    if (calls.length === 1) return { ok: false, emptyReason: 'reasoning-exhausted', stopReason: 'max-tokens' };
+    return { ok: true, text: '{"text":"用户喜欢蓝色","kind":"preference"}' };
+  } } });
+  await collector.collectNow({ botId: 'bot-1', peer: 'group:1', transcript: '我喜欢蓝色',
+    route: { provider: 'p', model: 'm' }, settings: { memory: { extractReasoningEffort: 'turbo' } } });
+  assert.deepEqual(calls, ['turbo', 'turbo']);
+});

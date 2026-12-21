@@ -402,3 +402,44 @@ test('未装配统一发送器时，旧 SDK 回包结果未知也不再转主动
   await tick();
   assert.deepEqual(attempts, ['m1']);
 });
+
+test('P6.2 绘图说明不拆泡、不重试，保障面板和拼版，分别按发送结果归档', async () => {
+  async function run({limit=5, text='短句[[msg]]第二句', introFail, panelFail, revoke, sheet, unknown}={}) {
+    const sent=[],saved=[];
+    let live=true, revoked=false;
+    const target={scope:'group',targetId:'g',msgId:'one'};
+    const record={replyTarget:target,peer:'group:g',botId:'b'};
+    const bot={sendMarkdown(){},async send(opts){
+      assert.equal(opts.target.msgId,'one');
+      const type=opts.keyboard?'panel':'intro';
+      sent.push(type);
+      if(type==='intro'&&revoke) live=false;
+      if(type==='intro'?introFail:panelFail) throw new Error('timeout');
+      return {id:type};
+    },async sendImage(){sent.push('sheet');return {message:{id:'sheet'}};}};
+    const sender=createSender({getBot:()=>bot,limits:{group:{limit}},logger:{warn(){}}});
+    const panel={text:'raw',markdown:'raw',keyboard:{},summary:'确认摘要',intro:v=>v.replace('[[msg]]',' '),
+      active:()=>live,revoke(){revoked=true;},
+      ...(sheet&&{canPreview:()=>true,renderSheet:()=>Buffer.from('sheet')})};
+    let offered=false;
+    const handler=createOutboundHandler({manager:{findBySessionId:()=>record},stats:{},logger:{error(){},warn(){}},
+      collector:{noteTurnEnd(){}},messages:{save:r=>{saved.push(r.content);return {created:true};}},
+      getBot:()=>bot,getSender:()=>unknown?{sendMarkdown:sender.sendMarkdown}:sender,
+      imageRequests:{offer(){if(!offered){offered=true;return panel;}}}});
+    const session={header:{id:'s'}};
+    handler(session,assistant(text));
+    handler(session,turnEnd());
+    handler(session,turnEnd());
+    await tick();
+    assert.deepEqual(record.transcriptLog??[],saved.map(s=>'助手: '+s));
+    return {sent,saved,revoked};
+  }
+  const intro='短句 第二句',summary='确认摘要';
+  assert.deepEqual(await run({sheet:true}),{sent:['intro','sheet','panel'],saved:[intro,summary],revoked:false});
+  for(const opts of [{limit:1},{text:''},{unknown:true}])
+    assert.deepEqual(await run(opts),{sent:['panel'],saved:[summary],revoked:false});
+  assert.deepEqual(await run({sheet:true,limit:2}),{sent:['sheet','panel'],saved:[summary],revoked:false});
+  assert.deepEqual(await run({introFail:true}),{sent:['intro','panel'],saved:[summary],revoked:false});
+  assert.deepEqual(await run({panelFail:true}),{sent:['intro','panel'],saved:[intro],revoked:true});
+  assert.deepEqual(await run({revoke:true}),{sent:['intro'],saved:[intro],revoked:true});
+});

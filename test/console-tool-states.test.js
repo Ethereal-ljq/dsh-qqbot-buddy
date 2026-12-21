@@ -85,10 +85,14 @@ test('已声明：被动档被覆盖成常驻后，随模块一起装配', () =>
 });
 
 test('不可用：能力关闭 / 黑名单 / 白名单外', () => {
-  const off = toolStateOf({ settings: CAPS({ imagegen: false }), name: 'generate_image', source: 'host' });
+  const off = toolStateOf({ settings: CAPS({ shell: false }), name: 'bash', source: 'host' });
   assert.equal(off.state, 'disabled');
   assert.equal(off.loaded, false);
-  assert.match(off.reason, /能力「imagegen」未开启/);
+  assert.match(off.reason, /能力「shell」未开启/);
+
+  const nativeOff = toolStateOf({ settings: CAPS({ imagegen: true }), name: 'qqbot_generate_image', source: 'qqbot' });
+  assert.equal(nativeOff.state, 'disabled');
+  assert.match(nativeOff.reason, /Buddy 原生生图未开启/);
 
   const denied = toolStateOf({ settings: { tools: { deny: ['web_search'] } }, name: 'web_search', source: 'host' });
   assert.equal(denied.state, 'disabled');

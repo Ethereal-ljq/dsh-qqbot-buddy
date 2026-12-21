@@ -160,3 +160,25 @@ test('store 未装配时 createDataTools 不注册历史工具（降级不报错
     closeDb(db);
   }
 });
+
+test('R3.4 检索、近期与记忆转录清理旧历史包装、路径和签名，保留本条与引用归属', async t => {
+  const { messages, tools } = setup(t);
+  const secret = 'https://q.qpic.cn/original?rkey=secret';
+  const content = '[Chat history begins]\n其他人的旧话\n[Chat history ends]\n[Current message]\n'
+    + '[图片]\nImage: /tmp/bot/media/private file.png\n[引用附件]\n  - Image: C:\\bot\\media\\private.png\n\n'
+    + '[引用 乙 的消息]\n原话' + '长'.repeat(350) + secret + '\n[引用结束]\n[甲 (S3)] 本轮回答';
+  messages.save({ botId: 'bot-a', peer: 'group:G1', senderName: '甲', senderId: 'S3', content, messageId: 'latest' });
+  const logs = [];
+  const [search, recent] = buildHistoryTools({ messages, botId: 'bot-a', resolvePeer: () => 'group:G1', logger: { debug: s => logs.push(s) } });
+  const found = await search.execute({ query: '本轮回答' }, { agent: {} });
+  const last = await recent.execute({ limit: 1 }, { agent: {} });
+  const transcript = messages.transcript({ botId: 'bot-a', peer: 'group:G1', limit: 1 });
+  for (const text of [found.results[0].text, last.messages[0], transcript]) {
+    assert.doesNotMatch(text, /其他人的旧话|Chat history|private|rkey|secret|S3/);
+    assert.match(text, /引用 乙/);
+    assert.match(text, /本轮回答/);
+    assert.match(text, /引用图片/);
+  }
+  await search.execute({ query: secret }, { agent: {} });
+  assert.doesNotMatch(JSON.stringify(logs), /secret|rkey|本轮回答/);
+});

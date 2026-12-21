@@ -1,5 +1,6 @@
 // Run beside a copy of lib/ with DSH 0.3 node_modules, without loading the repository's 0.2 peers.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import SkillRegistry from '@deepseek-ai/dsh-skill';
 import { createSkillProvider } from './lib/host/skills.js';
@@ -15,6 +16,7 @@ import { createBotHost } from './lib/host/agent.js';
 import { mountFeatureTools } from './lib/host/tool-mounts.js';
 import { createToolFactory } from './lib/tools/index.js';
 import { createReplyRoutes } from './lib/core/reply-routes.js';
+import { createImageRequests } from './lib/qq/image-requests.js';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
 
 const ctx = new Context();
@@ -93,8 +95,9 @@ for (const item of [a, b]) {
 assert.deepEqual(await a.names(), ['qqbot_enable', 'shared']);
 // 同一群的两个机器人拥有各自的配置和投递目标。真实插件工具只调用内存服务。
 const image = fileURLToPath(new URL('./fixture.png', import.meta.url));
-writeFileSync(image, Buffer.from('89504e470d0a1a0a00000000', 'hex'));
-const inputs = [{ title: 'note', content: 'fixture' }, { image },
+const png = Buffer.from('89504e470d0a1a0a00000000', 'hex');
+writeFileSync(image, png);
+const inputs = [{ title: 'note', content: 'fixture' }, { image: '1' },
   { title: 'card', description: 'fixture', url: 'https://example.invalid/' }];
 for (const item of [a, b]) {
   for (const name of pluginNames) item.settings.tools.tiers[name] = 'active';
@@ -118,9 +121,20 @@ const missingId = await a.tools.execute({
 });
 assert.match(missingId.results[0].result.error.message, /QQ 入站/);
 assert.equal(missingId.results[0].result.error.info?.code, 'BUDDY_QQ_TARGET');
-routes.register('input', a.bot.sessions.get(peer).replyTarget);
+// alpha.3 的识图工具只接受已认领回合的素材编号。真实文件由网关侧绑定。
+const referenceFiles = [{ path: image, sha256: createHash('sha256').update(png).digest('hex') }];
+const imageRequests = createImageRequests({
+  botRuntime: { id: a.bot.id, sessions: a.bot.sessions, readEpoch: () => 0, readSettingsFor: () => a.settings },
+  runtime: { config: { getBot: () => ({ appId: 'fixture' }), resolveProfile: () => ({ profile: { id: 'shared' } }) } },
+  appId: 'fixture', mediaDir: process.cwd(),
+});
+a.bot.transport.imageRequests = imageRequests;
+imageRequests.bindImageInput({ peer, senderId: 'sender', agent: a.agent, msgId: a.bot.id, files: referenceFiles });
+assert.ok((await a.call('qqbot_describe_image', allowedStep, inputs[1])).results[0].result.isError);
+routes.register('input', a.bot.sessions.get(peer).replyTarget, null, { senderId: 'sender', referenceFiles });
 routes.start(1);
 routes.claim({ id: 'input', source: { kind: 'user' } });
+assert.ok((await a.call('qqbot_describe_image', allowedStep, { image })).results[0].result.isError);
 for (const [index, name] of pluginNames.entries()) {
   const result = (await a.call(name, allowedStep, inputs[index])).results[0].result;
   assert.ok(!result.isError, result.error?.message);
@@ -132,6 +146,7 @@ for (const [index, name] of pluginNames.entries()) {
 }
 assert.deepEqual(pluginCalls, ['knowledge:a', 'vision', 'card:a:a']);
 routes.end(1);
+imageRequests.stop();
 for (const item of [a, b]) {
   item.settings.tools.allow = ['shared', 'later'];
   item.settings.tools.deny = [];

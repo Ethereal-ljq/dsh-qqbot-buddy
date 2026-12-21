@@ -162,10 +162,33 @@ test('toolPolicyDecision / isPluginToolEnabled：三层短路（deny > 业务开
     enabledPluginTools(capabilityOnly).sort(),
     [
       'qqbot_send_file', 'qqbot_send_image',
-      'qqbot_describe_image', 'qqbot_quote_reply', 'qqbot_enable',
+      'qqbot_describe_image', 'qqbot_view_avatar', 'qqbot_quote_reply', 'qqbot_enable',
       'knowledge_read', 'knowledge_save', 'knowledge_search', 'member_lookup', 'member_note',
       'chat_history_search', 'chat_history_recent',
     ].sort(),
+  );
+
+  // 高危宿主能力 shell：无论显式 false 还是缺省，白名单 allow 均不可越权放行 bash / pwsh
+  for (const cfg of [
+    { tools: { mode: 'allow', allow: ['bash', 'pwsh'], capabilities: { shell: false } } },
+    { tools: { mode: 'allow', allow: ['bash', 'pwsh'] } },
+    { tools: { mode: 'deny', capabilities: { shell: false } } },
+  ]) {
+    for (const name of ['bash', 'pwsh']) {
+      const dec = toolPolicyDecision({ settings: cfg, name });
+      assert.equal(dec.allowed, false, name + ' 在 shell 未开启时必须拒绝');
+      assert.equal(dec.code, 'capability_disabled');
+    }
+  }
+  assert.equal(
+    toolPolicyDecision({ settings: { tools: { mode: 'allow', allow: ['bash'], capabilities: { shell: true } } }, name: 'bash' }).allowed,
+    true,
+    '仅显式 shell=true 且在白名单时才放行 bash',
+  );
+  assert.equal(
+    toolPolicyDecision({ settings: { tools: { mode: 'allow', allow: ['bash'], capabilities: { shell: true } } }, name: 'pwsh' }).allowed,
+    false,
+    'shell=true 且非空白名单时仍需命中白名单',
   );
 
   // 未登记的第三方/MCP 及 3 个未归属宿主全局工具默认拒绝
@@ -185,10 +208,10 @@ test('工具档位：插件工具全部登记；默认主动集很小，生图/�
   assert.equal(tierOf('qqbot_send_file', {}), 'active');
   assert.equal(tierOf('memory_save', {}), 'active');
   assert.equal(tierOf('qqbot_enable', {}), 'active', '元工具必须常驻');
-  for (const name of ['generate_image', 'edit_image', 'qqbot_speak', 'qqbot_send_card', 'read', 'write', 'bash', 'job_list']) {
+  for (const name of ['qqbot_generate_image', 'qqbot_edit_image', 'qqbot_speak', 'qqbot_send_card', 'read', 'write', 'bash', 'job_list']) {
     assert.equal(tierOf(name, {}), 'passive', name + ' 默认被动');
   }
-  for (const name of ['generate_images', 'find_inspiration', 'apply_patch', 'job_kill', 'canvas_state', 'working_directory']) {
+  for (const name of ['apply_patch', 'job_kill', 'canvas_state', 'working_directory']) {
     assert.equal(tierOf(name, {}), 'cold', name + ' 默认冷置');
   }
   // 别名与正名同档
@@ -197,12 +220,12 @@ test('工具档位：插件工具全部登记；默认主动集很小，生图/�
 });
 
 test('工具档位可被 Profile 覆盖（工具名优先于分组，支持 cold 与旧分组回落）', () => {
-  const byTool = { tools: { tiers: { generate_image: 'active', imagegen: 'active' } } };
-  assert.equal(tierOf('generate_image', byTool), 'active');
-  assert.equal(tierOf('edit_image', byTool), 'active', '旧分组名 imagegen 可平滑回落到 image_edit');
+  const byTool = { tools: { tiers: { qqbot_generate_image: 'active', imagegen: 'active' } } };
+  assert.equal(tierOf('qqbot_generate_image', byTool), 'active');
+  assert.equal(tierOf('qqbot_edit_image', byTool), 'active', '旧分组名 imagegen 可平滑回落到 image_edit');
   const bySplit = { tools: { tiers: { imagegen: 'active', image_edit: 'cold', workspace: 'active', workspace_write: 'cold' } } };
-  assert.equal(tierOf('generate_image', bySplit), 'active');
-  assert.equal(tierOf('edit_image', bySplit), 'cold', '显式拆分分组优先于旧分组');
+  assert.equal(tierOf('qqbot_generate_image', bySplit), 'active');
+  assert.equal(tierOf('qqbot_edit_image', bySplit), 'cold', '显式拆分分组优先于旧分组');
   assert.equal(tierOf('read', bySplit), 'active', '旧分组名 workspace 可平滑回落到 workspace_read');
   assert.equal(tierOf('write', bySplit), 'cold', 'workspace_write 覆盖旧 workspace');
   const byGroupOff = { tools: { tiers: { web: 'passive' } } };

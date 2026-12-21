@@ -73,7 +73,7 @@ try {
   for (const restart of [false, true]) {
     const db = openDb(target);
     try {
-      assert.equal(schemaVersion(db), 21);
+      assert.equal(schemaVersion(db), 28);
       assert.deepEqual(db.prepare('SELECT scope FROM memories ORDER BY id').all().map(row => row.scope), ['bot', 'peer']);
       const store = createReportStore({ db });
       verify(db, store, restart);
@@ -97,7 +97,7 @@ try {
   const baseline = { 14: legacy };
   const simulated = verifyUpgradeCopy(backup, baseline);
   assert.equal(simulated.reconciled, 1);
-  console.log('BUDDY_UPGRADE_OK', tag, '14 -> interrupt -> 21 -> restart -> restored 14, delivery reconciled');
+  console.log('BUDDY_UPGRADE_OK', tag, '14 -> interrupt -> 27 -> restart -> restored 14, delivery reconciled');
   console.log('BUDDY_COPY_OK synthetic', JSON.stringify(simulated));
   if (args.length) {
     baseline[18] = await loadBaseline('c2a686a387d86f0907a129b3487169449029c826', 18);

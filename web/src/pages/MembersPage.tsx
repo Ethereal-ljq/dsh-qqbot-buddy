@@ -136,7 +136,7 @@ export function MembersPage() {
   if (bots.length === 0) {
     return (
       <div className="page">
-        <PageHeader title="群友库" description="群友库按机器人共享；先创建机器人。" />
+        <PageHeader title="群友库" description="请先创建机器人。" />
         <section className="panel"><div className="panel-pad">
           <EmptyState
             title="还没有机器人"
@@ -179,15 +179,16 @@ export function MembersPage() {
       <div className="page member-list" hidden={Boolean(target)}>
         <PageHeader
           title="群友库"
-          description={'当前机器人：' + (bot?.name || botId) + '。点击姓名查看档案。'}
-          actions={<button type="button" className="btn btn-primary" onClick={() => openRecord()}>登记群友</button>}
+          description={'当前机器人：' + (bot?.name || botId) + '。此页管理原共享档案，严格隔离后不会注入会话。'}
+          actions={<><a className="btn" href={'#/conversations?bot=' + encodeURIComponent(botId)}>按群查看权限</a>
+            <button type="button" className="btn btn-primary" onClick={() => openRecord()}>登记群友</button></>}
         />
 
         <details className="member-options"><summary>关系评估与提示词设置</summary>
         <div className="hint-strip">
           <span className="hint-label">注入与关系</span>
           <span className="hint-text">
-            群友库按 bot 隔离，仅向 prompt 懒加载发言人与被提到的人；
+            这里管理机器人原有的共享档案。启用严格隔离后，旧档案仅供后台管理，群内资料与关系单独记录。
             {relationPrompt.data ? (
               <>
                 每日关系增量评估：<Badge tone={relationPrompt.data.enabled ? 'ok' : 'idle'}>{relationPrompt.data.enabled ? '已启用' : '未启用'}</Badge>

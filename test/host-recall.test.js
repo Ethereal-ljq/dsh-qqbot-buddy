@@ -176,6 +176,20 @@ test('群友段：预算截断与单行摘要', () => {
   const text = formatMemberRecall([line, '- 群友 X：' + 'y'.repeat(600)], 120);
   assert.match(text, /【群友】/);
   assert.ok(text.length <= 140);
+
+  // 长画像+长备注下，「就是当前发言人（openid）」置顶且绝不被 300 字截断吞掉
+  const longLine = memberPromptLine({
+    openid: 'A96DF01A2C3EDAD14A91DCB66EC9C0B8',
+    nickname: 'Я тебе кохаю',
+    note: '要求助手以后这样称呼他：' + '尊'.repeat(120),
+    profileJson: {
+      nicknames: ['Я тебе кохаю', '晓山瑞希'],
+      personality: ['爱吐槽游戏体验', '对机器人要求严格', '爱玩炉石'],
+      deeds: ['事迹一'.repeat(15), '事迹二'.repeat(15), '事迹三'.repeat(15)],
+      tags: ['游戏玩家', '直率', '炉石玩家', '随性'],
+    },
+  }, { isSender: true });
+  assert.match(longLine, /^- 群友 Я тебе кохаю：就是当前发言人（openid: A96DF01A2C3EDAD14A91DCB66EC9C0B8）；/);
 });
 
 test('工具挂载计划：能力开关决定挂哪些宿主插件', () => {

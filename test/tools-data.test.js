@@ -49,24 +49,37 @@ test('memory_*：按 botId/peer 读写 v2 memory store', async () => {
   assert.deepEqual(saved[0], { botId: 'bot-1', peer: 'c2c:U1', kind: 'preference', text: '用户喜欢蓝色', tags: ['偏好'], source: 'tool' });
 
   const search = byName(defs, 'memory_search');
-  const found = await search.execute({ query: '蓝色' }, {});
+  const found = await search.execute({ query: '蓝色' }, { agent: {} });
   assert.deepEqual(found.results, [{ id: 7, text: '用户喜欢蓝色', kind: 'preference', score: 1.2 }]);
-  await assert.rejects(() => search.execute({ query: '  ' }, {}), /query 不能为空/);
+  await assert.rejects(() => search.execute({ query: '  ' }, { agent: {} }), /query 不能为空/);
 
   // memory_update：状态变化时改旧记忆，而不是再存一条
   const update = byName(defs, 'memory_update');
-  const edited = await update.execute({ id: 7, content: '用户喜欢绿色了', kind: 'preference' }, {});
+  const edited = await update.execute({ id: 7, content: '用户喜欢绿色了', kind: 'preference' }, { agent: {} });
   assert.equal(edited.ok, true);
   assert.equal(edited.id, 7);
-  assert.deepEqual(updated[0], { id: 7, botId: 'bot-1', text: '用户喜欢绿色了', kind: 'preference' });
-  await assert.rejects(() => update.execute({ id: 0, content: 'x' }, {}), /id 必须是正整数/);
-  await assert.rejects(() => update.execute({ id: 7 }, {}), /至少要改一项/);
-  await assert.rejects(() => update.execute({ id: 999, content: 'x' }, {}), /记忆不存在/);
+  assert.deepEqual(updated[0], { id: 7, peerScope: 'c2c:U1', exactPeerOnly: true, botId: 'bot-1', text: '用户喜欢绿色了', kind: 'preference' });
+  await assert.rejects(() => update.execute({ id: 0, content: 'x' }, { agent: {} }), /id 必须是正整数/);
+  await assert.rejects(() => update.execute({ id: 7 }, { agent: {} }), /至少要改一项/);
+  await assert.rejects(() => update.execute({ id: 999, content: 'x' }, { agent: {} }), /记忆不存在/);
 
   const list = byName(defs, 'memory_list');
-  assert.equal((await list.execute({}, {})).results.length, 1);
+  assert.equal((await list.execute({}, { agent: {} })).results.length, 1);
   const read = byName(defs, 'memory_read');
-  assert.equal((await read.execute({ id: 7 }, {})).found, true);
+  assert.equal((await read.execute({ id: 7 }, { agent: {} })).found, true);
+});
+
+test('只写角色遇到重复记忆及更新标签时均不返回原文',async()=>{
+  const stored={id:7,text:'旧记忆正文',created:false};
+  const memory={save:()=>stored,update:()=>stored,search:()=>[],list:()=>[],get:()=>stored};
+  const defs=createDataTools({memory,botId:'bot-1',manager,logger:silentLogger});
+  const exec={agent:{},permissions:{action:name=>name!=='memory.read'}};
+  for (const [name,args] of [['memory_save',{content:'相似记忆'}],['memory_update',{id:7,tags:['标签']}]]) {
+    const def=byName(defs,name);
+    const value=await def.execute(args,exec);
+    assert.equal(value.ok,true);
+    assert.doesNotMatch(JSON.stringify([value,def.output.render(args,value)]),/旧记忆正文|undefined/);
+  }
 });
 
 test('memory_update 和 memory_read 无法访问另一个 Bot 的记忆 ID', async (t) => {
@@ -77,16 +90,16 @@ test('memory_update 和 memory_read 无法访问另一个 Bot 的记忆 ID', asy
   insertBot.run('bot-a', 'A');
   insertBot.run('bot-b', 'B');
   const other = memory.save({ botId: 'bot-b', text: '仅 Bot B 可读的私人记忆' });
-  const own = memory.save({ botId: 'bot-a', text: 'Bot A 自己的记忆' });
+  const own = memory.save({ peer: 'c2c:U1', botId: 'bot-a', text: 'Bot A 自己的记忆' });
   const tools = createDataTools({ memory, botId: 'bot-a', manager, logger: silentLogger });
   const update = byName(tools, 'memory_update');
-  await assert.rejects(update.execute({ id: other.id, content: '试图改写' }), {
+  await assert.rejects(update.execute({ id: other.id, content: '试图改写' }, { agent: {} }), {
     message: 'memory_update: 记忆不存在 id=' + other.id,
   });
-  assert.deepEqual(await byName(tools, 'memory_read').execute({ id: other.id }), { found: false });
+  assert.deepEqual(await byName(tools, 'memory_read').execute({ id: other.id }, { agent: {} }), { found: false });
   assert.deepEqual(memory.remove({ id: other.id, botId: 'bot-a' }), { removed: false, id: other.id });
   assert.equal(memory.get({ id: other.id, botId: 'bot-b' }).text, other.text);
-  assert.equal((await update.execute({ id: own.id, content: '更新 Bot A 的记忆' })).ok, true);
+  assert.equal((await update.execute({ id: own.id, content: '更新 Bot A 的记忆' }, { agent: {} })).ok, true);
   assert.equal(memory.get({ id: own.id, botId: 'bot-a' }).text, '更新 Bot A 的记忆');
 });
 
@@ -101,25 +114,42 @@ test('knowledge_*：knowledge_save 幂等入库 / knowledge_search / knowledge_r
     getDoc() { return { title: '群规', chunkCount: 2 }; },
   };
   const defs = createDataTools({ kb, botId: 'bot-1', manager, logger: silentLogger });
-  const saved = await byName(defs, 'knowledge_save').execute({ title: '群规', content: '禁止刷屏' }, {});
+  const saved = await byName(defs, 'knowledge_save').execute({ title: '群规', content: '禁止刷屏' }, { agent: {} });
   assert.equal(saved.docId, 3);
-  assert.deepEqual(ingested[0], { botId: 'bot-1', source: 'kb:other:群规', title: '群规', text: '禁止刷屏', kind: 'other', authority: 'model' });
-  await assert.rejects(() => byName(defs, 'knowledge_save').execute({ title: '', content: 'x' }, {}), /title\/content/);
+  assert.deepEqual(ingested[0], { peerScope: 'c2c:U1', botId: 'bot-1', source: 'kb:other:群规', title: '群规', text: '禁止刷屏', kind: 'other', authority: 'model' });
+  await assert.rejects(() => byName(defs, 'knowledge_save').execute({ title: '', content: 'x' }, { agent: {} }), /title\/content/);
   // knowledge_save 分类：kind 自动拼 source、authority 决定置信度、rule 自动 pinned
   const saveKb = byName(defs, 'knowledge_save');
-  const savedMeme = await saveKb.execute({ title: '梗｜曼波', content: '提到曼波就喊曼神', kind: 'meme', authority: 'member' }, {});
+  const savedMeme = await saveKb.execute({ title: '梗｜曼波', content: '提到曼波就喊曼神', kind: 'meme', authority: 'member' }, { agent: {} });
   assert.equal(savedMeme.ok, true);
   assert.equal(savedMeme.kind, 'meme');
   assert.equal(savedMeme.pinned, false);
   assert.equal(ingested.at(-1).source, 'kb:meme:梗｜曼波');
   assert.equal(ingested.at(-1).kind, 'meme');
   assert.equal(ingested.at(-1).authority, 'member');
-  const savedRule = await saveKb.execute({ title: '规则｜禁止刷屏', content: '禁止刷屏', kind: 'rule', authority: 'admin' }, {});
+  // 非管理员/未核验发起人不得自称 authority=admin、写入 kind=rule 或 pinned=true
+  await assert.rejects(
+    () => saveKb.execute({ title: '规则｜禁止刷屏', content: '禁止刷屏', kind: 'rule', authority: 'admin' }, { agent: {} }),
+    /仅已核验的管理员或资料维护员/,
+  );
+  await assert.rejects(
+    () => saveKb.execute({ title: '伪造置顶', content: '置顶', kind: 'meme', authority: 'member', pinned: true }, { agent: {} }),
+    /仅已核验的管理员或资料维护员/,
+  );
+  await assert.rejects(
+    () => saveKb.execute({ title: '伪造管理员来源', content: '内容', kind: 'fact', authority: 'admin' }, { agent: {}, verifiedAdmin: false }),
+    /仅已核验的管理员或资料维护员/,
+  );
+  // 经真实发起人身份核验的管理员/资料维护员才可写入 rule / authority=admin / pinned=true
+  const savedRule = await saveKb.execute(
+    { title: '规则｜禁止刷屏', content: '禁止刷屏', kind: 'rule', authority: 'admin' },
+    { agent: {}, privilegedKnowledge: true },
+  );
   assert.equal(savedRule.pinned, true);
 
-  const found = await byName(defs, 'knowledge_search').execute({ query: '刷屏' }, {});
+  const found = await byName(defs, 'knowledge_search').execute({ query: '刷屏' }, { agent: {} });
   assert.equal(found.results[0].title, '群规');
-  const doc = await byName(defs, 'knowledge_read').execute({ id: 3 }, {});
+  const doc = await byName(defs, 'knowledge_read').execute({ id: 3 }, { agent: {} });
   assert.deepEqual(doc, { found: true, title: '群规', chunks: 2 });
 });
 
@@ -139,12 +169,12 @@ test('knowledge_search：多关键词拆开分别搜 + 无参列文档标题', a
   };
   const defs = createDataTools({ kb, botId: 'bot-1', manager, logger: silentLogger });
   const search = byName(defs, 'knowledge_search');
-  const miss = await search.execute({ query: '神棍老师 戴佳伟' }, {});
+  const miss = await search.execute({ query: '神棍老师 戴佳伟' }, { agent: {} });
   assert.equal(miss.results.length, 1, '整串零命中应回退到逐词搜索');
   assert.match(miss.results[0].text, /神棍老师/);
   assert.deepEqual(search.output.schema.required, undefined, 'list 模式返回 docs，schema 不能强制 required results');
   assert.ok(search.output.schema.properties.docs, 'schema 必须声明 docs');
-  const list = await search.execute({}, {});
+  const list = await search.execute({}, { agent: {} });
   assert.equal(list.docs.length, 1);
   assert.equal(list.docs[0].title, '炉石传说：常见主播、梗与天梯术语');
   assert.equal(list.total, 295, '列名单要带总篇数，避免"5 篇"误导');
@@ -163,16 +193,16 @@ test('member_*：lookup 按 openid/昵称，note 合并写入 members store', as
   };
   const defs = createDataTools({ members, botId: 'bot-1', manager, logger: silentLogger });
   const lookup = byName(defs, 'member_lookup');
-  const one = await lookup.execute({ openid: 'U1' }, {});
+  const one = await lookup.execute({ openid: 'U1' }, { agent: {} });
   assert.deepEqual(one.results, [{ openid: 'U1', nickname: '阿岚', note: '老朋友', tags: [] }]);
-  const byNick = await lookup.execute({ nickname: '阿' }, {});
+  const byNick = await lookup.execute({ nickname: '阿' }, { agent: {} });
   assert.equal(byNick.results.length, 1);
   // 不传参 = 列出群友库名单（模型问"群友库里有哪些人"时用）
-  const roster = await lookup.execute({}, {});
+  const roster = await lookup.execute({}, { agent: {} });
   assert.ok(Array.isArray(roster.results) && roster.results.length >= 1);
   assert.equal(roster.total, 1);
-  const note = await byName(defs, 'member_note').execute({ openid: 'U1', note: '喜欢猫' }, {});
+  const note = await byName(defs, 'member_note').execute({ openid: 'U1', note: '喜欢猫' }, { agent: {} });
   assert.equal(note.created, true);
-  assert.deepEqual(upserts[0], { botId: 'bot-1', openid: 'U1', note: '喜欢猫' });
-  await assert.rejects(() => byName(defs, 'member_note').execute({}, {}), /openid 不能为空/);
+  assert.deepEqual(upserts[0], { peerScope: 'c2c:U1', botId: 'bot-1', openid: 'U1', note: '喜欢猫' });
+  await assert.rejects(() => byName(defs, 'member_note').execute({}, { agent: {} }), /openid 不能为空/);
 });

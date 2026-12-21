@@ -9,9 +9,11 @@ import {
   isToolActive, listGroups, capabilityEnabled, groupAvailable,
 } from '../lib/tools/activation.js';
 
+const NATIVE_IMG = { source: 'native', baseUrl: 'https://img.example/v1', apiKey: 'sk-test', model: 'gpt-image-1' };
+
 test('matchGroups：只认用户原话里的触发词', () => {
   // 能力默认关闭时组不可点亮（生图/语音默认关），测试显式打开（voice 由 voice.enabled 单源控制）
-  const on = { voice: { enabled: true }, tools: { capabilities: { imagegen: true } } };
+  const on = { imagegen: NATIVE_IMG, voice: { enabled: true }, tools: { capabilities: { imagegen: true } } };
   assert.deepEqual(matchGroups('帮我画一张猫', on), ['imagegen']);
   assert.deepEqual(matchGroups('给我发语音吧', on), ['voice']);
   assert.deepEqual(matchGroups('今天中午吃什么', on), []);
@@ -33,18 +35,18 @@ test('matchGroups：能力关闭的组不会被点亮', () => {
 
 test('isToolActive：主动恒真，被动看激活集合，异常不抛', () => {
   const runtime = {};
-  const settings = { tools: { capabilities: { imagegen: true, workspace: true } } };
+  const settings = { imagegen: NATIVE_IMG, tools: { capabilities: { imagegen: true, workspace: true } } };
   assert.equal(isToolActive({ runtime, peer: 'g:1', name: 'qqbot_send_file', settings }), true, '主动工具恒可用');
-  assert.equal(isToolActive({ runtime, peer: 'g:1', name: 'generate_image', settings }), false, '被动工具默认不可用');
+  assert.equal(isToolActive({ runtime, peer: 'g:1', name: 'qqbot_generate_image', settings }), false, '被动工具默认不可用');
   setActivation(runtime, 'g:1', { groups: ['imagegen'] });
-  assert.equal(isToolActive({ runtime, peer: 'g:1', name: 'generate_image', settings }), true);
-  assert.equal(isToolActive({ runtime, peer: 'g:2', name: 'generate_image', settings }), false, '激活按 peer 隔离');
+  assert.equal(isToolActive({ runtime, peer: 'g:1', name: 'qqbot_generate_image', settings }), true);
+  assert.equal(isToolActive({ runtime, peer: 'g:2', name: 'qqbot_generate_image', settings }), false, '激活按 peer 隔离');
   addActivation(runtime, 'g:1', { tools: ['read'] });
   assert.equal(isToolActive({ runtime, peer: 'g:1', name: 'read', settings }), true, '点名工具也能亮');
   clearActivation(runtime, 'g:1');
-  assert.equal(isToolActive({ runtime, peer: 'g:1', name: 'generate_image', settings }), false);
+  assert.equal(isToolActive({ runtime, peer: 'g:1', name: 'qqbot_generate_image', settings }), false);
   // 容错：runtime 缺失 / 设置畸形都不能抛
-  assert.equal(isToolActive({ runtime: null, peer: 'g:1', name: 'generate_image' }), false);
+  assert.equal(isToolActive({ runtime: null, peer: 'g:1', name: 'qqbot_generate_image' }), false);
   assert.equal(isToolActive({}), false);
 });
 
@@ -59,11 +61,20 @@ test('setActivation 覆盖、addActivation 累加，activationOf 返回快照', 
   assert.deepEqual(activationOf({}, 'p'), { groups: [], tools: [] }, '未知 runtime 返回空快照');
 });
 
-test('策略判定：宿主能力可被白名单覆盖；业务总闸关闭时白名单不可越权复活', () => {
-  // 宿主能力（imagegen）：白名单显式放行可覆盖 capabilities.imagegen=false
-  const hostOverride = { tools: { mode: 'allow', allow: ['generate_image'], capabilities: { imagegen: false } } };
-  assert.equal(groupAvailable({ settings: hostOverride, groupId: 'imagegen' }), true, '白名单可覆盖宿主能力开关');
-  assert.deepEqual(matchGroups('帮我画一张猫', hostOverride), ['imagegen'], '触发词也要能点亮它');
+test('策略判定：低风险宿主能力可被白名单覆盖；高危 shell 与业务总闸关闭时白名单不可越权复活', () => {
+  // 高危宿主能力（shell）：capabilities.shell=false（或未开启）时白名单不可越权复活 bash/pwsh
+  const shellBlocked = { tools: { mode: 'allow', allow: ['bash', 'pwsh'], capabilities: { shell: false } } };
+  assert.equal(groupAvailable({ settings: shellBlocked, groupId: 'shell' }), false, 'shell=false 时白名单不可越权放行');
+  assert.deepEqual(matchGroups('帮我执行命令看看', shellBlocked), [], 'shell=false 时触发词也不得点亮');
+
+  const shellAllowed = { tools: { mode: 'allow', allow: ['bash'], capabilities: { shell: true } } };
+  assert.equal(groupAvailable({ settings: shellAllowed, groupId: 'shell' }), true, '显式开启 shell=true 且在白名单才可用');
+  assert.deepEqual(matchGroups('帮我执行命令看看', shellAllowed), ['shell']);
+
+  // 低风险宿主能力（vision）：白名单显式放行仍可覆盖 capabilities.vision=false
+  const hostOverride = { tools: { mode: 'allow', allow: ['qqbot_describe_image'], capabilities: { vision: false } } };
+  assert.equal(groupAvailable({ settings: hostOverride, groupId: 'vision' }), true, '白名单可覆盖低风险宿主能力开关');
+  assert.deepEqual(matchGroups('帮我看看这张图', hostOverride), ['vision'], '触发词也要能点亮它');
 
   // 业务直驱功能（voice）：voice.enabled=false 硬短路，白名单不能越权复活已关闭的业务功能
   const voiceBlocked = { voice: { enabled: false }, tools: { mode: 'allow', allow: ['qqbot_speak', 'qqbot_send_voice'] } };
@@ -97,6 +108,6 @@ test('listGroups：按能力/业务开关算可用性', () => {
   const byId = Object.fromEntries(groups.map((item) => [item.id, item]));
   assert.equal(byId.imagegen.available, false);
   assert.equal(byId.voice.available, true);
-  assert.ok(byId.imagegen.tools.includes('generate_image'));
+  assert.ok(byId.imagegen.tools.includes('qqbot_generate_image'));
   assert.equal(byId.card.capability, null, '卡片没有独立能力开关');
 });

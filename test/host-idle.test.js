@@ -133,3 +133,40 @@ test('带图消息构造失败在入箱前降级，宿主只收到一次原文�
   assert.deepEqual(result, { ok: true, degraded: true });
   assert.deepEqual(submitted.map(m => m.content), [[{ type: 'text', text: '看图' }]]);
 });
+
+test('R3.3 纯图自动激活独立识图，保留缺位和重复编号，不唤醒工作区读图或冷备工具', async t => {
+  const { isToolActive, clearActivation } = await import('../lib/tools/activation.js');
+  const { bindInlineSources } = await import('../lib/core/user-input.js');
+  const { instance, peer, record } = await idleFixture(t);
+  const settings = { tools: { tiers: {} } };
+  instance.settingsFor = () => settings;
+  let message;
+  record.agent.followup = input => { message = input; };
+  const payload = { text: '图片', recallQuery: '', senderId: 'sender', replyTarget: { scope: 'group', targetId: 'long', msgId: 'm' },
+    referenceFiles: [{ label: '本条第1张' }, { label: '本条第2张', path: '/b' }, { label: '引用第1张', path: '/b' }] };
+  const active = name => isToolActive({ runtime: instance, peer, name, settings });
+  assert.equal((await instance.followup(peer, payload)).ok, true);
+  assert.match(message.content[0].text, /本轮图片编号.*1=本条第1张（不可用）、2=本条第2张、3=引用第1张/);
+  assert.doesNotMatch(message.content[0].text, /内联图片|改图编号/);
+  assert.ok(active('qqbot_describe_image'));
+  assert.ok(!active('read_image'));
+  clearActivation(instance, peer);
+  settings.tools.tiers.qqbot_describe_image = 'cold';
+  payload.imageBlocks = bindInlineSources([{ type: 'image', attachment: { attachmentId: 'sha256:b' } }], ['/b'], () => true);
+  assert.equal((await instance.followup(peer, payload)).ok, true);
+  assert.equal(active('qqbot_describe_image'), false);
+  assert.match(message.content[0].text, /内联图片.*第1张对应编号2和3/);
+});
+
+test('R4.1 宿主正文移除本条及引用图片路径，保留图片编号和普通附件', async t => {
+  const { instance, peer, record } = await idleFixture(t);
+  instance.settingsFor = () => ({ tools: { tiers: {} } });
+  let message;
+  record.agent.followup = input => { message = input; };
+  const payload = { text: '[图片]\nImage: /media/a\n[引用附件]\n  - Image: /media/b\nFile: /media/doc.pdf',
+    recallQuery: '', senderId: 'sender', replyTarget: { scope: 'group', targetId: 'long', msgId: 'm' },
+    referenceFiles: [{ label: '本条第1张', path: '/media/a' }, { label: '引用第1张', path: '/media/b' }] };
+  assert.equal((await instance.followup(peer, payload)).ok, true);
+  assert.doesNotMatch(message.content[0].text, /Image:|media\/[ab]/);
+  assert.match(message.content[0].text, /引用图片.*doc.pdf.*本轮图片编号.*2=引用第1张/s);
+});

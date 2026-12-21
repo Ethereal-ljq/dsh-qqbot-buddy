@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import { openDb, closeDb, get, run } from '../lib/core/db.js';
 import { createMemoryStore } from '../lib/core/memory/store.js';
+import { appendTranscript, transcriptOf } from '../lib/qq/transcript.js';
 import {
   COLLECT_SOURCE,
   JOB_NAME,
@@ -93,6 +94,24 @@ function makeCollector({ memory, db, oneShot, logger, ...rest }) {
 }
 
 /* ------------------------------ record.settings 形态兼容（回归） ------------------------------ */
+
+test('P3 记忆提炼按当前权限隔离内存转录，禁止群友读取时不访问成员库', async t => {
+  const record = {};
+  const origin = {version:'before', permissions:{shared:()=>true}};
+  appendTranscript(record,'旧版本内容',{origin});
+  appendTranscript(record,'受限内容',{origin:{version:'during',permissions:{shared:a=>a!=='memory.extract'}}});
+  assert.equal(transcriptOf(record),'');
+  appendTranscript(record,'本次内容',{origin:{...origin,version:'after'}});
+  assert.equal(transcriptOf(record),'本次内容');
+  const visits=[];
+  const collector=makeCollector({...setup(t),members:{list({peerScope}){visits.push(peerScope);return [];}}});
+  const args={botId:'bot-a',peer:'group:1',transcript:transcriptOf(record),settings:{memory:{autoExtractEvery:1}}};
+  assert.equal((await collector.maybeCollect({...args,allowMemberLookup:false})).triggered,true);
+  assert.equal((await collector.maybeCollect({...args,isCurrent:()=>false})).reason,'permission-changed');
+  assert.deepEqual(visits,[]);
+  await collector.maybeCollect(args);
+  assert.deepEqual(visits,['group:1']);
+});
 
 test('record.settings 是函数时也要生效（BotRuntime 的真实形态）', async (t) => {
   // 回归：以前用 typeof record.settings === 'object' 判断，函数形态被整个丢弃，

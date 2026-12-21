@@ -11,7 +11,7 @@ export async function parallel(runtime, model, phase) {
   const { host, config, db } = runtime;
   const appId = '7101';
   const bot = writer ? config.listBots().find(b => b.appId === appId)
-    : config.createBot({ name: 'parallel', appId, appSecret: 'fixture', enabled: false });
+    : config.createBot({ name: 'parallel', appId, appSecret: 'fixture', enabled: true });
   const instance = host.ensureRuntime(bot.id);
   const sent = [];
   const inbox = [];
@@ -43,7 +43,7 @@ export async function parallel(runtime, model, phase) {
   }
   const access = { groupMode: 'allowlist', groupAllow: ['race', 'queued', 'missing', 'first'], c2cMode: 'allowlist', c2cAllow: ['private'] };
   const transport = host.registerTransport(bot.id, createQqTransportFactory({
-    ctx: host.ctx, runtime: { ...runtime, cfg: { ...runtime.cfg, access } },
+    ctx: host.ctx, runtime: { ...runtime, cfgBase: { ...runtime.cfgBase, access }, cfg: { ...runtime.cfg, access } },
     sdk: { ...sdk, QQBot: Local, typingIndicator: () => (_, next) => next() }, logger: host.logger,
   }));
   await transport.start();
@@ -173,7 +173,8 @@ export async function parallel(runtime, model, phase) {
     assert.equal(inbox.length, 2);
     await dispatch('queued', 'fresh');
     assert.equal(inbox.length, 3);
-    assert.deepEqual(stats(), { calls: 8, tools: 4, sent: ['private/keep', 'missing/shared', 'queued/fresh'], receipts: 3 });
+    // 旧进程已入箱的 queued 不得借新进程或新输入的身份执行。
+    assert.deepEqual(stats(), { calls: 6, tools: 3, sent: ['private/keep', 'missing/shared', 'queued/fresh'], receipts: 3 });
     return { busy, collisions: collisions.length, first, takeover, final: stats() };
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill();

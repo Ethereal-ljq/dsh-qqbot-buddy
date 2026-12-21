@@ -256,6 +256,7 @@ test('记忆提炼独立模型覆盖（memory.extractProvider/Model）优先于�
   config.updateProfile(profile.id, {
     data: {
       model: { provider: 'chat-prov', model: 'chat-reasoning-model' },
+      taskModels: { relation: { provider: 'judge', model: 'small' } },
       memory: {
         extractProvider: 'fast-prov',
         extractModel: 'fast-extract-model',
@@ -324,6 +325,7 @@ test('记忆提炼独立模型覆盖（memory.extractProvider/Model）优先于�
   const relInfo = relHandler({ deps: { db, config }, query: new URLSearchParams('bot=' + bot.id) });
   assert.equal(relInfo.enabled, true);
   assert.deepEqual(relInfo.chatRoute, { provider: 'chat-prov', model: 'chat-reasoning-model' });
+  assert.deepEqual(relInfo.effectiveRoute, { provider: 'judge', model: 'small' });
   assert.ok(relInfo.prompt.includes('关系档位'));
   assert.equal(relInfo.rules.cooldownDays, 7);
 });

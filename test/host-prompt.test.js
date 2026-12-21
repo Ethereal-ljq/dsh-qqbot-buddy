@@ -57,10 +57,10 @@ function fakeAgentScope() {
         visible: new Map([
           ['read', { name: 'read', description: '读文件' }],
           ['qqbot_send_file', { name: 'qqbot_send_file', description: '发文件' }],
-          ['generate_image', { name: 'generate_image', description: '生图' }],
+          ['qqbot_generate_image', { name: 'qqbot_generate_image', description: '生图' }],
         ]),
-        knownNames: new Set(['read', 'qqbot_send_file', 'generate_image']),
-        restrictableNames: new Set(['read', 'generate_image']),
+        knownNames: new Set(['read', 'qqbot_send_file', 'qqbot_generate_image']),
+        restrictableNames: new Set(['read']),
       }),
       restrict() { return () => {}; },
     },
@@ -210,8 +210,11 @@ test('suppressRuntimeContext 由设置控制', () => {
 test('工具指引：只列此刻可用的工具，被动能力按组提示 qqbot_enable', () => {
   const fake = fakeAgentScope();
   const guide = toolsGuideFor(fake.agentCtx, { id: 'a' }, {
-    settings: { tools: { capabilities: { workspace: true, imagegen: true } } },
-    isActive: (name) => name !== 'read' && name !== 'generate_image',
+    settings: {
+      imagegen: { source: 'native', baseUrl: 'https://img.example/v1', apiKey: 'sk-test', model: 'gpt-image-1' },
+      tools: { capabilities: { workspace: true, imagegen: true } },
+    },
+    isActive: (name) => name !== 'read' && name !== 'qqbot_generate_image',
   });
   assert.match(guide, /qqbot_send_file/);
   // 2026-11-14：未装载的工具只出现在索引段（只有名字，不注入 schema），不进可用清单

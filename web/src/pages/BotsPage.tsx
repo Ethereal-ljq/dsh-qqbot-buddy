@@ -39,11 +39,17 @@ import { useAction, useApi } from '../state/useApi';
 
 type BotAction = 'start' | 'stop' | 'restart';
 
+function requestedTab() {
+  const tab = currentQuery().get('tab');
+  return tab === 'bindings' || tab === 'admin' ? tab : 'manage';
+}
+
 const ACTION_NAME: Record<BotAction, string> = { start: 'start-bot', stop: 'stop-bot', restart: 'restart-bot' };
 const ACTION_VERB: Record<BotAction, string> = { start: '启动', stop: '停止', restart: '重启' };
 const RUNNING_STATUS = new Set(['online', 'running', 'ready', 'connected', 'starting']);
 
 interface BotForm {
+  approval?: boolean;
   name: string;
   appId: string;
   appSecret: string;
@@ -51,13 +57,14 @@ interface BotForm {
   enabled: boolean;
 }
 
-const EMPTY_FORM: BotForm = { name: '', appId: '', appSecret: '', cwd: '', enabled: true };
+const EMPTY_FORM: BotForm = { name: '', appId: '', appSecret: '', cwd: '', enabled: true, approval:true };
 
 function isRunning(status?: string): boolean {
   return RUNNING_STATUS.has((status || '').toLowerCase());
 }
 
 function BotAdminSettings({ botId }: { botId: string }) {
+  const mode=useApi(signal=>api.policyView(botId,undefined,signal),[botId]);
   const { notify } = useApp();
   const { data, loading, error, reload } = useApi(async (signal) => {
     const [schema, settings] = await Promise.all([api.schema(signal), api.settings(botId, signal)]);
@@ -79,6 +86,7 @@ function BotAdminSettings({ botId }: { botId: string }) {
 
   const values = savedValues ?? data?.values ?? {};
   const gateDisabled = (dirty['admin.enabled'] ?? getPath(values, 'admin.enabled')) === false;
+  if(mode.data && mode.data.mode!=='legacy') return <p className="field-help">原管理员设置为历史值。请在 <a href={'#/permissions?bot='+botId}>权限与角色</a> 中管理命令范围与成员。</p>;
   return (
     <section className="detail-section">
       <h3 className="subsection-title">管理员命令门控</h3>
@@ -159,7 +167,7 @@ function BotWorkspace({ homeId, filter, setFilter, openDetail }: {
 
   // 详情 / 会话操作
   const query = currentQuery();
-  const [detailTab, setDetailTab] = useState(() => query.get('tab') === 'bindings' ? 'bindings' : 'manage');
+  const [detailTab, setDetailTab] = useState<string>(requestedTab);
   const [confirmReset, setConfirmReset] = useState(false);
   const fromOverview = query.get('from') === 'overview';
   const fromProfiles = query.get('from') === 'profiles';
@@ -195,7 +203,7 @@ function BotWorkspace({ homeId, filter, setFilter, openDetail }: {
     ...(query.get('editor') === 'preview' ? { editor: 'preview' } : {}),
   });
   useEffect(() => {
-    const change = () => setDetailTab(currentQuery().get('tab') === 'bindings' ? 'bindings' : 'manage');
+    const change = () => setDetailTab(requestedTab());
     window.addEventListener('hashchange', change);
     return () => window.removeEventListener('hashchange', change);
   }, []);
@@ -249,6 +257,7 @@ function BotWorkspace({ homeId, filter, setFilter, openDetail }: {
         notify('ok', '已保存机器人：' + name);
       } else {
         await api.createBot({
+          approval:form.approval,
           name,
           appId: form.appId.trim(),
           cwd: form.cwd.trim() || undefined,
@@ -568,6 +577,9 @@ function BotWorkspace({ homeId, filter, setFilter, openDetail }: {
             />
           </Field>
 
+          {drawer?.mode==='create' && <Field label="会话准入" help="开启后需在群聊与私聊中逐个批准，仍受系统白名单限制。取消勾选沿用旧权限模式。">
+            <label><input type="checkbox" checked={form.approval} onChange={e=>setForm({...form,approval:e.target.checked})}/> 逐个批准群聊与私聊</label>
+          </Field>}
           <Field label="启用" help="停用的机器人不会被启动，但配置与数据保留。">
             <button
               type="button"
@@ -679,10 +691,12 @@ function BotWorkspace({ homeId, filter, setFilter, openDetail }: {
             </section>
           </div>
           {detailTab === 'bindings' && <div className="bot-home-grid single">
+            <a className="btn" href={'#/conversations?bot=' + encodeURIComponent(detail.id)}>查看群聊与私聊</a>
             <BotBindings botId={detail.id} profiles={detailProfiles} bindings={detailBindings}
               botName={detail.name} preferredProfile={bindingProfile} onChanged={reloadState} />
           </div>}
           <div className="bot-home-grid single" hidden={detailTab !== 'admin'}>
+            <a className="btn" href={'#/permissions?bot=' + encodeURIComponent(detail.id)}>预览成员权限</a>
             <BotAdminSettings botId={detail.id} />
             <section className="detail-section">
               <h3 className="subsection-title">重置会话</h3>

@@ -10,6 +10,7 @@ import test from 'node:test';
 
 import { assembleAgentBody } from '../lib/qq/inbound.js';
 import { createSentTracker } from '../lib/qq/outbound.js';
+import { createReplyProbe } from '../lib/qq/middleware.js';
 import { quoteText, renderQuoteBlock, resolveQuoteAuthor } from '../lib/qq/quote-render.js';
 
 const BOT_TEXT = '院长当然算，而且算这群里最像人的那种。';
@@ -20,9 +21,9 @@ const GROUP_MSG = {
 };
 
 /** 机器人发过某句话的 sentTracker。 */
-function trackerWith(text) {
+function trackerWith(text, peer) {
   const tracker = createSentTracker();
-  tracker.record('msg-id-1', text);
+  tracker.record('msg-id-1', text, peer);
   return tracker;
 }
 
@@ -90,12 +91,33 @@ test('端到端：群聊里引用机器人消息，当前消息带 @you 且结�
     message: GROUP_MSG,
     state: { quote, mention: { wasMentioned: true } },
     scope: 'group',
-    sentTracker: trackerWith(BOT_TEXT),
+    sentTracker: trackerWith(BOT_TEXT, 'group:G1'),
   });
   assert.match(body, /\[引用 你\(助手\) 说的话\] 院长当然算/);
   assert.match(body, /\[院 \(66C13BA866464A969A81769F7003F40B\)\] ✌️ \(@you\)/);
   // 引用块与当前消息分行，模型能区分
   assert.equal(body.split('\n').filter((l) => l.startsWith('[引用 ')).length, 1);
+});
+
+test('R3.1 机器人回执、引用索引和相同文字只在原会话识别，群聊与私聊隔离', () => {
+  const sentTracker = createSentTracker();
+  sentTracker.record({ id: 'sent', ext_info: { ref_idx: 'idx' } }, BOT_TEXT, 'group:G1');
+  const probe = createReplyProbe({ sentTracker });
+  for (const quote of [{ refKey: 'idx', text: '原话被截断' }, { refKey: 'sent', text: '只有回执' },
+    { refKey: 'unknown', text: BOT_TEXT }, { refKey: 'unknown', text: BOT_TEXT.slice(0, 12) }]) {
+    for (const message of [GROUP_MSG, { ...GROUP_MSG, groupOpenid: 'G2' },
+      { kind: 'c2c', senderId: 'G1', content: '收到' }]) {
+      const state = { quote };
+      const expected = message === GROUP_MSG;
+      assert.equal(probe({ state, message }), expected);
+      const body = assembleAgentBody({ message, state, scope: message.kind, sentTracker });
+      assert.equal(body.includes('你(助手)'), expected);
+    }
+  }
+  sentTracker.record('other', BOT_TEXT, 'c2c:G1');
+  assert.equal(sentTracker.hasText(BOT_TEXT, 'group:G1'), true);
+  assert.equal(sentTracker.hasText(BOT_TEXT, 'group:G2'), false);
+  assert.equal(sentTracker.hasText(BOT_TEXT, 'c2c:G1'), true);
 });
 
 test('没有 sentTracker 时不会把别人的话误判成自己的', () => {

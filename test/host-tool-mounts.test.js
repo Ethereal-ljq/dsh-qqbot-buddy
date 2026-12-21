@@ -164,7 +164,13 @@ test('真实 DSH：jobs 可独立激活，shell 配套挂载仍遵守逐工具�
       admitted: ['job_list'],
     },
     {
-      settings: { tools: { mode: 'allow', allow: ['bash'], deny: ['job_kill'] } },
+      settings: { tools: { mode: 'allow', allow: ['bash'], capabilities: { shell: false } } },
+      active: ['bash'],
+      modules: [],
+      admitted: [],
+    },
+    {
+      settings: { tools: { mode: 'allow', allow: ['bash'], deny: ['job_kill'], capabilities: { shell: true } } },
       active: ['bash'],
       modules: ['@deepseek-ai/dsh-tool-bash', '@deepseek-ai/dsh-tool-jobs'],
       admitted: ['bash'],
@@ -398,4 +404,45 @@ test('lib/index apply() 必须将动态挂载器注入到 runtime.host.mountTool
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('已加载会话中途放开多工具宿主模块（如 dsh-tool-fs 的 write）：卸载旧 fiber 并按新配置热重载', async () => {
+  const calls = [];
+  let disposed = 0;
+  const agentCtx = {
+    plugin(ns, config) {
+      calls.push({ moduleName: ns.moduleName, config });
+      return { dispose() { disposed++; } };
+    },
+  };
+  const mounted = new Set();
+  const readOnlySettings = { tools: { capabilities: { workspace_read: true, workspace_write: false, vision: true } } };
+  const first = await mountFeatureTools({
+    agentCtx, settings: readOnlySettings, isActive: (n) => n === 'read' || n === 'read_image', mounted,
+    importModule: async (spec) => ({ moduleName: spec }),
+  });
+  assert.deepEqual(first, ['@deepseek-ai/dsh-tool-fs']);
+  assert.equal(calls[0].config.read, true);
+  assert.equal(calls[0].config.write, false);
+  assert.equal(disposed, 0);
+
+  // 配置未变：不重复挂载
+  const same = await mountFeatureTools({
+    agentCtx, settings: readOnlySettings, isActive: (n) => n === 'read' || n === 'read_image', mounted,
+    importModule: async (spec) => ({ moduleName: spec }),
+  });
+  assert.deepEqual(same, []);
+  assert.equal(calls.length, 1);
+
+  // 中途开启 workspace_write：自动释放旧 fiber 并按新配置重载
+  const readWriteSettings = { tools: { capabilities: { workspace_read: true, workspace_write: true, vision: true } } };
+  const updated = await mountFeatureTools({
+    agentCtx, settings: readWriteSettings, isActive: (n) => ['read', 'read_image', 'write'].includes(n), mounted,
+    importModule: async (spec) => ({ moduleName: spec }),
+  });
+  assert.deepEqual(updated, ['@deepseek-ai/dsh-tool-fs']);
+  assert.equal(disposed, 1);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].config.write, true);
+  assert.equal(calls[1].config.edit, true);
 });

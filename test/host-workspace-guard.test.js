@@ -158,3 +158,17 @@ test('paths 与 unrestricted 模式：按配置档策略放行额外目录或不
     cleanup();
   }
 });
+
+test('R4.1 宿主通用读图和读文件不能用共享 QQ 图片路径或软链绕过编号', t => {
+  const { cwd, cleanup } = makeTempDirs();
+  t.after(cleanup);
+  const mediaDir = path.join(cwd, 'media');
+  fs.mkdirSync(mediaDir);
+  fs.writeFileSync(path.join(mediaDir, 'x.png'), 'fixture');
+  fs.symlinkSync(mediaDir, path.join(cwd, 'alias'), 'junction');
+  for (const name of ['read_image', 'read']) {
+    for (const file of ['media/x.png', 'alias/x.png']) {
+      assert.ok(checkWorkspacePathGuard({ name, cwd, mediaDir, args: { path: file } }));
+    }
+  }
+});

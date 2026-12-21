@@ -33,6 +33,7 @@ const toolStatus: Record<string, string> = {
   contextUnavailable: '工具上下文不可用', hostUnavailable: '主机不可用', hostUnsupported: '主机不支持',
   workspace: '工作区校验未通过', remote: '未授权远程主机', config: '配置读取失败',
   nativeOnly: '仅允许 Native 工具', denied: '命中拒绝名单', skill: '技能未获授权',
+  staleInput: '请求权限已失效', mixedInput: '混合输入不可调用工具', actionDenied: '本回合未获动作授权',
   sessionTarget: '目标会话未获授权', scheduleTarget: '定时任务目标超出范围', qqTarget: '无有效 QQ 回复目标',
   allowlist: '未列入白名单', capability: '能力已关闭', feature: '功能已关闭', unclassified: '未分类工具默认拒绝',
 };
@@ -109,7 +110,7 @@ type Turn = {
   leaseObservation?: LeaseObservation;
   ref?: string;
   session: number; turn: number; at: number; route: string; scope?: string;
-  outcome: string; hasAssistant: boolean;
+  outcome: string; hasAssistant: boolean; toolBlock?: string;
   delivery: null | {
     kind: string; receipts: number; withoutReceipt: number; failed: number;
     unknown: number; interrupted: boolean; finishedAt: number | null;
@@ -187,6 +188,8 @@ export function BotContext({ botId, turnRef }: { botId: string; turnRef?: string
         <dl className="ctx-flow">
           <div><dt>输入归属</dt><dd>{routes[active.route] ?? '未知'}{active.scope === 'group' ? ' · 群聊' : active.scope === 'c2c' ? ' · 私聊' : ''}</dd></div>
           <div><dt>回合状态</dt><dd>{outcomes[active.outcome] ?? '未知'} · {active.hasAssistant ? '已记录模型输出' : '没有模型输出记录'}</dd></div>
+          {active.toolBlock && <div><dt>工具限制</dt><dd>{active.toolBlock === 'MIXED_INPUT'
+            ? '混合输入，需单独发起操作' : '请求已失效，请重新发起'}</dd></div>}
           <div><dt>QQ 发送</dt><dd>{deliveryText(active.delivery)}</dd></div>
         </dl>
         {active.leaseObservation && <LeasePanel observation={active.leaseObservation} />}
