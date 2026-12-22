@@ -1,373 +1,211 @@
 # dsh-qqbot-buddy
 
-把 **DeepSeek Harness（dsh）** 接到 QQ 官方机器人平台的插件。自带独立管理控制台：
-多机器人隔离、配置档与作用域绑定、可管理的工具与技能、SQLite + FTS5 长期记忆与知识库、
-群友库与人格卡，并提供群日报、语音（TTS / ASR）以及卡片 / 转发 / 引用的结构化渲染。
+将 **DeepSeek Harness（DSH）** 接入 QQ 官方机器人平台的完整插件。内置独立 Web 控制台，支持多机器人隔离、按群热生效白名单、严格群聊数据隔离、长期记忆与知识库、原生绘图/识图、语音（TTS/ASR）、群日报与上下文占比可视化。
 
-当前源码为 **1.1.0-alpha.4 本地候选**，尚未发布。由 alpha.3 升级时，首次可写启动会将数据库从 v23 迁移至 v28。请先阅读[升级注意事项](CHANGELOG.md)并完整备份。下表列出已发布版本。
+[控制台截图](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/SCREENSHOTS.md) · [用户手册](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/USER-GUIDE.md) · [支持矩阵](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/SUPPORT.md) · [变更记录](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/CHANGELOG.md) · [发布指南](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/RELEASE.md)
 
-| 代码来源 | 状态 | Node.js | DSH |
+---
+
+## 版本与环境要求
+
+- **Node.js**：`>= 24.0.0`（使用内置 `node:sqlite`，无需额外编译数据库驱动）
+- **DSH 宿主**：支持 `0.3.0-rc.1` 起整个 `0.3.x` 系列（当前已完整验证 **`0.3.0-rc.3`**）
+- **QQ 开放平台**：需准备机器人 `appId` / `appSecret` 并开通对应群聊 / 私聊能力
+- **可选依赖 `sharp`**：用于原生绘图的参考图拼版与 GIF 首帧提取
+
+| 发布通道 | 版本 | Schema | 说明 |
 | --- | --- | --- | --- |
-| [GitHub 预览版](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/releases/tag/v1.1.0-alpha.3) | `1.1.0-alpha.3` | ≥ 24 | 从 0.3.0-rc.1 起按 0.3 系列放行，已验证 rc.3，旧版范围见[支持矩阵](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/SUPPORT.md) |
-| npm `@next` | `1.1.0-alpha.2` | ≥ 24 | 0.3 系列仅接受 0.3.0-alpha.1、rc.1 和 rc.2，无法在 rc.3 加载 |
-| `v1.0.0-rc.2` 标签 | 升级与回退基线 | ≥ 24 | 0.2.2 系列起的 0.2.x |
+| [GitHub Pre-release](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/releases/tag/v1.1.0-rc.1) / npm `@next` | `1.1.0-rc.1` | `v31` | **当前推荐 RC 候选版**，已完成双 Bot 真实环境验证 |
+| [GitHub 历史预览](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/releases/tag/v1.1.0-alpha.3) | `1.1.0-alpha.3` | `v23` | 早期 0.3.0-rc.3 预览版 |
+| `v1.0.0-rc.2` 标签 | `1.0.0-rc.2` | `v14` | DSH 0.2.x 升级与回退基线 |
 
-使用 DSH 0.3.0-rc.3 时，请从 [GitHub Release 下载 alpha.3 安装包](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/releases/download/v1.1.0-alpha.3/dsh-qqbot-buddy-1.1.0-alpha.3.tgz)，在下载目录运行 `dsh plugin --profile web add ./dsh-qqbot-buddy-1.1.0-alpha.3.tgz`，再重启 dsh。首次启动会将数据库升级到 v23，请先备份数据目录、机器人工作区和宿主 profile。
-
-通过 npm 安装第二个预览版可用 `dsh plugin add dsh-qqbot-buddy@1.1.0-alpha.2`。使用 `@next` 跟随预览通道。升级前请阅读[数据与备份](#数据与备份)。
+---
 
 ## 快速开始
 
-```bash
-# 1) 装进某个 dsh profile（不写 --profile 时默认 web）
-dsh plugin --profile web add dsh-qqbot-buddy          # = @latest
-dsh plugin --profile web add dsh-qqbot-buddy@next     # npm 预览通道，尚不含 GitHub alpha.3
-
-# 2) 重启 dsh，控制台随插件一起启动
-dsh web
-
-# 3) 取 token 登录控制台
-cat ~/.dsh-qqbot/v2/console-token.txt        # → http://127.0.0.1:6198
-```
-
-1. 控制台「机器人」页新建机器人，填 QQ 开放平台的 `appId` / `appSecret`，保存后启动；
-2. **先放行自己**：默认 `allowlist` 且名单为空 —— 谁都不理。在 QQ 里私聊或 @ 机器人发一句，
-   日志会打印 `访问控制拦截（私聊）：openid=XXX …`；把这个 openid 填进控制台
-   「系统 → 系统设置 → 访问控制」的私聊白名单（群则填**群** openid 到群白名单），
-   保存时勾选「重启受影响的机器人」即可，不用重启 dsh；
-3. 放行后发送 `/id` 确认链路并查看自己的用户 OpenID。在「机器人 → 详情 → 管理员命令门控」将它加入该机器人的管理员名单；
-4. 想调人设、回复策略、工具与技能，去「配置档」页；想给某个群单独一套策略，
-   在「机器人 → 详情 → 配置档绑定」里按 scope 绑定。
-
-## 访问控制（谁能触发机器人）
-
-访问控制默认**拒绝**。私聊和群聊都使用空白名单，加入对应的 OpenID 后才会处理消息和互动按钮。
-
-| 配置项 | 默认 | 含义 |
-| --- | --- | --- |
-| `access.c2cMode` | `allowlist` | 私聊：只有 `c2cAllow` 里的 openid 会被处理 |
-| `access.groupMode` | `allowlist` | 群聊：只有 `groupAllow` 里的**群 openid** 会被处理 |
-| `access.c2cAllow` / `groupAllow` | `[]` | 空名单 = 谁都不理 |
-| `access.*` 另两个取值 | `open` / `disabled` | `open` 放行所有人（启动时会 warn），`disabled` 全拒 |
-
-在 profile 的 patch 里配置（`dsh plugin --profile <name> ...` 对应的 `cordis.patch.yml`）：
-
-```yaml
-- insert:
-    - id: qqbot-buddy
-      name: dsh-qqbot-buddy
-      config:
-        access:
-          c2cMode: allowlist
-          c2cAllow:
-            - 'YOUR_C2C_OPENID'      # 私聊：对方 openid
-          groupMode: allowlist
-          groupAllow:
-            - 'GROUP_OPENID'         # 群聊：群 openid，不是群号
-```
-
-**openid 从哪来**：被拦截时日志会直接打印（同一个 openid 每进程只提示一次）。
-注意：白名单在消息流水之前拦截，所以**被拦消息不会进流水**；请从日志里取 openid 后填进系统设置。
-
-系统设置页可以分别为私聊和群聊选择模式与名单；切到 `open` 需要输入 `OPEN` 二次确认，并写审计。
-被拦过的人/openid 会出现在「最近被拦的 openid」里，点「加入白名单」即可，运行中的机器人会自动重启生效。
-
-> 放行之后，能进到 agent 的人还能用宿主工具。工具侧的开关是配置档里的
-> `tools.mode` / `tools.allow` / `tools.deny`（见「工具与技能」一节），
-> 白名单为空时**不拦任何工具**——对外开放前请一并收窄。
-
-## 功能特性
-
-| 模块 | 说明 |
-| --- | --- |
-| 独立控制台 | 随插件进程启动的 Web 管理台（默认 `127.0.0.1:6198`），token 登录、SSE 实时事件、无需额外部署前端或数据库；**深 / 浅色主题**（跟随系统 / 浅色 / 深色，顶栏一键切换，首屏不闪）；与 dsh Web 双向入口（控制台顶栏「dsh Web ↗」；dsh Web 会话头部「…」菜单里的「QQBot 大屏」） |
-| 多机器人 | 每个 bot 独立工作目录 `<workspace>/bots/<botId>`（工作区根可在「系统设置」里改，只影响新建 bot），凭据、会话、日志互不影响；同一进程可管多个 bot |
-| 系统设置 | 「系统 → 系统设置」：工作区根（对话落在哪）+ **迁移向导**、访问控制（私聊/群模式与白名单，含 open 二次确认与**最近被拦 openid 一键加白**）、对话链路上限与**会话闲置回收**、**每会话独立工作区**、**DSH Web 会话分组（按 bot / peer / 全部）**、**报表时区 / 日志级别**、**默认配置模板**（播种新机器人/配置档，支持从机器人复制、差异预览后应用到现有档）、控制台 host/port 在线切换 / token / 会话有效期、媒体与审计清理、**每日自动备份 + SQLite 备份 / VACUUM / 导出 / 导入快照 / 数据目录迁移**、版本与诊断；保存按每项标注**即时 / 重启机器人 / 重启 dsh** 生效，控制台覆盖值可单字段「恢复」为启动配置，并标出来源 |
-| 配置档 + 绑定 | 三层策略：`默认值 → global → profile`；绑定决定「哪个群用哪份配置」（精确 scope > 类型通配 > bot 通配 > 默认档）。切换配置档不丢记忆 |
-| 提示词管理 | 人设卡、人格卡、口头禅、能力边界、工具指引；控制台提供**提示词拼合预览**：有 live 会话时展示模型真正收到的分段与字符数，没有时回退模拟拼合 |
-| 工具与技能 | 发现宿主全部工具与技能，按配置档白名单 / 黑名单放行（真正生效）；**装配三态**（已装载 / 已声明 / 索引中）+ 常驻 / 按需档位，按需装载不占 schema；技能白名单按配置档过滤模型侧目录，支持 `/tools`、`/skills`、`/heal` 排查 |
-| 长期记忆 | SQLite + FTS5，按用户原话召回（多词自动回退），支持自动提炼（每 N 轮）与手动提炼 |
-| 消息流水 | 两层：触发轮次（`messages`，供记忆 / 检索）+ 全量群消息（`flow_messages`，门控前落库，含没 @ 的旁观发言）；两层保留期分别可配 |
-| 群日报 | 定时（默认 23:30）按群生成日报并主动发送；内置纸刊 / 深色两套卡片模板 + **自定义模板插槽**（`<dataDir>/templates/<名字>/index.html`）；token 预算可调（首次 / 无正文重试），失败可在群里回一条、每次运行都写日志（开始 / 跳过 / 完成 / 投递 / 失败）；控制台可实时预览、切氛围（模型选择 / 随机 / 指定）、一键应用模板、直接安装模板；`/daily` 手动生成（支持 `/daily 昨天` 补跑） |
-| 关系增量 | 每日按互动调整群友 affinity（-2..2），带证据校验、冷却与周上限，写审计 |
-| 知识库 | 文本 / URL 入库，标题与小标题可检索，文档列表查看；FTS5 trigram + LIKE 双通道 |
-| 群友库 | 记录 openid / 昵称 / 备注 / 画像；发言人自动注入、被 @ 的人懒加载，避免整库注入 |
-| 人格卡 / 表情包 | 本地图片登记、emotion 标签、每日配额；人格卡可切换与独立编辑 |
-| 图片能力 | 视觉理解（贴图描述）、生成 / 改图结果自动补发到 QQ，不需要人工提醒 |
-| 语音 | TTS 供应商按 **默认音色 / 音色克隆 / 文字设计** 分块配置（Edge、MiMo、MiniMax、DeepSeek、百炼、OpenAI 兼容、自定义 HTTP、本地命令），支持试听；入站 QQ 语音可接 **ASR**（DeepSeek 官方 / MiMo / OpenAI 兼容 / 本地 faster-whisper），失败回退 QQ 自带识别 |
-| 模型中心 | 一页按 tab 管理 LLM / 视觉 / 语音（TTS）/ 语音识别（ASR）/ 更多类型插槽；LLM 路由按配置档生效，视觉可选「跟随 LLM 内联图片」或独立模型，TTS / ASR 供应商是全局配置、配置档只选用哪个 |
-| 数据自包含 | 默认数据目录 `~/.dsh-qqbot/v2`，单文件 SQLite；备份 = 拷数据目录 + workspace |
-
-## 界面预览
-
-控制台随插件进程一起启动（默认 `127.0.0.1:6198`，token 登录，SSE 实时刷新）。
-[查看控制台截图](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/SCREENSHOTS.md)，包括暮色山谷总览、配置档、群日报计划、知识库、记忆与手机深色视图。
-
-群日报卡片的做法：模板就是一个读 `window.__CARD_DATA__` 的 `index.html`，随包自带 `minimal` 最简示例；
-声明了 `visuals` 的模板还能按当天氛围自动换插画（素材由模板自己的 `meta.json` 声明，渲染前内联成 data URI），
-渲染失败自动降级为纯文本。
-
-## 安装
-
-### 环境要求
-
-- Node.js **24 或更高**（`node --version`；用了内置 `node:sqlite`）
-- 已安装 dsh（`dsh --version` 可用），请按插件版本核对 `engines.dsh` 和支持矩阵
-- 一个 QQ 官方机器人应用的 `appId` / `appSecret`，并在平台开启需要的群 / 私聊权限
-
-### 方式一：npm（推荐）
+### 1. 安装插件
 
 ```bash
-# 装到默认 web profile
+# 方式一：通过 npm @next 安装（推荐，自动登记 bundle）
 dsh plugin --profile web add dsh-qqbot-buddy@next
 
-# 或装到指定 profile
-dsh plugin --profile qqbot add dsh-qqbot-buddy@next
+# 方式二：离线安装 GitHub Release 提供的 .tgz 归档
+dsh plugin --profile web add ./dsh-qqbot-buddy-1.1.0-rc.1.tgz
 
-# 也可以用自带安装器：校验 profile、登记 bundle、自检一条龙
-npx -y --package=dsh-qqbot-buddy@next dsh-qqbot-buddy-install --profile qqbot --spec dsh-qqbot-buddy@next
+# 方式三：使用自带安装器（含校验与自检）
+npx -y --package=dsh-qqbot-buddy@next dsh-qqbot-buddy-install --profile web --spec dsh-qqbot-buddy@next
 ```
 
-`dsh plugin add` 会自动把声明了 `dsh.bundle` 的包登记进该 profile 的 `dsh.profile.bundles`，
-所以第一步之后**重启 dsh** 就已经生效，不需要手工改配置。
+> 如需安装到自定义 profile（如 `qqbot`），将 `--profile web` 替换为目标 profile 名即可。
 
-### 方式二：从 GitHub 安装（不需要 npm 账号）
-
-仓库的默认分支就是 `v2`，所以下面这些命令拿到的就是最新开发版：
+### 2. 启动并登录控制台
 
 ```bash
-npx -y github:Ethereal-ljq/dsh-qqbot-buddy                     # 装到默认 web profile
-npx -y github:Ethereal-ljq/dsh-qqbot-buddy --profile qqbot     # 装到指定 profile
-npx -y github:Ethereal-ljq/dsh-qqbot-buddy --dry-run           # 只看会做什么
+# 重启 dsh，Buddy 控制台会随插件自动启动（默认 http://127.0.0.1:6198）
+dsh web
+
+# 查看首次自动生成的登录 token
+cat ~/.dsh-qqbot/v2/console-token.txt
 ```
 
-> 想锁定分支也可以写全 `github:Ethereal-ljq/dsh-qqbot-buddy#v2`。
+打开 `http://127.0.0.1:6198`，粘贴 token 登录即可。控制台与 DSH Web 支持双向直达（控制台顶栏「dsh Web ↗」，DSH Web 会话菜单「QQBot 大屏」）。
 
-### 方式三：源码 / 本地开发安装
+### 3. 接入机器人并放行群聊 / 私聊
 
-```bash
-git clone https://github.com/Ethereal-ljq/dsh-qqbot-buddy.git   # 默认分支即 v2
-cd dsh-qqbot-buddy
+1. **创建机器人**：进入「机器人」页新建机器人，填入 QQ 开放平台的 `appId` / `appSecret`（也支持扫码授权），保存并启动。
+2. **放行群聊或私聊（0 秒热生效）**：出于安全考虑，新机器人默认采用 `allowlist` 空白名单，**不会回复任何陌生群或私聊**。
+   - 在目标群里 `@` 机器人或私聊发一句消息；
+   - 打开控制台「**群聊与私聊 → 最近被拦**」，点击对应记录的「一键放行」，无需重启立即生效；
+   - 如需全员开放，可将模式切为 `open`（需输入 `OPEN` 二次确认并记入审计）。
+3. **设置管理员**：放行后在 QQ 里发送 `/id` 获取自己的用户 OpenID，进入「机器人 → 详情 → 管理员」通过群友选择器勾选自己即可。
+4. **定制人设与群级策略**：在「配置档」调整人设、模型、回复频率与工具；在「群聊与私聊 → 单群详情」可为指定群单独绑定配置档、覆写隔离模式或指定本群管理员。
 
-npm --prefix web ci          # 首次构建前端依赖
-npm run console:build        # 产物在 web/dist（发布包自带，运行期不需要 node_modules）
-npm run install:local        # 等价 node scripts/install.mjs --local --spec .
-```
+---
 
-> `--local` 会把仓库作为纯文件副本装进 profile（不依赖仓库的 `node_modules`），
-> 与线上安装包行为一致，适合调试插件本体。
+## 核心特性
 
-### 首次启动
+### 1. 独立控制台与上下文可视化
+- **开箱即用**：随 DSH 进程启动（默认 `127.0.0.1:6198`），token 鉴权 + SSE 实时刷新，支持浅色 / 深色 / 跟随系统三态主题。
+- **上下文与提示词占比图（`ContextTreemap`）**：在「群聊详情」「机器人上下文」「提示词预览」均可查看各模块占比与真实 Prompt Cache 命中率，支持浅色/深色双模式与**点击任意色块直接展开查看该段实际提示词正文**。
+- **顺手的编辑体验**：全站统一主题下拉框、Portal 群友选择器（带头像/群名片/OpenID 检索）与底部悬浮保存确认栏。
 
-1. 重启 dsh（例如重新执行 `dsh web`）；控制台会随插件一起起来。
-2. 打开 `http://127.0.0.1:6198`，token 在 `<dataDir>/console-token.txt`
-   （默认 `~/.dsh-qqbot/v2/console-token.txt`；端口与监听地址可在 profile 的 patch 配置里改）。
-3. 「机器人」页新建机器人 → 填 `appId` / `appSecret` → 保存后启动。
-4. 在 QQ 里 @ 或私聊发一条消息，确认链路正常。
-5. 按需在「配置档」页调人设 / 回复 / 模型 / 工具策略；要按群区分就在机器人详情里做绑定。
+### 2. 多机器人管理与严格群聊隔离
+- **彻底隔离**：单进程可同时运行多个 QQ 机器人，各 Bot 拥有独立工作目录（`<workspace>/bots/<botId>`）、独立白名单、独立配置档与数据隔离。
+- **新群默认严谨隔离（`strict`）**：新放行群聊默认只读写本群专属记忆与知识，不读取全机公共记忆和全局常驻梗；存量群可在「群聊与私聊」按群灵活切换 `strict` / `shared`。
+- **分群群友防串群**：群友档案按 Bot 共享、经 `member_groups` 严格按群过滤，召回时只匹配当前群成员并忽略撞机器人名字的别名，杜绝跨群串人。
 
-### 升级
+### 3. QQ 官方 API v2 深度适配
+- **群名片与群信息同步**：自动提取并按群独立存储群名片（`member_nickname`）与私聊昵称/头像；支持自动与一键拉取 QQ 真实群名、简介、人数与群主（仅补空备注，绝不覆盖手填名称）。
+- **群主 / 群管身份识别**：自动记录群内身份（`owner` / `admin` / `member`），在群聊发言标签 `[昵称 · 群主/群管]`、群历史、`【群友】` 召回和 `qqbot:env` 中清晰体现（严格仅作聊天认知，绝不自动授予 Bot 后台管理员权限）。
+- **自然群聊交互**：被动回复窗口支持 60 分钟 / 50 次（非管理员群自动降级）；明确区分 `[直接对话]` 与 `[群聊旁听 · 可选插话]`，旁听无话可接时支持 `[NO_REPLY]` 静默跳过；完整还原 QQ 卡片、合并转发与嵌套引用。
 
-```bash
-dsh plugin --profile web add dsh-qqbot-buddy@next    # 装最新预发布版
-# 重启 dsh
-```
+### 4. 长期记忆、知识库与群日报
+- **记忆与知识库**：SQLite + FTS5 全文检索 + 可选向量语义重排，支持自动/手动提炼记忆与单条修改回滚保护；知识库支持文本/URL 入库与常驻置顶（高权限写入严格核验真实管理员身份）。
+- **群日报与关系增量**：按群定时生成日报并支持 `/daily` 手动补跑，内置纸刊/深色卡片模板并开放纯 HTML/CSS 自定义模板插槽；支持每日按互动证据评估群友关系变化。
 
-数据库迁移在插件启动时自动执行（`user_version` 校验收缩在 `lib/core/migrations.js`）；
-**升级前先备份**数据目录、机器人工作区和宿主 profile。回退时恢复原宿主、插件和匹配的备份，核对期间已投递的日报后再恢复调度。
+### 5. 原生绘图、识图与语音
+- **原生绘图与参考形象**：接入 OpenAI 兼容生图/改图接口，支持确认卡片（含参考图拼版预览、GIF 首帧提取与自然语言续改）；支持机器人预设参考形象（Bot 默认 + 配置档覆盖），**无用户附图时也可直接用机器人自己的参考形象创作**；多 Bot 同群严格按草稿归属隔离，互不抢答确认按钮。
+- **灵活识图与看头像**：支持主对话模型直接看图（含直看群友头像）或指定独立视觉模型，可按配置档控制头像查看与近期图片回看范围。
+- **多引擎语音（TTS / ASR）**：TTS 支持 Edge、MiniMax、MiMo、DeepSeek、百炼、OpenAI 兼容、自定义 HTTP 与本地命令；入站语音支持多引擎 ASR 转写，失败自动回退 QQ 自带识别。
 
-### 卸载
+### 6. 工具治理与权限安全
+- **按需装载**：发现宿主全部工具与技能，按配置档白名单/黑名单与常驻/按需档位动态挂载，减少无效 Schema 占用。
+- **硬边界守卫**：工作区路径围栏、`shell=false` 能力硬上限（不可被白名单绕过）、所有敏感操作均按真实 QQ 发起人 OpenID 核验。
 
-```bash
-dsh plugin --profile web remove dsh-qqbot-buddy
-```
+---
 
-卸载不会删数据：`~/.dsh-qqbot/v2`（数据库、token、模板）与 `<workspace>/bots` 需要手动清理。
+## 配置层级与 QQ 命令
 
-## 数据与备份
+### 配置覆盖顺序
 
 ```text
-<dataDir>/                    默认 ~/.dsh-qqbot/v2
-├── buddy.db                  SQLite：配置档 / 记忆 / 知识库 / 群友库 / 表情包 / 日报 / 审计
-├── console-token.txt         控制台登录 token
-├── templates/<名字>/         自定义日报模板（含 meta.json 与 assets）
-└── tts-media/                TTS 试听与合成产物
-
-<workspaceRoot>/              默认 dsh 启动目录
-└── bots/<botId>/             每个机器人的独立 agent 工作目录（会话、媒体、生成物）
+生效配置 = 默认值 → 全局设置 → 机器人设置 → 配置档 → 单群/私聊覆盖项
+配置档命中 = 精确会话绑定 > 群/私聊类型通配 > 机器人通配 > 默认配置档
 ```
 
-- 记忆、知识库、群友库、表情包、人格卡按 **bot** 共享：切换配置档不丢数据、也不会串档；
-- 备份前暂停所有写入该库的宿主，保存 `<dataDir>`、机器人工作区和对应的宿主 profile，另行记录宿主与插件版本。
-
-## 配置模型
-
-```text
-生效设置 = 默认值 → global 层 → bot 层 → profile 层（后者覆盖前者）
-Peer 绑定 = 精确 scope（群 openid / 私聊 openid）> 类型通配（group / c2c）> bot 通配 > 默认配置档
-```
-
-- `voice.*` / `asr.*` 的**供应商与凭据**是全局配置。管理员门控 `admin.*` 按机器人设置，群日报 `daily.*` 按配置档设置。
-- **配置档页**：编辑某个配置档的策略，15 个分节按 5 个组 tab 展示，并提供提示词预览；
-- **定时任务页** 可查看日报计划、运行记录和送达待核对项。在「卡片模板」中预览卡片模板（真实渲染 + 氛围三模式）、应用模板与氛围、安装 / 删除自定义模板；
-- **模型页**：按 tab 集中管理 LLM / 视觉 / 语音 / 语音识别，细节见 [模型中心说明](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/MODELS-CENTER.md)；
-- **机器人页**：机器人列表 + 详情抽屉（启停 / 重启、管理员命令门控、配置档绑定、重置会话、基础信息）。
-
-多个 bot 共用同一份进程与数据库结构，但 bot 级配置、数据与会话完全隔离。
-
-## QQ 聊天命令
+### 常用 QQ 聊天命令
 
 | 命令 | 说明 | 权限 |
 | --- | --- | --- |
-| `/help` | 命令列表与管理员门控状态 | 公开 |
+| `/help` | 查看命令列表与当前权限状态 | 公开 |
 | `/ping` | 连通性测试 | 公开 |
-| `/status` | 回复频率、人设 / 会话与统计 | 公开 |
-| `/id` | 查看自己的昵称、openid 与管理员身份 | 公开 |
-| `/tools` | 工具清单：已开启 / 未开启分组 + 原因 | 公开 |
-| `/skills` | 技能清单：已开启 / 未开启分组 + 原因 | 公开 |
-| `/daily [YYYY-MM-DD\|昨天\|前天]` | 生成群日报并回复（不填日期 = 今天；补跑漏掉的某天用它） | 管理员 |
-| `/heal` | 重新挂载工具（修「这轮没挂工具」） | 管理员 |
-| `/new` `/reset` `/clear` | 开启新会话（旧会话进入可恢复列表） | 管理员 |
-| `/resume` | 恢复上一个被 `/new` 替换的会话 | 管理员 |
-| `/stop` | 停止当前正在生成的回复 | 管理员 |
+| `/status` | 查看当前回复策略、会话与运行统计 | 公开 |
+| `/id` | 查看自己的昵称、OpenID 与管理员状态 | 公开 |
+| `/model` | 查看当前会话生效的模型路由 | 公开 |
+| `/tools` / `/skills` | 查看当前已开启与未开启的工具 / 技能及原因 | 公开 |
+| `/daily [日期\|昨天\|前天]` | 手动生成或补跑本群日报 | 管理员 |
+| `/new` `/reset` `/clear` | 开启新会话（清空当前上下文窗口） | 管理员 |
+| `/stop` | 中止当前正在生成的回复 | 管理员 |
+| `/heal` | 重新核对并挂载当前会话工具 | 管理员 |
 
-通过访问控制的用户均可使用公开命令。发送 `/id` 获取用户 OpenID，在「机器人 → 详情 → 管理员命令门控」将它加入该机器人的管理员名单。该名单在切换配置档后继续生效。
+> 管理员门控默认开启，名单为空时拒绝所有管理员命令；在「机器人 → 详情」添加你的 OpenID 即可生效。
 
-管理员命令门控默认开启，名单为空时拦截所有管理员命令。只有显式关闭门控，才会向所有通过访问控制的用户开放这些命令。QQ 互动回调中的「清空会话」遵循同一套访问策略和管理员门控，并要求事件携带发起者的用户 OpenID。
+---
 
-**工具与技能白名单语义**
+## 数据目录、升级与备份
 
-- `mode=allow` 且列表非空：只放行列表内工具 / 技能（宿主工具、插件工具、技能目录统一判定）；
-- `mode=allow` 且列表为空：回退到能力开关；
-- `mode=deny`：除黑名单外放行，但仍受能力开关约束；黑名单优先于白名单；
-- 策略在**创建新会话时**应用：改完发个 `/new`、重启 bot，或在控制台重置会话。
-
-## 自定义卡片模板
-
-内置只有 `journal`（纸刊）与 `dark`（深色）；其它模板走「自定义插槽」，不用改代码、也不用重发版：
-
-```bash
-# npm 安装的用户：直接调包里的脚本（<profileDir> 换成实际 profile 目录）
-node <profileDir>/node_modules/dsh-qqbot-buddy/scripts/install-template.mjs minimal
-
-# 在仓库里开发时
-npm run template:install -- minimal        # 随包自带的最简示例模板
-npm run template:install -- ./my-template  # 安装任意本地模板目录
-```
-
-- 模板目录约定：`<dataDir>/templates/<名字>/index.html`，可选 `meta.json`（`{label, description, visuals}`）与 `assets/`；
-  模板里的相对资源（`assets/...`）会在渲染前自动内联，拷到临时目录不会断图。
-- 也可以不碰命令行：控制台「定时任务 → 卡片模板」右上角「新增模板」直接选模板目录安装（或粘贴单文件 HTML），装完立即预览。
-- 模板名只允许 `[A-Za-z0-9_-]`，与内置同名会被忽略；模板加载失败时保留已有报告并降级为纯文本。
-- `meta.json` 可以声明 **visuals 插画槽**（槽位 / 素材 / 氛围 / 组合）：控制台的氛围按钮、预览插画、
-  日报提示词里的可选清单都从这份声明来，增删素材只改 meta + 文件，不用动宿主代码。
-
-## 架构
+### 目录结构
 
 ```text
-QQ 开放平台 (WebSocket)
-        │
-        ▼
-┌────────────────────────────────────────────────────┐
-│  dsh 进程                                           │
-│                                                    │
-│  dsh-qqbot-buddy 插件                              │
-│  ├── qq/        网关、中间件、门控、命令、卡片渲染      │
-│  ├── host/      bot 运行时：agent / 会话 / 工具 /     │
-│  │              技能 / 召回 / 提示词拼合              │
-│  ├── core/      SQLite、配置档、记忆、知识库、群友库、  │
-│  │              人格卡、表情包、TTS / ASR、报告         │
-│  ├── reports/   群日报生成、模板渲染、定时与关系增量     │
-│  ├── tools/     agent 工具（记忆 / 知识 / 群友 / 文件）│
-│  ├── console/   独立 HTTP 控制台 + SSE + REST API     │
-│  └── client.js  dsh Web 客户端半（会话头部菜单）        │
-│                                                    │
-│  dsh 宿主服务：agents / sessions / llm / tools       │
-│                systemPrompt / skills / attachments  │
-└────────────────────────────────────────────────────┘
-        │
-        ▼
-   ~/.dsh-qqbot/v2/buddy.db   +   <workspace>/bots/<botId>/
+<dataDir>/                    默认 ~/.dsh-qqbot/v2
+├── buddy.db                  SQLite 主库（配置 / 记忆 / 知识库 / 群友 / 表情 / 日报 / 审计）
+├── console-token.txt         控制台登录 token
+├── templates/<模板名>/       自定义群日报 HTML 卡片模板
+└── tts-media/                TTS 试听与合成音频缓存
+
+<workspaceRoot>/              默认 dsh 启动目录
+└── bots/<botId>/             各机器人的独立工作目录（会话、下载媒体与生成产物）
 ```
 
-插件只通过 dsh 的官方服务接入（agent、tools、systemPrompt、skills、attachments），不修改宿主实现；
-工具按配置档策略在 agent scope 动态挂载，技能由插件自带 provider 过滤后提供给 `dsh-tool-skill`。
-
-## 排障
-
-| 现象 | 先看 |
-| --- | --- |
-| 控制台打不开 / 登录被锁 | 端口与监听地址、`console-token.txt`、[用户手册 §9.1](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/USER-GUIDE.md) |
-| 插件没激活、启动报 incompatible | 核对宿主版本与所装插件的 `engines.dsh`，选择已支持的组合 |
-| 机器人启动失败 | QQ 凭据与平台权限；控制台机器人详情的失败原因 |
-| 模型说「未知工具」/ 像在臆造 | 工具三态与白名单、`/tools`、`/heal` |
-| 搜不到知识 / 回复不带知识 | 知识库检索参数与召回验证，[用户手册 §9.5](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/USER-GUIDE.md) |
-
-更完整的排障在[用户手册 §9 排障](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/USER-GUIDE.md)。
-
-## 开发与测试
+### 升级与回退
 
 ```bash
-npm test                     # 789 例单元测试（node --test）
-npm run verify:standalone    # 独立环境安装验收：npm pack → 全新 DSH_HOME → 起实例 → 控制台 / dsh Web 全链路
-npm run console:build        # tsc 严格检查 + vite 构建控制台（产物 web/dist）
-npm run console:dev          # 控制台前端开发模式（代理到 6198）
-npm run verify:recall        # 真机验证记忆 / 知识库自动注入（需要控制台在线）
-node scripts/dev-console.mjs # 只启动控制台后端（不连 QQ）
-
-# 真实 dsh 集成测试（隔离 DSH_HOME，不需要 QQ 凭据）
-DSH_HOME=$PWD/.work/integration/dsh-home QQBOT_E2E=1 node --test test/e2e/real-dsh.test.js
+# 升级到最新 RC 预发布版
+dsh plugin --profile web add dsh-qqbot-buddy@next
+# 然后重启 dsh
 ```
 
-主要目录：
+- 数据库迁移在首次启动时自动向前执行（单向不可逆）。
+- **升级前务必停服冷备** `<dataDir>`（包含 `buddy.db` 及 WAL 文件）、`<workspaceRoot>/bots` 与宿主 profile 目录；如需回退，请同时恢复备份文件与对应旧版本插件。
+- 卸载命令：`dsh plugin --profile web remove dsh-qqbot-buddy`（不会自动删除 `<dataDir>` 和工作区数据）。
+
+---
+
+## 架构概览
 
 ```text
-lib/
-├── index.js            插件入口：配置、服务装配、控制台 / 机器人生命周期
-├── config-schema.js    dsh 部署级配置（dataDir / workspaceRoot / console …）
-├── client.js           dsh Web 客户端半（会话头部「QQBot 大屏」菜单项）
-├── qq/                 QQ 协议层（网关 / 中间件 / 发送 / 门控 / 命令 / 卡片）
-├── host/               bot 运行时（agent 装配、会话、工具策略、技能 provider、召回）
-├── core/               SQLite store、配置档、记忆、知识库、群友库、人格卡、表情包、TTS / ASR
-├── reports/            群日报服务、模板渲染、定时调度、关系增量
-├── tools/              注册给 agent 的插件工具与能力目录
-└── console/            控制台 HTTP 服务与 REST API
-web/                    控制台前端（React + TypeScript + Vite，产物 web/dist）
-custom/templates/       随包的自定义模板示例（minimal，纯 HTML/CSS）
-docs/                   用户手册、设计契约、传输层契约、模型中心说明
-scripts/                安装器、独立安装验收、探针与冒烟脚本
+QQ 开放平台 (WebSocket / API v2)
+        │
+        ▼
+┌──────────────────────────────────────────────────────────┐
+│  DSH 宿主进程                                              │
+│                                                          │
+│  dsh-qqbot-buddy 插件                                     │
+│  ├── qq/        网关、中间件、频率门控、命令、原生绘图确认    │
+│  ├── host/      Bot 运行时、Agent 装配、工具守卫、召回与拼合 │
+│  ├── core/      SQLite v31、配置档、会话准入、记忆/知识/群友 │
+│  ├── reports/   群日报调度、卡片渲染、群友关系评估           │
+│  ├── tools/     记忆 / 知识 / 群信息 / 绘图 / 识图 / 语音工具 │
+│  ├── console/   独立 HTTP 控制台 + SSE + REST API          │
+│  └── client.js  DSH Web 客户端扩展（会话菜单快捷入口）       │
+└──────────────────────────────────────────────────────────┘
+        │
+        ▼
+   ~/.dsh-qqbot/v2/buddy.db  +  <workspaceRoot>/bots/<botId>/
 ```
 
-## 版本与发布
+插件完全通过 DSH 官方服务接口（`agents` / `sessions` / `llm` / `tools` / `systemPrompt` / `skills` / `attachments`）接入，不侵入宿主实现。
 
-- **分支**：`v2` 是默认分支，也是唯一的开发线（`1.0.0-alpha.x` 都在这里）。
-  v1 线（`v0.21.0` 及之前）已归档为 `v1-legacy` 分支与 `v1-archive` 标签，只读保留，不再更新。
-- **发布通道**：发布先落在 `next`（`package.json` 里 `publishConfig.tag`），跑完独立安装验收后再把同一个版本
-  提升为 `latest`：`npm dist-tag add dsh-qqbot-buddy@<版本> latest`。所以 `latest` 永远是「验证过的最新版」，
-  `next` 用来放刚发布、还没验收的构建。
-- **兼容范围**：`engines.dsh` 声明支持的 dsh 版本，`engines.node` 声明 Node 下限；
-  dsh 在加载前会先校验，不匹配时给出可读的拒绝信息（可用 `dsh plugin allow-version` 显式豁免）。
-- **发布包**：`lib/`、`web/dist/`（已构建）、`custom/templates/`、`docs/`、`scripts/`、
-  `cordis.patch.yml`、`README.md`、`CHANGELOG.md`、`LICENSE`；不带测试与源码依赖（内部 PLAN 文档也不进包）。
-- **变更记录**：[CHANGELOG.md](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/CHANGELOG.md)；发布流程（版本号、构建、验收、打标）见 [docs/RELEASE.md](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/RELEASE.md)。
+---
 
-## 文档
+## 本地开发与测试
 
-- [用户手册](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/USER-GUIDE.md)：安装、控制台、配置档、记忆 / 知识库、备份与迁移、排障
-- [模型中心](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/MODELS-CENTER.md)：LLM / 视觉 / TTS / ASR 的供应商与配置档选择
-- [设计契约](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/DESIGN-v2.md)：模块边界、会话映射、记忆召回、工具 / 技能策略
-- [传输层契约](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/TRANSPORT-CONTRACT.md)：QQ 网关、被动回复、媒体发送、错误码
-- [界面适配](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/UI-ADAPTATION.md)：与 dsh Web 的入口与主题适配记录
-- [冒烟报告](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/SMOKE-REPORT.md)：真实环境验证记录与已知限制
+```bash
+git clone https://github.com/Ethereal-ljq/dsh-qqbot-buddy.git
+cd dsh-qqbot-buddy
 
-## 已知限制
+npm --prefix web ci                         # 安装控制台前端依赖
+npm run console:build                       # TypeScript 检查 + Vite 构建（产出 web/dist）
+npm run install:local                       # 纯文件副本安装到本机 DSH profile
+npm test                                    # 运行本地单元测试
+node test/verify-conversation-permissions.mjs  # 全量 P0 回归（1614+ 单测 + DSH RC.3 Agent Loop + 打包升级）
+npm run verify:standalone                   # 全新隔离 DSH_HOME 打包与端到端安装验收
+```
 
-- **被动回复窗口**：QQ 群聊默认只能引用收到消息的 `msgId` 做被动回复，主动消息需要平台权限；
-  因此群聊回复会尽量引用触发消息，超时 / 多轮场景以平台实际能力为准。
-- **单连接**：同一 `appId` 只能建立一条 WebSocket 连接，不要与其它框架同时跑同一个机器人。
-- **技能白名单粒度**：`glob` 与 `grep` 同属宿主 fs-search 插件，不能单独开关（放行任一即两者可见）。
-- **前端产物**：控制台前端已随包提供；改前端源码需要重新 `npm run console:build` 并重新发布。
-- **模型 / 渠道**：模型与图片生成渠道由 dsh 宿主的模型配置决定，本插件不内置模型。
+---
+
+## 延伸文档与已知限制
+
+### 文档索引
+- [用户手册](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/USER-GUIDE.md)：安装、控制台详解、配置档、记忆与知识库、备份迁移与排障
+- [模型中心说明](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/MODELS-CENTER.md)：LLM / 视觉 / TTS / ASR / 绘图配置说明
+- [支持矩阵](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/SUPPORT.md)：已验证的 Node / DSH / QQ SDK 组合与升级边界
+- [设计契约](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/DESIGN-v2.md) · [传输层契约](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/TRANSPORT-CONTRACT.md) · [发布指南](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/RELEASE.md)
+
+### 已知限制
+- **单连接限制**：QQ 开放平台同一 `appId` 仅允许一条 WebSocket 连接，请勿与其它框架同时运行同一机器人。
+- **被动回复额度**：普通群受平台被动回复窗口限制；若机器人开发者为群主/管理员，平台放宽至 60 分钟 / 50 次，主动发消息仍需对应平台权限。
+- **模型渠道**：本插件不内置大模型，对话/视觉/生图模型均由 DSH 宿主或用户在模型中心配置的供应商提供。
 
 ## 许可证
 

@@ -1,14 +1,14 @@
 # Buddy 1.1.0 支持矩阵
 
-**1.1.0-alpha.4 本地候选**　目标为 Node.js 24、DSH 0.3.0-rc.3 和 SQLite v28。原生绘图的拼版及动图首帧依赖可选的 `sharp`。仅宿主安装该模块时，插件可能仍无法加载它。安装后应从插件目录实际验证图像处理。
+**1.1.0-rc.1 候选版**　目标为 Node.js 24（`>=24.0.0`）、DSH `0.3.0-rc.3` 和 **SQLite v31**。已完成单轨权限与按 Bot 热生效准入（v29）、QQ API v2 分群名片与真实群名同步（v30）、群主/群管角色与严格群聊隔离（v31）、双模式可点击 `ContextTreemap`、独立机器人参考形象生图与多 Bot 确认隔离，并在真实生产环境（Node 24.24.0 / DSH 0.3.0-rc.3 / QQ SDK `1.1.0`）双 Bot 运行验证。原生绘图的拼版及动图首帧依赖可选依赖 `sharp`，安装后建议从插件目录实际验证图像处理。
 
-**尚未发布的工作区功能**　[会话预览](PLAN-conversation-permissions.md#p1-只读验收)、[权限迁移比对](PLAN-conversation-permissions.md#p2-候选比对验收)、[回合身份检查](PLAN-conversation-permissions.md#p31-回合身份与撤权)、[统一授权](PLAN-conversation-permissions.md#p32-统一授权)、[数据隔离](PLAN-conversation-permissions.md#p4-数据隔离)及 [P5 增强](PLAN-conversation-permissions.md#p5-增强)使用 SQLite v28。升级后默认保留原共享方式，严格隔离需要在权限页单独确认。首次可写启动前排空旧队列并备份。存量机器人手动生成候选，准备切换时暂停，逐台启用。控制台手动新建默认逐个批准。新权限支持内置和自定义角色、独立模板、批量调整、原生绘图按张限额和审计筛选。额度默认未配置，不覆盖未知第三方工具。多人合并仅支持普通对话，权限收紧后旧请求和绘图确认可能失效。验证范围为 DSH 0.3.0-rc.3 离线宿主和本地 Chromium，未验证真实 QQ 投递。已发布的 alpha.3 使用 v23，不含上述功能。
+**升级与隔离说明**　首次可写启动将数据库向前升级至 v31（自动按历史会话拆分旧全局白名单至 `bot_conversations`，回填 `member_groups` 与已知群主角色，旧库升级前请停写并完整冷备）。新放行群聊默认 `overrides.dataMode = 'strict'` 严格隔离全局记忆与知识；存量群保留原共享设置，可在控制台「群聊与私聊」逐群切换。
 
-**开发版原生绘图**　[结果回传与续答](PLAN-async-tool-results.md)支持确认前说明、按成品引用二改和查询进度。仅明确送达的图片进入近期图池。回看失败时先核对回执、原会话、识图和改图权限及时间窗口。自动续答默认关闭，旧配置请核对主模型视觉能力、群内共享范围和被动回复预算。没有续答时无需再次确认。
+**原生绘图与结果回传**　[结果回传与续答](PLAN-async-tool-results.md)支持无用户附图单传 `botReference` 使用预设参考形象、确认前短说明、多 Bot 同群确认隔离、按成品引用二改和查询进度。仅明确送达的图片进入近期图池。自动续答默认关闭，旧配置请核对主模型视觉能力、群内共享范围和被动回复预算。
 
-2026-12-16 · 第二个预览版 `1.1.0-alpha.2` 已发布至 npm `next`。旧包 `1.0.0-rc.2` 保留为升级与回退基线。
+2026-12-22 · `1.1.0-rc.1` 面向 GitHub Pre-release 与 npm `next` 双通道发布；旧包 `1.0.0-rc.2`（schema v14）保留为升级与回退基线。
 
-2026-12-20 · [GitHub 预览版](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/releases/tag/v1.1.0-alpha.3) `1.1.0-alpha.3` 支持 **DSH 0.3.0-rc.3**。npm 的 `1.1.0-alpha.2` 对 0.3 系列仅列出 alpha.1、RC.1 和 RC.2，在 RC.3 上重新安装同一发布包仍会被拒绝。
+2026-12-20 · [GitHub 预览版](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/releases/tag/v1.1.0-alpha.3) `1.1.0-alpha.3` 支持 **DSH 0.3.0-rc.3**（schema v23）。
 
 1.1.0-alpha.2 新增群友提示裁剪及控制台改动。群友专项在 DSH 0.3.0-rc.2 和 QQ SDK 1.1.0 下使用离线模型、严格 JSON 解码和模拟 QQ 检查。适用范围、会话健康和记忆首屏用合成数据在 Chromium 桌面和 390 像素下检查。未增加真实平台验收范围。详细验收记录保留在仓库的下一轮开发计划中。
 
