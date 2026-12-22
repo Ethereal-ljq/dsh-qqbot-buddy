@@ -1896,3 +1896,100 @@ test('P6.3 逐张区分拒绝、未知和已送达，失败的回传不会改变
     assert.equal(r.state.usage.length,2);
   }
 });
+
+test('无用户附图时可直接仅用机器人自身参考形象 botReference 创作，且 requireBotReference 阻止遗漏形象', async t => {
+  const r = await identityRig(t);
+  // 清空用户附图，仅使用机器人预设参考形象
+  r.routes.imageInput().referenceFiles = [];
+  r.routes.imageInput().useBotReference = false;
+
+  // 1) wantsBotReference 覆盖「给我画一张你吃饺子的图」等日常说法，且不误杀「你觉得好看的风景」
+  for (const text of ['给我画一张你吃饺子的图', '画一张你自己穿汉服', '给你自己画张自拍', '用你的形象画吃火锅']) {
+    assert.equal(wantsBotReference(text), true, '应命中参考自身形象: ' + text);
+  }
+  for (const text of ['画一张你觉得好看的风景', '画一张你喜欢的猫', '不要画你自己', '改成你喜欢的样式']) {
+    assert.equal(wantsBotReference(text), false, '不应误命中: ' + text);
+  }
+
+  // 2) 当 requireBotReference=true 时，模型漏传 botReference 走纯文生图会被引导改用预设形象
+  r.routes.imageInput().requireBotReference = true;
+  const blocked = await r.run(card, { action: 'create', prompts: ['吃饺子的可爱小蓝鲸'] });
+  assert.match(blocked.text, /botReference/);
+  assert.equal(r.offer(), null);
+
+  // 3) 仅传 botReference='portrait'（不传 references）成功准备确认卡片，确认后上传自身参考形象走 /images/edits
+  const ok = await r.run(card, { action: 'create', prompts: ['坐在餐桌前开心吃热腾腾的饺子'], botReference: 'portrait' });
+  assert.match(ok.text, /已准备绘图确认卡片/);
+  const panel = r.offer();
+  assert.ok(panel);
+  assert.match(panel.markdown, /## 请确认生图 · 1 张/);
+  assert.match(panel.markdown, /图1 · .*标准形象（角色参考）/);
+  assert.match(panel.markdown, /确认后上传 1 张参考图/);
+
+  assert.equal(await r.decide(panel), '');
+  assert.equal(r.state.requests.length, 1);
+  assert.match(r.state.requests[0].url, /\/images\/edits$/);
+  assert.ok(r.state.requests[0].opts.body instanceof FormData);
+  assert.equal(r.state.requests[0].opts.body.getAll('image').length, 1);
+
+  // 4) qqbot_edit_image 同样支持无用户附图单传 botReference
+  r.routes.imageInput().requireBotReference = false;
+  const okEdit = await r.run(edit, { prompt: '穿冬季羽绒服堆雪人', botReference: 'portrait' });
+  assert.match(okEdit.text, /已准备绘图确认卡片/);
+  const panel2 = r.offer();
+  assert.ok(panel2);
+  assert.match(panel2.text, /以图1为角色形象参考，保持角色外观特征一致，按以下要求创作：穿冬季羽绒服堆雪人/);
+});
+
+test('多机器人同群隔离：A 机器人收到 @B 确认生图/取消生图/修改需求或 /命令 时静默忽略，绝不跨 Bot 抢答', async () => {
+  const { createCommandMiddleware } = await import('../lib/qq/commands.js');
+  const decided = [];
+  const sentReplies = [];
+  const mw = createCommandMiddleware({
+    imageRequests: {
+      knowsCode: (code) => code === '111111',
+      decide: async (args) => { decided.push(args); return '没有匹配的待确认请求'; },
+    },
+    getSender: () => ({
+      sendMarkdown: async (_target, text) => { sentReplies.push(text); return { ok: true }; },
+    }),
+    logger: { info() {}, warn() {}, debug() {}, error() {} },
+  });
+
+  const runMsg = async (content, wasMentioned) => {
+    let stopped = '';
+    let nextCalled = false;
+    const ctx = {
+      message: { kind: 'group', groupOpenid: 'G1', senderId: 'U1', messageId: 'M1', content },
+      replyTarget: { scope: 'group', targetId: 'G1', msgId: 'M1' },
+      state: { mention: { wasMentioned } },
+      stop(reason) { stopped = reason; },
+    };
+    await mw(ctx, async () => { nextCalled = true; });
+    return { stopped, nextCalled };
+  };
+
+  // 1) @另一个机器人 确认生图 241341 → 本机器人 wasMentioned=false，静默停掉，绝不回复错误提示
+  const r1 = await runMsg('<@BOT_B_OPENID> 确认生图 241341', false);
+  assert.equal(r1.stopped, 'image-decision:other-bot');
+  assert.equal(r1.nextCalled, false);
+  assert.equal(decided.length, 0);
+  assert.equal(sentReplies.length, 0);
+
+  // 2) 未 @ 本机器人且非本机器人草稿码 → 同样静默忽略
+  const r2 = await runMsg('确认生图 241341', false);
+  assert.equal(r2.stopped, 'image-decision:other-bot');
+  assert.equal(decided.length, 0);
+  assert.equal(sentReplies.length, 0);
+
+  // 3) @另一个机器人 /new → 静默忽略，绝不误重置本机器人会话
+  const r3 = await runMsg('<@BOT_B_OPENID> /new', false);
+  assert.equal(r3.stopped, 'command:other-bot');
+  assert.equal(r3.nextCalled, false);
+
+  // 4) 真正 @ 本机器人（wasMentioned=true）→ 正常进入 decide 处理
+  const r4 = await runMsg('<@BOT_A_OPENID> 确认生图 111111', true);
+  assert.equal(r4.stopped, 'image-decision');
+  assert.equal(decided.length, 1);
+  assert.equal(decided[0].code, '111111');
+});
