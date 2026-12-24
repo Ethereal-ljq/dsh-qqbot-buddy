@@ -1,7 +1,6 @@
 import { openDb } from '../lib/core/db.js';
 import { createHash } from 'node:crypto';
 import { referenceTokens, writeReference } from '../lib/core/bot-references.js';
-import { wantsBotReference } from '../lib/core/imagegen.js';
 import { createImageRequests } from '../lib/qq/image-requests.js';
 import { createSentTracker } from '../lib/qq/outbound.js';
 import { createReplyProbe } from '../lib/qq/middleware.js';
@@ -447,10 +446,11 @@ async function identityRig(t) {
   for (const [slot, n] of [['portrait', 2], ['fullBody', 3]]) {
     writeReference(db, bot, slot, '', { type: 'image/png', bytes: Buffer.concat([png, Buffer.from([n])]) });
   }
-  r.routes.imageInput().useBotReference = wantsBotReference('把这个表情包改成你');
   r.state.files.splice(1);
-  r.start = async () => {
-    assert.match((await r.run(edit, { prompt: '保留笑容' })).text, /已准备/);
+  r.start = async (opts = { botReference: 'portrait' }) => {
+    const args = { prompt: '保留笑容', ...opts };
+    if (args.botReference === undefined) delete args.botReference;
+    assert.match((await r.run(edit, args)).text, /已准备/);
     return r.offer();
   };
   return r;
@@ -471,10 +471,9 @@ test('修改需求在图号和预设形象之间不输入空格也能切换，�
   assert.equal(r.state.requests.length, 0);
 });
 
-test('改成你默认追加当前机器人形象，图号与实际顺序一致，单次切全身形象不改默认', async t => {
+test('指定 botReference 追加当前机器人形象，图号与实际顺序一致，单次切全身形象不改默认', async t => {
   const r = await identityRig(t);
   assert.ok(matchGroups('把图片改成你', r.settings).includes('image_edit'));
-  for (const text of ['不要改成你','改成你喜欢的样式','改成水彩']) assert.equal(wantsBotReference(text), false);
   const old = await r.start();
   assert.match(old.text, /图1 · 本条第1张.*图2 · Bot 标准形象.*以图2为角色形象参考/s);
   const { panel } = await revisionCommand(r)(revisePrefix(old) + '替换图2 全身形象');
@@ -524,10 +523,9 @@ test('移除默认形象后旧请求失效，普通修图不追加角色', async
   const db = r.runtime.db;
   writeReference(db, { id:'bot', appId:'app' }, 'portrait', referenceTokens(db, 'bot').portrait, null);
   assert.match(await r.decide(panel), /变化/);
-  assert.match((await r.run(edit, { prompt:'修图' })).text, /未设置/);
+  assert.match((await r.run(edit, { prompt:'修图', botReference:'portrait' })).text, /未设置/);
   assert.equal(r.state.requests.length, 0);
-  r.routes.imageInput().useBotReference = false;
-  assert.doesNotMatch((await r.start()).text, /Bot 标准形象|图2/);
+  assert.doesNotMatch((await r.start({ botReference: undefined })).text, /Bot 标准形象|图2/);
 });
 
 test('获取本人头像仅限当前请求，不能传入他人标识，取图和确认之间撤权失效', async t => {
@@ -839,7 +837,10 @@ test('同一人可用上一张，缺失的引用只能按原消息索引补图�
   const recent = () => r.images.candidates({...input, message:{}, files:[], text:'把刚才那张图改成水彩'});
   r.images.candidates(input);
   assert.equal(recent()[0].path, r.state.files[0].path);
-  assert.deepEqual(r.images.candidates({...input, message:{}, files:[], text:'你好'}), []);
+  // 去正则后普通文字也以 implicit 暴露近期图元数据给主模型直判，但不允许引用未知索引
+  const casual = r.images.candidates({...input, message:{}, files:[], text:'你好'});
+  assert.equal(casual.length, 1);
+  assert.equal(casual[0].implicit, true);
   assert.deepEqual(r.images.candidates({...input, message:{refMsgIdx:'unknown'}, files:[], text:'把刚才那张图改成你'}), []);
   const query = { ...input, message:{refMsgIdx:'image-a'}, files:[], text:'把这个改成你' };
   assert.match(r.images.candidates(query)[0].label, /引用/);
@@ -1247,6 +1248,23 @@ test('卡片参数错误后只能修正更新，不能退回新建或旧工具�
   r.state.time+=300001;
   await r.run(card,{action:'update',prompts:['过期']});
   assert.equal(r.offer(),null);
+});
+
+test('旧草稿已确认或已过期时，update 失败不得锁定本轮，下一步改用 create 必须一次成功', async t => {
+  const r = await identityRig(t);
+  const first = await r.start();
+  // 模拟旧草稿已被确认消费（pending 为空）
+  assert.equal(await r.decide(first), '');
+  // 新一轮用户带图追改，模型第 1 步误调 update，第 2 步改用 create
+  cardTurn(r, { photos: [r.state.files[0]] });
+  const failUpdate = await r.run(card, { action: 'update', prompts: ['把左上角改成气鼓鼓'] });
+  assert.match(failUpdate.text, /action="create"/);
+  assert.equal(r.offer(), null);
+
+  const retryCreate = await r.run(card, { action: 'create', references: [1], prompts: ['把左上角改成气鼓鼓'] });
+  assert.match(retryCreate.text, /已准备绘图确认卡片/);
+  const panel = r.offer();
+  assert.ok(panel && panel.markdown.includes('把左上角改成气鼓鼓'));
 });
 
 test('主会话回复拼版或文字面板、直接说要求、点修改均能接续，文字更新沿用拼版，换图后解绑',async t=>{
@@ -1798,8 +1816,10 @@ test('P6.1 后一张送达未知不丢首张，默认本人回看，换人、窗
   const recall=(text,senderId='me',message={})=>r.images.candidates({peer,senderId,agent,message,text});
   const [photo]=recall('把刚画的改一下');
   assert.ok(photo?.ref);
+  assert.equal(photo.implicit, true);
   assert.equal(recall('刚生成的成品').length,1);
-  assert.equal(recall('再生成一张猫').length,0);
+  // 去正则后任意口语均以 implicit 暴露给主模型直判，仍严格隔离他人和转发消息
+  assert.equal(recall('再生成一张猫')[0].implicit, true);
   assert.equal(recall('刚画的','other',{refMsgIdx:'first'}).length,0);
   assert.equal(recall('刚画的','me',{raw:{message_type:102}}).length,0);
   r.state.time=299999;
@@ -1843,15 +1863,18 @@ test('P6.3 任务跟随改稿，查询仅限本人当前会话，明确引用不
   assert.equal(r.state.requests.length,1);
   assert.match(query(),/全部生成并送达/);
   assert.doesNotMatch(query(),/保密|水彩|ticket|room|[0-9]{6}/);
-  for (const overrides of [{text:'再画一张新的'},{agent:{}},{authority:{...origin,mixed:true}},
+  // 去正则后任意口语均返回短期状态元数据，仍严格隔离会话/权限/他人/冲突引用
+  assert.match(query({text:'再画一张新的'}),/全部生成并送达/);
+  for (const overrides of [{agent:{}},{authority:{...origin,mixed:true}},
     {authority:{...origin,current:()=>false}},{authority:{...origin,sender:'other'},senderId:'other'},
     {message:{refMsgIdx:'unknown'}},{message:{quoteConflict:true}}]) assert.equal(query(overrides),'');
   await r.run(native,{prompts:['海边']});
   await r.decide(r.offer(),{cancel:true});
   assert.match(query(),/已取消/);
+  // 即使近期图池里有更早成功的成品（implicit），最新任务状态仍准确汇报“已取消”
   const status = '刚才那张图画好了没';
-  assert.deepEqual(r.images.candidates({peer,senderId:'me',agent,message:{},text:status}),[]);
-  assert.match(query({text:status}),/已取消/);
+  const implicitFiles = r.images.candidates({peer,senderId:'me',agent,message:{},text:status});
+  assert.match(query({text:status, files:implicitFiles}),/已取消/);
   assert.match(query({message:{refMsgIdx:'ticket'}}),/第2版，全部生成并送达/);
   r.state.time=299999;
   assert.match(query(),/已取消/);
@@ -1897,27 +1920,12 @@ test('P6.3 逐张区分拒绝、未知和已送达，失败的回传不会改变
   }
 });
 
-test('无用户附图时可直接仅用机器人自身参考形象 botReference 创作，且 requireBotReference 阻止遗漏形象', async t => {
+test('无用户附图时可直接仅用机器人自身参考形象 botReference 创作（由主模型决策，不依赖正则拦截）', async t => {
   const r = await identityRig(t);
   // 清空用户附图，仅使用机器人预设参考形象
   r.routes.imageInput().referenceFiles = [];
-  r.routes.imageInput().useBotReference = false;
 
-  // 1) wantsBotReference 覆盖「给我画一张你吃饺子的图」等日常说法，且不误杀「你觉得好看的风景」
-  for (const text of ['给我画一张你吃饺子的图', '画一张你自己穿汉服', '给你自己画张自拍', '用你的形象画吃火锅']) {
-    assert.equal(wantsBotReference(text), true, '应命中参考自身形象: ' + text);
-  }
-  for (const text of ['画一张你觉得好看的风景', '画一张你喜欢的猫', '不要画你自己', '改成你喜欢的样式']) {
-    assert.equal(wantsBotReference(text), false, '不应误命中: ' + text);
-  }
-
-  // 2) 当 requireBotReference=true 时，模型漏传 botReference 走纯文生图会被引导改用预设形象
-  r.routes.imageInput().requireBotReference = true;
-  const blocked = await r.run(card, { action: 'create', prompts: ['吃饺子的可爱小蓝鲸'] });
-  assert.match(blocked.text, /botReference/);
-  assert.equal(r.offer(), null);
-
-  // 3) 仅传 botReference='portrait'（不传 references）成功准备确认卡片，确认后上传自身参考形象走 /images/edits
+  // 1) 仅传 botReference='portrait'（不传 references）成功准备确认卡片，确认后上传自身参考形象走 /images/edits
   const ok = await r.run(card, { action: 'create', prompts: ['坐在餐桌前开心吃热腾腾的饺子'], botReference: 'portrait' });
   assert.match(ok.text, /已准备绘图确认卡片/);
   const panel = r.offer();
@@ -1932,8 +1940,7 @@ test('无用户附图时可直接仅用机器人自身参考形象 botReference 
   assert.ok(r.state.requests[0].opts.body instanceof FormData);
   assert.equal(r.state.requests[0].opts.body.getAll('image').length, 1);
 
-  // 4) qqbot_edit_image 同样支持无用户附图单传 botReference
-  r.routes.imageInput().requireBotReference = false;
+  // 2) qqbot_edit_image 同样支持无用户附图单传 botReference
   const okEdit = await r.run(edit, { prompt: '穿冬季羽绒服堆雪人', botReference: 'portrait' });
   assert.match(okEdit.text, /已准备绘图确认卡片/);
   const panel2 = r.offer();

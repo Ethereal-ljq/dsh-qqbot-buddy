@@ -114,7 +114,8 @@ interface AppContextValue {
   toasts: ToastItem[];
   notify: (kind: ToastKind, message: string, detail?: string) => void;
   dismissToast: (id: number) => void;
-  signIn: (token: string) => Promise<void>;
+  signIn: (password: string) => Promise<void>;
+  setupPassword: (password: string, confirmPassword: string, recoveryToken?: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -343,9 +344,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try { window.localStorage.setItem(BOT_STORAGE_KEY, id); } catch { /* 忽略隐私模式失败 */ }
   }, []);
 
-  const signIn = useCallback(async (token: string) => {
-    await api.login(token);
+  const signIn = useCallback(async (password: string) => {
+    await api.login(password);
     const info = await api.session().catch(() => ({ authenticated: true }) as SessionInfo);
+    setSession(info);
+    setServerDown(null);
+    setAuth('in');
+  }, []);
+
+  const setupPassword = useCallback(async (password: string, confirmPassword: string, recoveryToken?: string) => {
+    await api.setupPassword(password, confirmPassword, recoveryToken);
+    const info = await api.session().catch(() => ({ authenticated: true, hasPassword: true }) as SessionInfo);
     setSession(info);
     setServerDown(null);
     setAuth('in');
@@ -382,11 +391,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AppContextValue>(() => ({
     auth, session, serverDown, health, state, stateError, loadingState, reloadState,
     botId, setBotId, bots, bot, profiles, activeProfile, sse, events, clearEvents, inboundLogs, clearInboundLogs, inboundTraces, clearInboundTraces, botErrors, getBotError,
-    toasts, notify, dismissToast, signIn, signOut,
+    toasts, notify, dismissToast, signIn, setupPassword, signOut,
   }), [
     auth, session, serverDown, health, state, stateError, loadingState, reloadState,
     botId, setBotId, bots, bot, profiles, activeProfile, sse, events, clearEvents, inboundLogs, clearInboundLogs, inboundTraces, clearInboundTraces, botErrors, getBotError,
-    toasts, notify, dismissToast, signIn, signOut,
+    toasts, notify, dismissToast, signIn, setupPassword, signOut,
   ]);
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

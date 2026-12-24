@@ -1,6 +1,6 @@
 # dsh-qqbot-buddy
 
-将 **DeepSeek Harness（DSH）** 接入 QQ 官方机器人平台的完整插件。内置独立 Web 控制台，支持多机器人隔离、按群热生效白名单、严格群聊数据隔离、长期记忆与知识库、原生绘图/识图、语音（TTS/ASR）、群日报与上下文占比可视化。
+将 **DeepSeek Harness（DSH）** 接入 QQ 机器人的插件（**目前仅支持 QQ 官方 Bot 平台**）。内置独立 Web 控制台与 DSH Go 移动端原生界面，支持多机器人隔离、按群热生效白名单、严格群聊数据隔离、长期记忆与知识库、原生绘图/识图、语音（TTS/ASR）、群日报与上下文占比可视化。
 
 [控制台截图](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/SCREENSHOTS.md) · [用户手册](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/USER-GUIDE.md) · [支持矩阵](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/SUPPORT.md) · [变更记录](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/CHANGELOG.md) · [发布指南](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/blob/v2/docs/RELEASE.md)
 
@@ -9,13 +9,14 @@
 ## 版本与环境要求
 
 - **Node.js**：`>= 24.0.0`（使用内置 `node:sqlite`，无需额外编译数据库驱动）
-- **DSH 宿主**：支持 `0.3.0-rc.1` 起整个 `0.3.x` 系列（当前已完整验证 **`0.3.0-rc.3`**）
+- **DSH 宿主**：支持 **`>=0.3.0-rc.1`**（覆盖 `0.3.x`、`0.4.0-alpha.1` 及以上版本，不锁死上限；已完整验证 **`0.3.0-rc.3`** 与 **`0.4.0-alpha.1`**）
 - **QQ 开放平台**：需准备机器人 `appId` / `appSecret` 并开通对应群聊 / 私聊能力
 - **可选依赖 `sharp`**：用于原生绘图的参考图拼版与 GIF 首帧提取
 
 | 发布通道 | 版本 | Schema | 说明 |
 | --- | --- | --- | --- |
-| [GitHub Pre-release](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/releases/tag/v1.1.0-rc.1) / npm `@next` | `1.1.0-rc.1` | `v31` | **当前推荐 RC 候选版**，已完成双 Bot 真实环境验证 |
+| 开发预发布 / npm `@next` | `1.2.0-rc.1` | `v31` | **RC 候选版**：DSH `0.3.x` / `0.4.0-alpha.1+` 双兼容、DSH Go 移动端原生界面、控制台密码登录与生图去正则 |
+| [GitHub Pre-release](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/releases/tag/v1.1.0-rc.1) | `1.1.0-rc.1` | `v31` | 0.3.0-rc.3 RC 候选版，已完成双 Bot 真实环境验证 |
 | [GitHub 历史预览](https://github.com/Ethereal-ljq/dsh-qqbot-buddy/releases/tag/v1.1.0-alpha.3) | `1.1.0-alpha.3` | `v23` | 早期 0.3.0-rc.3 预览版 |
 | `v1.0.0-rc.2` 标签 | `1.0.0-rc.2` | `v14` | DSH 0.2.x 升级与回退基线 |
 
@@ -26,29 +27,28 @@
 ### 1. 安装插件
 
 ```bash
-# 方式一：通过 npm @next 安装（推荐，自动登记 bundle）
+# 方式一：通过 npm @next 安装（自动登记 bundle）
 dsh plugin --profile web add dsh-qqbot-buddy@next
 
-# 方式二：离线安装 GitHub Release 提供的 .tgz 归档
-dsh plugin --profile web add ./dsh-qqbot-buddy-1.1.0-rc.1.tgz
+# 方式二：从 GitHub Release 直接安装 .tgz 归档（新版本刚发布时可避开 pnpm minimumReleaseAge 冷静期）
+dsh plugin --profile web add https://github.com/Ethereal-ljq/dsh-qqbot-buddy/releases/download/v1.2.0-rc.1/dsh-qqbot-buddy-1.2.0-rc.1.tgz
+# 或下载到本地后离线安装：
+dsh plugin --profile web add ./dsh-qqbot-buddy-1.2.0-rc.1.tgz
 
 # 方式三：使用自带安装器（含校验与自检）
 npx -y --package=dsh-qqbot-buddy@next dsh-qqbot-buddy-install --profile web --spec dsh-qqbot-buddy@next
 ```
 
-> 如需安装到自定义 profile（如 `qqbot`），将 `--profile web` 替换为目标 profile 名即可。
+> 如需安装到自定义 profile（如 `qqbot`），将 `--profile web` 替换为目标 profile 名即可。若刚发版不久用 npm 安装遇到 pnpm `minimumReleaseAge` 供应链冷静期拦截，建议直接用上方方式二的 GitHub Release `.tgz`，或在 `~/.dsh/profiles/web/pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude` 中加入 `dsh-qqbot-buddy@1.2.0-rc.1`。
 
 ### 2. 启动并登录控制台
 
 ```bash
 # 重启 dsh，Buddy 控制台会随插件自动启动（默认 http://127.0.0.1:6198）
 dsh web
-
-# 查看首次自动生成的登录 token
-cat ~/.dsh-qqbot/v2/console-token.txt
 ```
 
-打开 `http://127.0.0.1:6198`，粘贴 token 登录即可。控制台与 DSH Web 支持双向直达（控制台顶栏「dsh Web ↗」，DSH Web 会话菜单「QQBot 大屏」）。
+打开 `http://127.0.0.1:6198`：**首次访问直接按页面提示设置控制台登录密码即可自动进入**（无需再手动翻找 token 文件）；密码仅以 scrypt 哈希存于数据库，后续可随时在「系统设置 → 控制台访问安全」中修改。忘记密码时仍可使用本机恢复令牌（`~/.dsh-qqbot/v2/console-token.txt`）兜底登录。控制台与 DSH Web 支持双向直达（控制台顶栏「dsh Web ↗」，DSH Web 插件管理详情页「打开控制台」与会话菜单「QQBot 大屏」）。
 
 ### 3. 接入机器人并放行群聊 / 私聊
 
@@ -64,8 +64,9 @@ cat ~/.dsh-qqbot/v2/console-token.txt
 
 ## 核心特性
 
-### 1. 独立控制台与上下文可视化
-- **开箱即用**：随 DSH 进程启动（默认 `127.0.0.1:6198`），token 鉴权 + SSE 实时刷新，支持浅色 / 深色 / 跟随系统三态主题。
+### 1. 独立控制台、DSH Go 原生适配与上下文可视化
+- **开箱即用**：随 DSH 进程启动（默认 `127.0.0.1:6198`），首次访问直接设置登录密码 + SSE 实时刷新，支持浅色 / 深色 / 跟随系统三态主题与手机端自适应布局。
+- **DSH Go 手机端原生界面**：提供 Bot 状态总览、`机器人列表 / 白名单 / 控制台` 独立整页子面板、以及 8 个可随时开关的快捷入口（状态条、顶栏、抽屉、`/qqbot` 命令、设置页等）。
 - **上下文与提示词占比图（`ContextTreemap`）**：在「群聊详情」「机器人上下文」「提示词预览」均可查看各模块占比与真实 Prompt Cache 命中率，支持浅色/深色双模式与**点击任意色块直接展开查看该段实际提示词正文**。
 - **顺手的编辑体验**：全站统一主题下拉框、Portal 群友选择器（带头像/群名片/OpenID 检索）与底部悬浮保存确认栏。
 

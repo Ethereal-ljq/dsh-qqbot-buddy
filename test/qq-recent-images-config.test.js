@@ -162,3 +162,31 @@ test('P6.1 冲突的成品引用索引不能猜图，唯一消息 ID 仍可用�
   recent.invalidate('group:g',job.agent,'p2',scope);
   assert.deepEqual(lookup({refMsgIdx:'a'}),[]);
 });
+
+test('刚出图后不再依赖口语正则筛选，未过期成品图以 implicit 暴露给主模型直判，过期后自动清空', () => {
+  let time = 1000;
+  const recent = createRecentImages(() => time, () => 'group:g');
+  const job = { agent: {}, profileId: 'p', epoch: 1, prompts: ['原图'] };
+  const scope = { epoch: 1, revision: 1, edit: true, view: true, recentScope: 'self' };
+  recent.rememberGenerated('k', job, { id: 'gen-1' }, scope, { id: 'msg-1', ext_info: { ref_idx: 'ref-1' } }, 1);
+
+  const editHit = recent.candidates('k', job.agent, 'p', {}, [], '左上换成棉花娃娃版本的你', scope);
+  assert.equal(editHit.length, 1);
+  assert.equal(editHit[0].ref.id, 'gen-1');
+  assert.equal(editHit[0].label, '刚生成的图');
+  assert.equal(editHit[0].implicit, true);
+
+  // 普通闲聊同样只暴露 implicit 元数据（不触发字节内联），由主模型判断忽略
+  const chatHit = recent.candidates('k', job.agent, 'p', {}, [], '今天第一次艾特要叫我什么', scope);
+  assert.equal(chatHit.length, 1);
+  assert.equal(chatHit[0].implicit, true);
+
+  // 明确引用成品回执时不是 implicit（允许按策略自动内联看图）
+  const quotedHit = recent.candidates('k', job.agent, 'p', { refMsgIdx: 'ref-1' }, [], '看看细节', scope);
+  assert.equal(quotedHit.length, 1);
+  assert.equal(quotedHit[0].implicit, undefined);
+
+  // 窗口到期后自动清空
+  time += 5 * 60_000;
+  assert.deepEqual(recent.candidates('k', job.agent, 'p', {}, [], '再改改', scope), []);
+});

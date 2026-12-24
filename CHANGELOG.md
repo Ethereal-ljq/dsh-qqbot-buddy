@@ -1,5 +1,36 @@
 # 变更记录
 
+## 1.2.0-rc.1（2026-12-24，RC 候选版 · DSH 0.4+ 兼容 + DSH Go 移动端原生适配）
+
+### 宿主兼容与升级提醒
+
+- **放开 `engines.dsh` 上限**：改为 **`>=0.3.0-rc.1`**，同时兼容 DSH `0.3.x` 与 `0.4.0-alpha.1+` 及后续版本，不再为每个宿主预览/小版本锁死上限。
+- **DSH 0.4 Workspace v3 适配**：兼容 `workspace` 存储域 v3（多目录环境），当 `attachSession` 因会话已归属其他工作区抛出 `WorkspaceSessionOwnedError` 时静默跳过并记录清晰调试日志。首次升至 DSH 0.4 前请备份 `$DSH_HOME/storages/workspace.json` 与会话目录（0.4 存储格式不可直接降级回 0.3）。
+- **数据库 Schema 保持 v31**：与 `1.1.0-rc.1` 零迁移平滑衔接。
+
+### DSH Go（手机端）原生界面适配
+
+- **零依赖原生插件适配层**：新增 [lib/host/dsh-go.js](lib/host/dsh-go.js) 与 `package.json` `dshGo` v1 声明（通过 `ctx.inject(['dshGo'], ...)` 惰性挂载，对标准 DSH Web 宿主零影响；`keywords` 补齐 `dsh-plugin` / `dsh-bundle` 以支持插件市场索引）。
+- **4 面板纵向交互架构**：主页 `QQbot-buddy` 采用顶部主题浅底 Bot 状态总览卡 + `Bot管理` 纵向导航（`机器人列表` / `白名单` / `控制台`，点击进入 3 个独立整页子面板）+ `插件设置` 可展开「插件入口管理」块 + 底部版本/作者/仓库标注。
+- **8 个快捷入口实时可开关**：支持聊天顶栏按钮、输入框状态条、左侧栏入口、快捷面板、加号磁贴、`/qqbot` 命令、总览状态卡与 App 设置页入口，开关即时生效并持久化至 SQLite；提供「全部开启 / 仅保留常用（含 App 设置页）」快捷预设，并强制至少保留 1 个开启入口防锁死。
+- **稳定性与协议合规**：状态条关闭时改为推送空文本平滑隐藏（不断流、不触发 `not-found` 诊断）；全动作统一 2.6 秒 `toast` 冷却节流防频控；支持配置可选 `console.publicUrl`（HTTPS 直接确认跳转，本地 HTTP 自动降级为复制地址）。
+
+### 控制台登录体验与移动端适配
+
+- **首次登录直接设置密码**：新增 `GET /api/auth/status`、`POST /api/auth/setup` 与 `POST /api/auth/password`；首次打开控制台自动进入「设置控制台密码」流程（至少 6 位，scrypt 哈希入库、不落明文文件），设置后立即登录，无需再手动 `cat console-token.txt`。
+- **安全边界与忘记密码兜底**：非本机回环地址首次设密必须校验本机恢复令牌，防局域网/公网抢注；保留 `console-token.txt` 作为忘记密码与 CLI 脚本的本机恢复令牌；「系统设置 → 控制台访问安全」新增「修改/设置登录密码」面板（修改密码保留当前浏览器会话并注销其他旧会话）。
+- **移动端 Web 控制台响应式修复**：修复窄屏下空状态卡片（`.empty`）挤压成 2 字竖排、多标签栏（`.tabs`）换行折叠以及面板头（`.panel-head`）溢出的排版问题。
+
+### 原生绘图逻辑修复与去正则重构
+
+- **修复旧草稿失效后 `update` → `create` 死锁**：此前当上一张绘图草稿已确认或过期时，若模型先尝试 `qqbot_send_image_card({ action: 'update' })` 失败，本回合会被错误锁定在修改态，导致下一步改用 `action: 'create'` 被拒。现在仅在存在有效待确认草稿时锁定修改态，失效草稿调用 `update` 直接引导模型用 `create` 一次成功。
+- **去除脆弱意图正则，改由模型按结构化编号决策**：移除 `lib/qq/recent-images.js`、`lib/qq/image-results.js`、`lib/core/imagegen.js` 与 `lib/host/agent.js` 中靠关键词/正则猜测「改图/画图/引用哪张图」的启发式分支；统一把有效窗口内的近期图片与成品图以结构化编号清单提供给模型自行判断，并将近期图清单注入与 `inlineGenerated` 字节内联解耦，避免闲聊误触发或口语追改丢图。
+
+### DSH Web 入口与官方 IM 连接器协同
+
+- **插件详情页直达控制台**：[lib/client.js](lib/client.js) 接入 DSH Web 原生 `plugins.bundle.config` 槽位（key=`dsh-qqbot-buddy`，0.3 / 0.4 双兼容），在「插件 → dsh-qqbot-buddy」详情页直接展示「QQBot 大屏控制台」卡片与新标签打开按钮，同时保留会话头部「…」菜单入口。
+- **官方 `dsh-im-connector` 同 AppID 冲突告警**：新增零依赖只读探测模块 `lib/host/im-connector.js`；当宿主同时安装了实验性 `@deepseek-ai/dsh-im-bundle` 并启用了相同 QQ `AppID` 时，启动日志会明确告警避免网关互踢，运行态快照新增 `imConnectorConflict` 字段（绝不读取宿主凭据密钥）。
+
 ## 1.1.0-rc.1（2026-12-22，RC 候选版，GitHub Pre-release & npm next）
 
 ### 升级前请读

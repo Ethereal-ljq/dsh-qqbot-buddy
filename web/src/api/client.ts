@@ -8,7 +8,7 @@
  *  - 响应统一交给 api/normalize 收敛字段。
  */
 import type {
-  BotAccessConfig, ConversationDetail, ConversationList, ConversationPatchInput, ConversationRow, MemberGroupSummary,
+  AuthStatus, BotAccessConfig, ConversationDetail, ConversationList, ConversationPatchInput, ConversationRow, MemberGroupSummary,
   KbDocDetail,
   AuditEntry, JobRunEntry, Binding, Bot, BotInput, Health, IngestResult, KbDoc, KbHit, LlmCatalog, ModelSessions, Member, MemberInput, MemberRelationPromptInfo,
   Memory, MemoryConsolidateResult, MemoryEpisode, MemoryHit, MemoryMaintenanceStatus, MemoryPromptInfo, MemorySaveResult, ModelSlotsPayload, Persona, PersonaInput, Profile, PromptPreview,
@@ -251,8 +251,19 @@ export const api = {
   },
 
   // 鉴权
-  async login(token: string): Promise<{ ok: boolean; expiresAt?: number }> {
-    return request('/auth/login', { method: 'POST', body: { token }, silent401: true });
+  async authStatus(signal?: AbortSignal): Promise<AuthStatus> {
+    return request('/auth/status', { signal, silent401: true });
+  },
+  async setupPassword(password: string, confirmPassword: string, recoveryToken?: string): Promise<{ ok: boolean; expiresAt?: number }> {
+    const body: Record<string, string> = { password, confirmPassword };
+    if (recoveryToken && recoveryToken.trim() !== '') body.recoveryToken = recoveryToken.trim();
+    return request('/auth/setup', { method: 'POST', body, silent401: true });
+  },
+  async login(password: string): Promise<{ ok: boolean; expiresAt?: number }> {
+    return request('/auth/login', { method: 'POST', body: { password }, silent401: true });
+  },
+  async changePassword(input: { currentPassword?: string; newPassword: string; confirmPassword: string }): Promise<{ ok: boolean; hasPassword: boolean }> {
+    return request('/auth/password', { method: 'POST', body: input, silent401: true });
   },
   async logout(): Promise<{ ok: boolean }> {
     return request('/auth/logout', { method: 'POST' });

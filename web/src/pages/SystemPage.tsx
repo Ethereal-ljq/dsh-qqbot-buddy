@@ -169,6 +169,12 @@ export function SystemPage() {
   const [busy, setBusy] = useState('');
   const [actionError, setActionError] = useState('');
   const [tokenReveal, setTokenReveal] = useState<{ token: string; tokenFile: string } | null>(null);
+  const [pwdOpen, setPwdOpen] = useState(false);
+  const [pwdCurrent, setPwdCurrent] = useState('');
+  const [pwdNext, setPwdNext] = useState('');
+  const [pwdConfirm, setPwdConfirm] = useState('');
+  const [pwdVisible, setPwdVisible] = useState(false);
+  const [pwdError, setPwdError] = useState('');
   const [confirm, setConfirm] = useState<null | { title: string; message: ReactNode; tone?: 'danger' | 'primary'; run: () => Promise<void> }>(null);
   const [dirOpen, setDirOpen] = useState(false);
   const [dirListing, setDirListing] = useState<DirListing | null>(null);
@@ -347,6 +353,43 @@ export function SystemPage() {
       setDirError(toApiError(err).message);
     } finally {
       setDirLoading(false);
+    }
+  };
+
+  const submitPassword = async () => {
+    const hasPwd = Boolean(systemInfo?.console.hasPassword);
+    if (hasPwd && pwdCurrent.trim() === '') {
+      setPwdError('请输入当前密码（或本机恢复令牌）。');
+      return;
+    }
+    if (pwdNext.length < 6) {
+      setPwdError('新密码长度至少 6 位。');
+      return;
+    }
+    if (pwdNext !== pwdConfirm) {
+      setPwdError('两次输入的新密码不一致。');
+      return;
+    }
+    setBusy('password-save');
+    setPwdError('');
+    setActionError('');
+    try {
+      await api.changePassword({
+        currentPassword: hasPwd ? pwdCurrent : undefined,
+        newPassword: pwdNext,
+        confirmPassword: pwdConfirm,
+      });
+      setPwdCurrent('');
+      setPwdNext('');
+      setPwdConfirm('');
+      setPwdOpen(false);
+      notify('ok', hasPwd ? '控制台登录密码已修改' : '控制台登录密码已设置', '当前浏览器保持登录，其他旧会话已注销');
+      reloadAll();
+    } catch (err) {
+      const error = toApiError(err);
+      setPwdError(error.message);
+    } finally {
+      setBusy('');
     }
   };
 
@@ -904,28 +947,38 @@ export function SystemPage() {
                 />
                 <dl className="kv sys-kv-spaced">
                   <Kv label="当前状态">{systemInfo?.console.enabled ? <Badge tone="ok">已启用</Badge> : <Badge tone="idle">未启用</Badge>}</Kv>
+                  <Kv label="登录密码">{systemInfo?.console.hasPassword
+                    ? <Badge tone="ok">已设置</Badge>
+                    : <Badge tone="warn">未设置（建议设置密码）</Badge>}</Kv>
                   <Kv label="监听地址"><span className="mono">{systemInfo?.console.url || ((systemInfo?.console.host || '') + ':' + (systemInfo?.console.port ?? ''))}</span></Kv>
                   <Kv label="网络暴露">{systemInfo?.console.nonLoopback
-                    ? <Badge tone="danger">非回环地址：请确保网络可信并保证 token 强度</Badge>
+                    ? <Badge tone="danger">非回环地址：请确保网络可信并设置强密码</Badge>
                     : <Badge tone="ok">仅本机回环</Badge>}</Kv>
-                  <Kv label="token 文件"><span className="mono ellipsis" title={systemInfo?.console.tokenFile}>{systemInfo?.console.tokenFile || '—'}</span>
+                  <Kv label="恢复令牌文件"><span className="mono ellipsis" title={systemInfo?.console.tokenFile}>{systemInfo?.console.tokenFile || '—'}</span>
                     {systemInfo?.console.tokenFileExists ? <Badge tone="ok">存在</Badge> : <Badge tone="warn">缺失</Badge>}</Kv>
                 </dl>
                 <div className="row-actions">
-                  <button type="button" className="btn btn-sm" onClick={() => void revealToken()} disabled={busy === 'token-read'}>查看 token</button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => { setPwdOpen((open) => !open); setPwdError(''); }}
+                  >
+                    {systemInfo?.console.hasPassword ? '修改登录密码' : '设置登录密码'}
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={() => void revealToken()} disabled={busy === 'token-read'}>查看恢复令牌</button>
                   <button type="button" className="btn btn-sm btn-ghost" onClick={() => setConfirm({
-                    title: '重置控制台 token？',
-                    message: '会生成新 token、写入 token 文件，并注销全部控制台会话（当前页面会立即退出登录）。',
+                    title: '重置本机恢复令牌？',
+                    message: '会生成新恢复令牌、写入 token 文件，并注销全部控制台会话（已设置的登录密码保留不变）。',
                     run: async () => {
-                      const result = await runAction('console-rotate-token', '重置 token');
+                      const result = await runAction('console-rotate-token', '重置恢复令牌');
                       if (result && typeof result.token === 'string') {
                         setTokenReveal({ token: result.token, tokenFile: String(result.tokenFile || systemInfo?.console.tokenFile || '') });
                       }
                     },
-                  })}>重置 token…</button>
+                  })}>重置恢复令牌…</button>
                   <button type="button" className="btn btn-sm btn-ghost" onClick={() => setConfirm({
                     title: '吊销全部控制台会话？',
-                    message: '所有已登录的浏览器都会退出（token 不变，可重新登录）。',
+                    message: '所有已登录的浏览器都会退出（密码与恢复令牌不变，可重新登录）。',
                     run: async () => {
                       await runAction('console-revoke-sessions', '吊销会话');
                       notify('ok', '已吊销全部控制台会话');
@@ -934,8 +987,81 @@ export function SystemPage() {
                 </div>
               </Panel>
 
+              {pwdOpen ? (
+                <Panel
+                  title={systemInfo?.console.hasPassword ? '修改控制台登录密码' : '设置控制台登录密码'}
+                  desc="密码仅以 scrypt 哈希存于数据库，绝不写入明文文件；保存后会注销其他浏览器的旧会话。"
+                >
+                  <div className="sys-password-form">
+                    {systemInfo?.console.hasPassword ? (
+                      <div className="sys-password-field">
+                        <label className="field-label" htmlFor="sys-pwd-current">当前密码（或本机恢复令牌）</label>
+                        <input
+                          id="sys-pwd-current"
+                          className="input"
+                          type={pwdVisible ? 'text' : 'password'}
+                          value={pwdCurrent}
+                          autoComplete="current-password"
+                          placeholder="输入当前密码或恢复令牌"
+                          onChange={(event) => setPwdCurrent(event.target.value)}
+                        />
+                      </div>
+                    ) : null}
+                    <div className="sys-password-field">
+                      <label className="field-label" htmlFor="sys-pwd-next">新密码（至少 6 位）</label>
+                      <input
+                        id="sys-pwd-next"
+                        className="input"
+                        type={pwdVisible ? 'text' : 'password'}
+                        value={pwdNext}
+                        autoComplete="new-password"
+                        placeholder="输入新密码"
+                        onChange={(event) => setPwdNext(event.target.value)}
+                      />
+                    </div>
+                    <div className="sys-password-field">
+                      <label className="field-label" htmlFor="sys-pwd-confirm">确认新密码</label>
+                      <input
+                        id="sys-pwd-confirm"
+                        className="input"
+                        type={pwdVisible ? 'text' : 'password'}
+                        value={pwdConfirm}
+                        autoComplete="new-password"
+                        placeholder="再次输入新密码"
+                        onChange={(event) => setPwdConfirm(event.target.value)}
+                      />
+                    </div>
+                    {pwdError ? <p className="field-error" role="alert">{pwdError}</p> : null}
+                    <div className="row-actions">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={busy === 'password-save'}
+                        onClick={() => void submitPassword()}
+                      >
+                        {busy === 'password-save' ? '保存中…' : '保存密码'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => setPwdVisible((v) => !v)}
+                      >
+                        {pwdVisible ? '隐藏明文' : '显示明文'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => { setPwdOpen(false); setPwdError(''); setPwdCurrent(''); setPwdNext(''); setPwdConfirm(''); }}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                </Panel>
+              ) : null}
+
               {tokenReveal ? (
-                <Panel title="当前 token" desc="等价于控制台管理员密码；不要截图外发或提交到 git。">
+                <Panel title="当前本机恢复令牌" desc="用于忘记密码兜底登录或本机 CLI 脚本，等价于管理员凭据；不要截图外发或提交到 git。">
                   <div className="sys-token">
                     <CopyButton text={tokenReveal.token} display={tokenReveal.token} />
                   </div>

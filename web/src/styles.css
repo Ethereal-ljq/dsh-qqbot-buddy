@@ -1376,6 +1376,7 @@ a { color: inherit; }
 .login-title { margin-top: 6px; font-size: 30px; font-weight: 700; letter-spacing: -.02em; }
 .login-desc { margin-top: 10px; font-size: var(--text-support); line-height: 1.85; color: var(--ink-2); }
 .login-form { margin-top: 32px; }
+.login-field + .login-field { margin-top: 14px; }
 .login-form .field-label { font-size: var(--text-support); }
 .token-row { display: flex; gap: 7px; margin-top: 8px; }
 .token-row .btn, .login .token-input, .login .login-submit { border-radius: 10px; height: 46px; font-size: var(--text-support); }
@@ -1386,6 +1387,27 @@ a { color: inherit; }
 .login-foot { margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--line); font-size: var(--text-ui); color: var(--ink-2); }
 .login-foot p + p { margin-top: 5px; }
 .login-foot-path { overflow-wrap: anywhere; }
+.login-foot-links { margin-top: 8px; }
+.login-switch-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: none;
+}
+.login-switch-link:hover { text-decoration: underline; }
+.login-help-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, rgba(127, 127, 127, 0.06));
+  line-height: 1.65;
+}
+.sys-password-form { display: flex; flex-direction: column; gap: 12px; max-width: 420px; }
+.sys-password-field { display: flex; flex-direction: column; gap: 6px; }
 
 /* ── 启动屏 ───────────────────────────────────────────────── */
 .splash {
@@ -1807,7 +1829,23 @@ button.mode-card:focus-visible { outline: 2px solid var(--accent); outline-offse
   .hint-label { border-right: 0; }
   .search-input { width: 100%; }
   .toolbar-search { flex: 1; }
-  .panel-tools { flex-wrap: wrap; }
+  .panel-head { flex-wrap: wrap; gap: 8px; }
+  .panel-tools { margin-left: 0; flex-wrap: wrap; justify-content: flex-start; }
+  .empty { flex-wrap: wrap; padding: 16px; gap: 12px; }
+  .empty-body { flex: 1 1 200px; }
+  .empty-desc { overflow-wrap: anywhere; }
+  .empty-action { margin-left: 0; width: 100%; display: flex; flex-wrap: wrap; gap: 8px; }
+  .empty-action > .btn { width: 100%; justify-content: center; }
+  .tabs {
+    overflow-x: auto;
+    overflow-y: hidden;
+    flex-wrap: nowrap;
+    max-width: 100%;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { white-space: nowrap; flex-shrink: 0; }
   .drawer { width: 100vw; }
   .login-right { padding: 32px 22px; align-items: flex-start; }
   .login-left-inner { min-height: 118px; }

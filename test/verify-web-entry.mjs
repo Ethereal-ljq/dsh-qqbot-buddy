@@ -114,12 +114,16 @@ try {
   await page.goto(base + '/#/bots');
   const token = readFileSync(join(dir, 'data/console-token.txt'), 'utf8').trim();
   const signIn = async value => {
-    await page.locator('input[type=password]').fill(value);
+    const switchBtn = page.locator('.login-switch-link');
+    if (await page.locator('#console-password-confirm').isVisible()) {
+      await switchBtn.click();
+    }
+    await page.locator('#console-password').fill(value);
     await page.locator('.login-submit').click();
   };
   phase = 'retry';
   await signIn('invalid-fixture');
-  await page.getByText(/token 不正确/).waitFor();
+  await page.getByText(/不正确/).waitFor();
   await signIn(token);
   const link = page.locator('.dsh-web-btn');
   await link.waitFor();

@@ -84,17 +84,14 @@ test('package.json：预发布版本只发 next 标签，兼容范围写清楚',
   assert.match(String(pkg.engines?.node), />=\s*24/, 'Node 下限是 24（node:sqlite）');
 });
 
-test('DSH 兼容范围保留旧宿主，覆盖后续 0.3，拒绝 0.4 预览及以上', () => {
+test('DSH 兼容范围从 0.3.0-rc.1 起放开上限，覆盖 0.3.x 与 0.4.0-alpha.1 及以上', () => {
   const declared = [pkg.engines.dsh];
-  for (const version of ['0.2.2-rc.5', '0.2.2', '0.3.0-alpha.1']) {
-    assert.ok(matchesHost(version, declared), version);
-    assert.ok(!matchesHost(version, rcHosts), version);
-  }
-  for (const version of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.10', '0.3.0', '0.3.1-beta.1', '0.3.1']) {
+  for (const version of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.10', '0.3.0', '0.3.1-beta.1', '0.3.1',
+    '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0', '0.4.1', '0.5.0-alpha.1', '1.0.0']) {
     assert.ok(matchesHost(version, declared) && matchesHost(version, rcHosts), version);
   }
-  for (const version of ['0.2.1', '0.3.0-alpha.2', '0.3.0-rc.0', '0.4.0-0', '0.4.0-rc.1', '0.4.0', '1.0.0']) {
-    assert.ok(!matchesHost(version, declared) && !matchesHost(version, hosts03), version);
+  for (const version of ['0.2.1', '0.2.2-rc.5', '0.2.2', '0.3.0-alpha.1', '0.3.0-alpha.2', '0.3.0-rc.0']) {
+    assert.ok(!matchesHost(version, declared) && !matchesHost(version, rcHosts), version);
   }
 });
 

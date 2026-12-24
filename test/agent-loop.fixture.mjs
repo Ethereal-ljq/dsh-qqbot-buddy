@@ -1384,7 +1384,9 @@ async function imageReplay({ model, transport, runtime, dispatchEvent, sent, ins
     assert.doesNotMatch(JSON.stringify(look),/内部绘图结果|generated-p6|fake-secret/);
     await dispatch('p6-chat','今天天气如何');
     await instance.whenIdle(peer);
-    assert.doesNotMatch(JSON.stringify(inputs.at(-1)),/此前绘图执行结果|本轮内联图片|内部绘图结果/);
+    // 去正则后：未引用成品的闲聊绝不自动内联图片字节（零额外视觉 token），也不泄露内部标记
+    assert.equal(inputs.at(-1).content.filter(b=>b.type==='image').length,0);
+    assert.doesNotMatch(JSON.stringify(inputs.at(-1)),/本轮内联图片|内部绘图结果/);
     if (sheet) {
       attemptTool = true;
       await draw('p6-again');

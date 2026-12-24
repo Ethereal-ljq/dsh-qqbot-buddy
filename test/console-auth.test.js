@@ -9,7 +9,7 @@ import path from 'node:path';
 import { openDb, closeDb, all, get, run } from '../lib/core/db.js';
 import {
   createConsoleAuth, hashSessionId, parseCookies, sessionCookie, clearSessionCookie,
-  isCsrfValid, COOKIE_NAME,
+  isCsrfValid, isLoopbackIp, COOKIE_NAME,
 } from '../lib/console/auth.js';
 import { tempDir } from './console-helpers.js';
 
@@ -182,4 +182,59 @@ test('CSRF 判定与 Cookie 序列化', () => {
   assert.equal(parsed[COOKIE_NAME], 'xyz');
   assert.equal(parsed.b, 'hello world');
   assert.deepEqual(parseCookies(undefined), {});
+});
+
+test('首次密码设置、修改与会话保留/吊销', () => {
+  const ctx = setup();
+  try {
+    const tokenInfo = ctx.auth.ensureToken();
+    assert.equal(ctx.auth.hasPassword(), false);
+    assert.equal(ctx.auth.needsSetup(), true);
+
+    assert.throws(() => ctx.auth.setPassword('12345'), /至少 6 位/);
+    assert.throws(() => ctx.auth.setPassword('      '), /请输入密码/);
+
+    ctx.auth.setPassword('my-secret-pass');
+    assert.equal(ctx.auth.hasPassword(), true);
+    assert.equal(ctx.auth.needsSetup(), false);
+    assert.equal(ctx.auth.verifyPassword('my-secret-pass'), true);
+    assert.equal(ctx.auth.verifyPassword('wrong-pass'), false);
+    assert.equal(ctx.auth.verifyToken('my-secret-pass'), true);
+    assert.equal(ctx.auth.verifyToken(tokenInfo.token), true, '本机恢复令牌仍可用于兜底登录');
+
+    const row = get(ctx.db, "SELECT hash FROM console_tokens WHERE id = 'password'");
+    assert.ok(row && row.hash.startsWith('scrypt$'));
+    assert.ok(!row.hash.includes('my-secret-pass'), 'DB 不应出现密码明文');
+    assert.ok(!fs.readFileSync(ctx.tokenPath, 'utf8').includes('my-secret-pass'), '密码绝不写入明文文件');
+
+    const s1 = ctx.auth.createSession({ ip: '127.0.0.1', userAgent: 'ua/1' });
+    const s2 = ctx.auth.createSession({ ip: '127.0.0.1', userAgent: 'ua/2' });
+    ctx.auth.setPassword('new-strong-pass', { keepSessionSid: s1.sid });
+    assert.ok(ctx.auth.getSession(s1.sid), '修改密码应保留当前会话');
+    assert.equal(ctx.auth.getSession(s2.sid), null, '修改密码应吊销其他旧会话');
+    assert.equal(ctx.auth.verifyPassword('my-secret-pass'), false);
+    assert.equal(ctx.auth.verifyPassword('new-strong-pass'), true);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test('部署配置显式传入 token 时不进入首次设置态', () => {
+  const ctx = setup({ token: 'static-deploy-secret' });
+  try {
+    ctx.auth.ensureToken();
+    assert.equal(ctx.auth.isConfiguredToken(), true);
+    assert.equal(ctx.auth.needsSetup(), false);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test('isLoopbackIp 准确区分本机回环与外部地址', () => {
+  for (const ip of ['127.0.0.1', '::1', '::ffff:127.0.0.1', 'localhost', '127.0.1.1']) {
+    assert.equal(isLoopbackIp(ip), true, ip);
+  }
+  for (const ip of ['192.168.1.10', '10.0.0.5', '8.8.8.8', '::ffff:192.168.1.2']) {
+    assert.equal(isLoopbackIp(ip), false, ip);
+  }
 });

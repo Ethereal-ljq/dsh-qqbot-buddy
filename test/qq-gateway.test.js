@@ -3222,7 +3222,7 @@ test('R4.2 本条混排按原图号展示，移除入口后不重投，召回只
   assert.match(result.text, mixedCurrent);
   assert.doesNotMatch(result.text, /attachmentIndex|<@app-1>|rkey|fileid/);
   assert.equal(result.recallQuery, '前 中 后');
-  assert.deepEqual(result.referenceFiles.map(f => f.label), ['本条第1张', '本条第2张']);
+  assert.deepEqual(result.referenceFiles.filter(f => !f.implicit).map(f => f.label), ['本条第1张', '本条第2张']);
   assert.deepEqual(result.imageBlocks.map(b => b.attachment.attachmentId), ['A', 'B']);
   assert.match(rows[1].content, mixedCurrent);
   entries.clear();

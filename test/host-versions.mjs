@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { satisfies } from 'semver';
 
-export const rcHosts = ['>=0.3.0-rc.1 <0.4.0-0'];
+// 从 0.3.0-rc.1 起放开上限（覆盖 0.3.x、0.4.0-alpha.1+ 及后续版本）。
+export const rcHosts = ['>=0.3.0-rc.1'];
+export const supportedHosts = rcHosts;
 export const hosts03 = ['0.3.0-alpha.1', ...rcHosts];
 
 // 与 DSH app-boot 一致，预发布也参与范围比较。各模块之间仍须完全同版。

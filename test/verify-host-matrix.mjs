@@ -1,4 +1,4 @@
-// Usage: node test/verify-host-matrix.mjs [--full] [--sdk-modules=<node_modules>] [<0.2>] <0.3.x 自 rc.1 起>
+// Usage: node test/verify-host-matrix.mjs [--full] [--sdk-modules=<node_modules>] [<0.2 或 0.3.x>] <0.3.x / 0.4.x 自 rc.1 起>
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -10,13 +10,13 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const full = process.argv.includes('--full');
 const sdkArg = process.argv.slice(2).find(arg => arg.startsWith('--sdk-modules='));
 const hosts = process.argv.slice(2).filter(arg => arg !== '--full' && arg !== sdkArg);
-// 日常只跑 RC，保留原先显式传入多个安装目录的用法。
+// 日常支持传 1 个或 2 个受支持宿主（如 0.3.0-rc.3 + 0.4.0-alpha.1），也保留显式旧版对照。
 const allowed = {
   1: [rcHosts],
-  2: [['0.2.2-rc.5'], hosts03],
+  2: [['0.2.2-rc.5', ...rcHosts], hosts03],
   3: [['0.2.2-rc.5'], ['0.3.0-alpha.1'], rcHosts],
 }[hosts.length];
-if (!allowed) throw new Error('请传入 0.3.x（自 rc.1 起）的 node_modules 目录，可选在前面加上 0.2 的目录');
+if (!allowed) throw new Error('请传入 0.3.0-rc.1 及以上（含 0.4.x）的 node_modules 目录，可传入多组对照');
 const focus = ['client-entry', 'host-tool-mounts', 'stage2-policy-enforcement',
   'stage3-granularity-cold', 'host-tools', 'host-activation-wiring'];
 const files = full ? readdirSync(join(root, 'test')).filter(f => f.endsWith('.test.js')).sort()

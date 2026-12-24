@@ -53,6 +53,8 @@ test('lib/client.js：通过 __ModuleLoader__ 注册，贡献会话头部菜单�
   assert.match(clientSource, /label: 'QQBot 大屏'/, '菜单文案');
   assert.match(clientSource, /ROUTE = '\/qqbot-dashboard'/, '点击必须走 Host 半的同源 302 路由');
   assert.match(clientSource, /contextMenu\.icon/, '需要注册图标 slot');
+  assert.match(clientSource, /plugins\.bundle\.config/, '需要在插件详情页注册控制台入口 slot');
+  assert.match(clientSource, /BUNDLE_KEY = 'dsh-qqbot-buddy'/, '插件详情页 slot key 必须与包名一致');
   // 只开新标签页：window.open + noopener 返回 null 会误触发当前页兜底，导致双跳转。
   assert.doesNotMatch(clientSource, /window\.location\.assign/, '不允许当前页跳转兜底（会和新标签页双开）');
   assert.doesNotMatch(clientSource, /window\.open\(/, '不用 window.open（noopener 返回 null，无法判断是否被拦截）');

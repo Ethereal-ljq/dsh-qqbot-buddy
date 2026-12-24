@@ -316,3 +316,79 @@ test('并发请求 + 两个 SSE 断开后事件监听数无泄漏', async (t) =>
   const state = await h.request('GET', '/api/state');
   assert.equal(state.status, 200);
 });
+
+test('首次设密流程：/api/auth/status → /api/auth/setup → 密码登录 → 修改密码', async (t) => {
+  const h = await createHarness();
+  t.after(() => h.close());
+
+  const st0 = await h.request('GET', '/api/auth/status', { auth: false });
+  assert.equal(st0.status, 200);
+  assert.equal(st0.data.needsSetup, true);
+  assert.equal(st0.data.hasPassword, false);
+  assert.equal(st0.data.isLoopback, true);
+  assert.equal(st0.data.requireRecoveryToken, false);
+
+  const shortPwd = await h.request('POST', '/api/auth/setup', {
+    auth: false, csrf: false, body: { password: '123', confirmPassword: '123' },
+  });
+  assert.equal(shortPwd.status, 400);
+  assert.equal(shortPwd.data.error.code, 'invalid_password');
+
+  const mismatch = await h.request('POST', '/api/auth/setup', {
+    auth: false, csrf: false, body: { password: 'password1', confirmPassword: 'password2' },
+  });
+  assert.equal(mismatch.status, 400);
+  assert.equal(mismatch.data.error.code, 'password_mismatch');
+
+  const setupOk = await h.request('POST', '/api/auth/setup', {
+    auth: false, csrf: false, body: { password: 'my-first-password', confirmPassword: 'my-first-password' },
+  });
+  assert.equal(setupOk.status, 200);
+  assert.equal(setupOk.data.ok, true);
+  assert.ok(setupOk.setCookies.some((c) => c.includes('qqbot_console_sid=')));
+
+  // 设置完后再次调用 /api/auth/setup 必须拒绝（409）
+  const setupAgain = await h.request('POST', '/api/auth/setup', {
+    auth: false, csrf: false, body: { password: 'hijack-password', confirmPassword: 'hijack-password' },
+  });
+  assert.equal(setupAgain.status, 409);
+  assert.equal(setupAgain.data.error.code, 'already_configured');
+
+  const st1 = await h.request('GET', '/api/auth/status', { auth: false });
+  assert.equal(st1.status, 200);
+  assert.equal(st1.data.needsSetup, false);
+  assert.equal(st1.data.hasPassword, true);
+
+  // 用新密码登录成功
+  const loginRes = await h.request('POST', '/api/auth/login', {
+    auth: false, csrf: false, body: { password: 'my-first-password' },
+  });
+  assert.equal(loginRes.status, 200);
+
+  // 用当前密码修改为新密码（缺当前密码 / 错当前密码拒绝）
+  const wrongCur = await h.request('POST', '/api/auth/password', {
+    body: { currentPassword: 'wrong-password', newPassword: 'my-second-password', confirmPassword: 'my-second-password' },
+  });
+  assert.equal(wrongCur.status, 401);
+
+  const changed = await h.request('POST', '/api/auth/password', {
+    body: { currentPassword: 'my-first-password', newPassword: 'my-second-password', confirmPassword: 'my-second-password' },
+  });
+  assert.equal(changed.status, 200);
+  assert.equal(changed.data.hasPassword, true);
+
+  // 当前会话仍有效，旧密码失效，新密码生效
+  const stillIn = await h.request('GET', '/api/auth/session');
+  assert.equal(stillIn.status, 200);
+  assert.equal(stillIn.data.hasPassword, true);
+
+  const oldLogin = await h.request('POST', '/api/auth/login', {
+    auth: false, csrf: false, body: { password: 'my-first-password' },
+  });
+  assert.equal(oldLogin.status, 401);
+
+  const newLogin = await h.request('POST', '/api/auth/login', {
+    auth: false, csrf: false, body: { password: 'my-second-password' },
+  });
+  assert.equal(newLogin.status, 200);
+});

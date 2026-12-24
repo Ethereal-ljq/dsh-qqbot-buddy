@@ -577,4 +577,7 @@ test('P6.4 直接附件与成品共用预算，编号按对象绑定，失效、
   const large = photo('large');
   large.ref.bytes = 1024*1024;
   assert.equal(await inlineGenerated(blocks,[large],budget({inlineMaxBytes:1024*1024}),()=>true),blocks);
+  // 未明确引用的隐式近期成品图（implicit）仅暴露编号给主模型，不自动内联字节
+  const implicitPhoto = { ...photo('implicit-output'), implicit: true };
+  assert.equal(await inlineGenerated(blocks, [implicitPhoto], budget(), () => true), blocks);
 });

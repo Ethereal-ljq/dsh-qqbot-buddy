@@ -1,7 +1,7 @@
 {
   "name": "dsh-qqbot-buddy",
-  "version": "1.1.0-rc.1",
-  "description": "DSH（DeepSeek Harness）QQ 官方机器人插件：自带管理控制台、多机器人隔离、配置档、工具与技能、SQLite 记忆/知识库、群日报、语音 TTS/ASR",
+  "version": "1.2.0-rc.1",
+  "description": "DSH（DeepSeek Harness）QQ 机器人插件（目前仅支持 QQ 官方 Bot 平台）：自带 Web 控制台、DSH Go 移动端原生界面、多机器人隔离、配置档、工具与技能、SQLite 记忆/知识库、群日报、生图与语音 TTS/ASR",
   "type": "module",
   "license": "MIT",
   "homepage": "https://github.com/Ethereal-ljq/dsh-qqbot-buddy#readme",
@@ -14,6 +14,8 @@
   },
   "keywords": [
     "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
     "deepseek-harness",
     "cordis",
     "qqbot",
@@ -37,7 +39,7 @@
   },
   "engines": {
     "node": ">=24.0.0",
-    "dsh": ">=0.2.2-0 <0.3.0-0 || 0.3.0-alpha.1 || >=0.3.0-rc.1 <0.4.0-0"
+    "dsh": ">=0.3.0-rc.1"
   },
   "scripts": {
     "test": "node --test test/*.test.js",
@@ -79,6 +81,160 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-context-menu",
         "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "QQBot Buddy",
+      "en": "QQBot Buddy"
+    },
+    "icon": "qq",
+    "contributes": {
+      "composer.strip": [
+        {
+          "id": "qqbot-strip",
+          "icon": "qq"
+        }
+      ],
+      "composer.tools": [
+        {
+          "id": "qqbot-tool",
+          "label": {
+            "zh": "QQBot",
+            "en": "QQBot"
+          },
+          "icon": "qq"
+        }
+      ],
+      "chat.header.actions": [
+        {
+          "id": "qqbot-header",
+          "label": {
+            "zh": "QQBot",
+            "en": "QQBot"
+          },
+          "icon": "qq"
+        }
+      ],
+      "drawer.shortcuts": [
+        {
+          "id": "qqbot-drawer",
+          "label": {
+            "zh": "QQBot 管理",
+            "en": "QQBot"
+          },
+          "icon": "qq"
+        }
+      ],
+      "quickPanel.entries": [
+        {
+          "id": "qqbot-quick",
+          "label": {
+            "zh": "QQBot 面板",
+            "en": "QQBot Panel"
+          },
+          "subtitle": {
+            "zh": "机器人状态、白名单与控制台",
+            "en": "Bots, access & console"
+          },
+          "icon": "qq"
+        }
+      ],
+      "composer.commands": [
+        {
+          "id": "qqbot-cmd",
+          "name": "qqbot",
+          "label": {
+            "zh": "QQBot 状态",
+            "en": "QQBot Status"
+          },
+          "description": {
+            "zh": "打开 QQBot 原生管理面板",
+            "en": "Open the native QQBot control panel"
+          },
+          "icon": "qq"
+        }
+      ],
+      "settings.items": [
+        {
+          "id": "qqbot-settings-open",
+          "group": "plugins",
+          "kind": "action",
+          "label": {
+            "zh": "QQBot 机器人管理",
+            "en": "QQBot Manager"
+          },
+          "subtitle": {
+            "zh": "查看在线状态、一键放行白名单与控制台入口",
+            "en": "Bot status, allowlist & console access"
+          },
+          "icon": "qq"
+        }
+      ],
+      "overview.cards": [
+        {
+          "id": "qqbot-overview",
+          "title": {
+            "zh": "QQBot 运行状态",
+            "en": "QQBot Status"
+          },
+          "icon": "qq"
+        }
+      ],
+      "panels": [
+        {
+          "id": "qqbot-status",
+          "title": {
+            "zh": "QQbot-buddy",
+            "en": "QQbot-buddy"
+          },
+          "icon": "qq",
+          "placement": [
+            "features",
+            "plugin",
+            "session.tab",
+            "chat.panel"
+          ],
+          "presentation": "page"
+        },
+        {
+          "id": "qqbot-bots",
+          "title": {
+            "zh": "机器人列表",
+            "en": "QQ Bots"
+          },
+          "icon": "bot",
+          "placement": [
+            "plugin"
+          ],
+          "presentation": "page"
+        },
+        {
+          "id": "qqbot-allowlist",
+          "title": {
+            "zh": "白名单",
+            "en": "Allowlist"
+          },
+          "icon": "group",
+          "placement": [
+            "plugin"
+          ],
+          "presentation": "page"
+        },
+        {
+          "id": "qqbot-console",
+          "title": {
+            "zh": "控制台",
+            "en": "Console"
+          },
+          "icon": "globe",
+          "placement": [
+            "plugin"
+          ],
+          "presentation": "page"
+        }
       ]
     }
   },

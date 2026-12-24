@@ -11,8 +11,18 @@ export interface ApiErrorBody {
   error?: { code?: string; message?: string };
 }
 
+export interface AuthStatus {
+  needsSetup: boolean;
+  hasPassword: boolean;
+  configuredToken: boolean;
+  isLoopback: boolean;
+  requireRecoveryToken: boolean;
+  minPasswordLength: number;
+}
+
 export interface SessionInfo {
   authenticated: boolean;
+  hasPassword?: boolean;
   createdAt?: number;
   expiresAt?: number;
   lastSeen?: number;
@@ -184,7 +194,17 @@ export interface SystemInfo {
   uptimeMs: number;
   paths: { dataDir: string; dbPath: string; workspaceRoot: string; tokenFile: string; webDist: string };
   db: { bytes: number; walBytes: number; totalBytes: number; tables: Record<string, number | null> };
-  console: { enabled: boolean; host: string; port: number; url: string; nonLoopback: boolean; tokenFile: string; tokenFileExists: boolean };
+  console: {
+    enabled: boolean;
+    host: string;
+    port: number;
+    url: string;
+    nonLoopback: boolean;
+    tokenFile: string;
+    tokenFileExists: boolean;
+    hasPassword?: boolean;
+    needsSetup?: boolean;
+  };
   workspace: { root: string; dshCwd: string; outsideDsh: boolean; botPattern: string; suggestedFrom: string };
   deploy: {
     autoStart: boolean; debug: boolean; maxBots: number; textChunkLimit: number;
